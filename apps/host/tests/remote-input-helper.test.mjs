@@ -9,7 +9,7 @@ import { RemoteInputHelper } from '../src/main/services/remote-assist/remote-inp
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-function createFakeChild() {
+function createFakeChild(acknowledge = true) {
   const emitter = new EventEmitter()
   const messages = []
   let stdinClosed = false
@@ -20,7 +20,11 @@ function createFakeChild() {
         const lines = chunk.toString('utf8').split('\n').filter(Boolean)
         for (const line of lines) {
           try {
-            messages.push(JSON.parse(line))
+            const message = JSON.parse(line)
+            messages.push(message)
+            if (acknowledge && message.type === 'hello') {
+              queueMicrotask(() => child.stdout.emit('data', Buffer.from('{"type":"ack","op":"hello","success":true}\n')))
+            }
           } catch {}
         }
         return true
@@ -90,6 +94,28 @@ test('RemoteInputHelper: sends hello with token and sends input events', async (
   for (const msg of fakeChild.messages) {
     assert.equal(msg.token, 'token_secret_256')
   }
+})
+
+test('control stays unavailable until the current native process acknowledges the session', async () => {
+  const child = createFakeChild(false)
+  const helper = new RemoteInputHelper({ spawnHelper: () => child })
+  const pending = helper.start('synthetic-session')
+  assert.equal(helper.isStarted(), false)
+  child.stdout.emit('data', Buffer.from('{"type":"ack","op":"hello","success":false}\n'))
+  await assert.rejects(pending)
+  assert.equal(helper.isStarted(), false)
+  assert.equal(child.isStdinClosed, true)
+})
+
+test('missing and prematurely exited input helpers fail session startup', async () => {
+  const missing = new RemoteInputHelper({ helperPath: path.join(__dirname, 'absent-input-helper.exe') })
+  await assert.rejects(() => missing.start('synthetic-session'))
+  const child = createFakeChild(false)
+  const helper = new RemoteInputHelper({ spawnHelper: () => child })
+  const pending = helper.start('synthetic-session')
+  child.kill()
+  await assert.rejects(pending)
+  assert.equal(helper.isStarted(), false)
 })
 
 test('RemoteInputHelper: ignores input before start and after stop', async () => {

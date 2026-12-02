@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto'
 import dgram from 'node:dgram'
+import { isIPv6 } from 'node:net'
 
 export interface HostPort {
   host: string
@@ -27,9 +28,6 @@ export const DOMESTIC_STUN_URLS: string[] = [
   'stun:stun.chat.bilibili.com:3478',
   'stun:stun.cloudflare.com:3478'
 ]
-
-/** 自建服务兜底 STUN（与信令主机同址的 coturn） */
-export const FALLBACK_STUN_URL = 'stun:117.72.108.46:3478'
 
 /**
  * 解析 ICE URL 中的 host 与 port。
@@ -69,7 +67,7 @@ export function parseIceUrlHostPort(url: string): HostPort | null {
   const port = Number.parseInt(portText, 10)
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
 
-  return { host, port }
+  return { host: host.replace(/^\[|\]$/g, ''), port }
 }
 
 /**
@@ -100,7 +98,7 @@ export function probeStunReachable(host: string, port: number, timeoutMs: number
     }
 
     try {
-      socket = dgram.createSocket('udp4')
+      socket = dgram.createSocket(isIPv6(host) ? 'udp6' : 'udp4')
     } catch {
       resolve(false)
       return
@@ -136,62 +134,46 @@ export function probeStunReachable(host: string, port: number, timeoutMs: number
   })
 }
 
-/**
- * 依据探测结果构建 WebRTC iceServers 列表（纯函数）。
- * - 始终保留五个国内 STUN 节点；
- * - TURN UDP 探测失败时只剔除 UDP URL，显式 TCP/TLS TURN 仍保留；
- * - 兜底 STUN 仅在未被探测为不可达时加入。
- */
+export interface TurnConfig {
+  username: string
+  credential: string
+  urls: string[]
+}
+
+// A UDP TURN server can also supply the deployment's STUN fallback.
+export function udpStunEndpoint(url: string): string | undefined {
+  if (!/^(?:stun|turn):/i.test(url) || /[?&]transport=(?!udp(?:&|$))/i.test(url)) return
+  const endpoint = parseIceUrlHostPort(url)
+  if (!endpoint) return
+  const host = isIPv6(endpoint.host) ? '[' + endpoint.host + ']' : endpoint.host.toLowerCase()
+  return 'stun:' + host + ':' + endpoint.port
+}
+
 export function buildIceServers(opts: {
-  turn: { username: string; credential: string; urls: string[] } | null
-  turnReachable: boolean | null
-  fallbackStunReachable: boolean | null
+  turn: TurnConfig | null
+  udpReachability?: ReadonlyMap<string, boolean>
 }): IceServerSpec[] {
-  const servers: IceServerSpec[] = []
-  const seenUrls = new Set<string>()
-
-  const addStunServer = (url: string): void => {
-    const normalized = url.trim()
-    if (!normalized || seenUrls.has(normalized)) return
-    seenUrls.add(normalized)
-    servers.push({ urls: normalized })
-  }
-
-  // 1. 国内高可用极速 STUN 节点置顶（实测延迟 25ms~35ms）
-  for (const url of DOMESTIC_STUN_URLS) {
-    addStunServer(url)
-  }
-
-  // 2. 信令服务器动态下发的 TURN 中继节点。
-  // UDP Binding 无响应只能否定 UDP 端点，不能否定同组显式 TCP/TLS URL。
-  const { turn, turnReachable, fallbackStunReachable } = opts
-  if (turn && turn.urls.length > 0) {
-    const turnUrls: string[] = []
-    for (const rawUrl of turn.urls) {
-      const url = rawUrl.trim()
-      if (!url || seenUrls.has(url)) continue
-      if (/^stuns?:/i.test(url)) {
-        addStunServer(url)
-      } else {
-        const isUdpTurn = /^turn:/i.test(url) && !/[?&]transport=(?:tcp|tls)(?:&|$)/i.test(url)
-        if (turnReachable === false && isUdpTurn) continue
-        seenUrls.add(url)
-        turnUrls.push(url)
+  const stunUrls = new Set(DOMESTIC_STUN_URLS)
+  const turnUrls = new Set<string>()
+  const unresponsiveRelays = new Set<string>()
+  for (const raw of opts.turn?.urls ?? []) {
+    const url = raw.trim()
+    const endpoint = udpStunEndpoint(url)
+    if (endpoint) {
+      if (opts.udpReachability?.get(endpoint) === false) {
+        if (/^turn:/i.test(url)) unresponsiveRelays.add(url)
+        continue
       }
+      stunUrls.add(endpoint)
     }
-    if (turnUrls.length > 0) {
-      servers.push({
-        urls: turnUrls,
-        username: turn.username,
-        credential: turn.credential
-      })
-    }
+    if (/^turns?:/i.test(url)) turnUrls.add(url)
+    else if (/^stuns?:/i.test(url) && !endpoint) stunUrls.add(url)
   }
-
-  // 3. 自建服务兜底 STUN（仅当未被探测为不可达时）
-  if (fallbackStunReachable !== false) {
-    addStunServer(FALLBACK_STUN_URL)
+  const servers: IceServerSpec[] = Array.from(stunUrls, (urls) => ({ urls }))
+  // A TURN server may allow authenticated allocations while refusing anonymous STUN Binding.
+  const relayUrls = turnUrls.size ? turnUrls : unresponsiveRelays
+  if (opts.turn && relayUrls.size) {
+    servers.push({ urls: [...relayUrls], username: opts.turn.username, credential: opts.turn.credential })
   }
-
   return servers
 }

@@ -5,8 +5,7 @@ import {
   parseIceUrlHostPort,
   probeStunReachable,
   buildIceServers,
-  DOMESTIC_STUN_URLS,
-  FALLBACK_STUN_URL
+  DOMESTIC_STUN_URLS
 } from '../src/main/services/remote-assist/ice-probe.ts'
 
 const urlsOf = (servers) => servers.flatMap((server) => (Array.isArray(server.urls) ? server.urls : [server.urls]))
@@ -92,93 +91,44 @@ test('probeStunReachable: returns false for a closed UDP port', async () => {
   assert.equal(reachable, false)
 })
 
-test('buildIceServers: turn null keeps the five domestic STUN entries and no TURN', () => {
-  const servers = buildIceServers({ turn: null, turnReachable: null, fallbackStunReachable: null })
+const turn = {
+  username: 'synthetic-user', credential: 'synthetic-password',
+  urls: ['turn:relay.example:3478?transport=udp', 'turn:relay.example:3478?transport=tcp', 'turn:backup.example:3478']
+}
+
+test('without a registered relay no additional deployment endpoint is contacted', () => {
+  assert.deepEqual(urlsOf(buildIceServers({ turn: null })), DOMESTIC_STUN_URLS)
+})
+
+test('registered UDP endpoints supply their own STUN fallback and keep the given credentials', () => {
+  const servers = buildIceServers({ turn })
+  assert.ok(urlsOf(servers).includes('stun:relay.example:3478'))
+  assert.ok(urlsOf(servers).includes('stun:backup.example:3478'))
+  const relay = servers.find((entry) => entry.username === turn.username)
+  assert.deepEqual(relay.urls, turn.urls)
+  assert.equal(relay.credential, turn.credential)
+})
+
+test('a failed UDP binding probe affects only the tested UDP endpoint', () => {
+  const servers = buildIceServers({ turn, udpReachability: new Map([['stun:relay.example:3478', false]]) })
   const urls = urlsOf(servers)
-
-  for (const domestic of DOMESTIC_STUN_URLS) {
-    assert.ok(urls.includes(domestic), `missing domestic STUN ${domestic}`)
-  }
-  assert.equal(servers.some((server) => server.username || server.credential), false)
-  // 5 个国内 STUN + 1 个兜底 STUN（fallbackStunReachable 为 null 时保留）
-  assert.equal(servers.length, 6)
+  assert.ok(!urls.includes(turn.urls[0]))
+  assert.ok(!urls.includes('stun:relay.example:3478'))
+  assert.ok(urls.includes(turn.urls[1]) && urls.includes(turn.urls[2]))
 })
 
-test('buildIceServers: TURN omitted when unreachable, included with credentials when reachable', () => {
-  const turn = {
-    username: 'user-1',
-    credential: 'cred-1',
-    urls: ['turn:117.72.108.46:3478?transport=udp']
-  }
-
-  const omitted = buildIceServers({ turn, turnReachable: false, fallbackStunReachable: null })
-  assert.equal(omitted.some((server) => server.username === 'user-1'), false)
-  assert.equal(urlsOf(omitted).includes(turn.urls[0]), false)
-
-  const included = buildIceServers({ turn, turnReachable: true, fallbackStunReachable: null })
-  const turnEntry = included.find((server) => server.username === 'user-1')
-  assert.ok(turnEntry)
-  assert.deepEqual(turnEntry.urls, turn.urls)
-  assert.equal(turnEntry.credential, 'cred-1')
-  // 5 国内 STUN + TURN + 兜底 STUN
-  assert.equal(included.length, 7)
-
-  // 未知状态（null）必须保留 TURN，避免探测失败/未探测时把可用中继丢弃
-  const unknown = buildIceServers({ turn, turnReachable: null, fallbackStunReachable: null })
-  assert.ok(
-    unknown.some((server) => server.username === 'user-1'),
-    'turnReachable=null must keep the TURN entry'
-  )
-})
-
-test('buildIceServers: a failed UDP probe does not discard an explicit TCP TURN fallback', () => {
-  const udpUrl = 'turn:117.72.108.46:3478?transport=udp'
-  const tcpUrl = 'turn:117.72.108.46:3478?transport=tcp'
-  const servers = buildIceServers({
-    turn: {
-      username: 'user-1',
-      credential: 'cred-1',
-      urls: [udpUrl, tcpUrl]
-    },
-    turnReachable: false,
-    fallbackStunReachable: null
-  })
-
-  const turnEntry = servers.find((server) => server.username === 'user-1')
-  assert.ok(turnEntry)
-  assert.deepEqual(turnEntry.urls, [tcpUrl])
-  assert.equal(urlsOf(servers).includes(udpUrl), false)
-})
-
-test('buildIceServers: fallback STUN omitted only when probed unreachable', () => {
-  const withoutFallback = buildIceServers({ turn: null, turnReachable: null, fallbackStunReachable: false })
-  assert.equal(urlsOf(withoutFallback).includes(FALLBACK_STUN_URL), false)
-  assert.equal(withoutFallback.length, 5)
-
-  const withFallbackTrue = buildIceServers({ turn: null, turnReachable: null, fallbackStunReachable: true })
-  assert.equal(urlsOf(withFallbackTrue).includes(FALLBACK_STUN_URL), true)
-  assert.equal(withFallbackTrue.length, 6)
-
-  const withFallbackNull = buildIceServers({ turn: null, turnReachable: null, fallbackStunReachable: null })
-  assert.equal(urlsOf(withFallbackNull).includes(FALLBACK_STUN_URL), true)
-  assert.equal(withFallbackNull.length, 6)
-})
-
-test('buildIceServers: de-duplicates STUN URLs bundled with TURN credentials', () => {
-  const turnUrl = 'turn:117.72.108.46:3478?transport=udp'
-  const servers = buildIceServers({
-    turn: {
-      username: 'user-1',
-      credential: 'cred-1',
-      urls: [FALLBACK_STUN_URL, turnUrl, FALLBACK_STUN_URL]
-    },
-    turnReachable: true,
-    fallbackStunReachable: true
-  })
-
+test('a deployment STUN entry bundled with TURN appears once, and TLS-only relays are never UDP probed', () => {
+  const servers = buildIceServers({ turn: { ...turn,
+    urls: ['stun:relay.example:3478', ...turn.urls, 'turns:tls.example:5349'] } })
   const urls = urlsOf(servers)
-  assert.equal(urls.filter((url) => url === FALLBACK_STUN_URL).length, 1)
-  assert.equal(urls.filter((url) => url === turnUrl).length, 1)
-  const turnEntry = servers.find((server) => server.username === 'user-1')
-  assert.deepEqual(turnEntry?.urls, [turnUrl])
+  assert.equal(urls.filter((url) => url === 'stun:relay.example:3478').length, 1)
+  assert.equal(urls.includes('stun:tls.example:5349'), false)
+  assert.ok(urls.includes('turns:tls.example:5349'))
+})
+
+test('the last relay still gets an authenticated ICE allocation even when public binding is disabled', () => {
+  const urls = [turn.urls[0]]
+  const servers = buildIceServers({ turn: { ...turn, urls }, udpReachability: new Map([['stun:relay.example:3478', false]]) })
+  assert.deepEqual(servers.find((entry) => entry.username)?.urls, urls)
+  assert.ok(!urlsOf(servers).includes('stun:relay.example:3478'))
 })

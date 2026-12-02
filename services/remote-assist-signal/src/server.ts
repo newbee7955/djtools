@@ -490,6 +490,8 @@ export class SignalServer {
         timestamp: Date.now(),
         payload: {
           code: 'PEER_OFFLINE',
+          peerDeviceCode: to,
+          sessionId: msg.payload?.sessionId,
           message: `目标设备 ${to} 不在线或代码错误`
         }
       })

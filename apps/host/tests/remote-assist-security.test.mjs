@@ -444,6 +444,43 @@ test('a locally cancelled session stops pending and newly arriving input before 
   try { assert.equal(inputs.length,0) } finally {unlock();await stopped}
 })
 
+test('disconnect revokes transfer grants before native cleanup and emits one session end', async () => {
+  let release
+  const { service } = await boot({ inputHelper: {
+    releaseAll: () => new Promise((resolve) => { release = resolve }),
+    stop: async () => {}
+  } })
+  const session = await service.requestSession(peer.deviceCode, 'view', undefined, viewGrant)
+  assert.ok(service.getSessionGrant(session.sessionId))
+  let ends = 0
+  service.onEvent((event) => { if (event.type === 'session-ended') ends++ })
+  const first = service.disconnect()
+  try {
+    assert.equal(service.getSessionGrant(session.sessionId), undefined)
+    assert.equal(await service.disconnect(), false)
+  } finally {
+    release()
+    await first
+  }
+  assert.equal(ends, 1)
+})
+
+test('offline server replies end only the matching request to the matching peer', async () => {
+  const { service, getWs } = await boot()
+  const session = await service.requestSession(peer.deviceCode, 'view')
+  const ws = getWs()
+  const reply = (sessionId, peerDeviceCode) => ws.simulateServerMessage(envelope({
+    type: 'error', from: 'server', to: ws.localCode,
+    payload: { code: 'PEER_OFFLINE', sessionId, peerDeviceCode }
+  }))
+  reply('previous-request', peer.deviceCode)
+  reply(session.sessionId, other.deviceCode)
+  assert.equal(service.getState().phase, 'requesting')
+  reply(session.sessionId, peer.deviceCode)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(service.getState().phase, 'idle')
+})
+
 test('stale sessions and moves are dropped; a held button releases even over the input rate cap',async()=>{
   const sent=[]
   const {service}=createHarness({inputHelper:{send:e=>sent.push(e)}})

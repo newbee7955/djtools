@@ -34,7 +34,8 @@ import {
   buildIceServers,
   parseIceUrlHostPort,
   probeStunReachable,
-  FALLBACK_STUN_URL
+  udpStunEndpoint,
+  type TurnConfig
 } from './ice-probe.ts'
 
 export interface RemoteAssistServiceOptions {
@@ -77,6 +78,7 @@ export class RemoteAssistService {
   private initializePromise?: Promise<void>
   private sessionGrant?: SessionGrant
   private approving = false
+  private disconnecting = false
   private pendingRequest: PendingIncomingRequest | null = null
 
   private inputWindowStartedAt = 0
@@ -92,11 +94,8 @@ export class RemoteAssistService {
   private consentTimer: any = null
   private requestTimer: any = null
 
-  // 中继/兜底 STUN 可达性探测结果缓存（null 表示尚未探测）
-  private turnReachable: boolean | null = null
-  private fallbackStunReachable: boolean | null = null
-  private relayProbeInFlight = false
-  private pendingRelayCfg: { username: string; credential: string; urls: string[] } | null = null
+  private udpReachability = new Map<string, boolean>()
+  private probeGeneration = 0
 
   private static readonly MAX_INPUT_EVENTS_PER_SECOND = 200
   private static readonly DEFAULT_HANDSHAKE_TIMEOUT_MS = 30000
@@ -265,70 +264,17 @@ export class RemoteAssistService {
     }
   }
 
-  /**
-   * 用 STUN Binding 探测信令下发的 TURN UDP 端点与自建兜底 STUN 是否响应。
-   * 这不能证明 TURN Allocate/鉴权成功；中继最终可用性必须由 WebRTC ICE 验证。
-   * 结果缓存到 turnReachable / fallbackStunReachable，供 getIceServers() 过滤死节点与诊断超时原因。
-   */
-  private async verifyRelayReachability(
-    cfg: { username: string; credential: string; urls: string[] } | null
-  ): Promise<void> {
-    if (!cfg) {
-      this.turnReachable = null
-      return
-    }
-
-    // 在途时记录最新配置，本轮探测结束后立即用最新配置补探，避免新中继被旧的探测结果覆盖
-    if (this.relayProbeInFlight) {
-      this.pendingRelayCfg = cfg
-      return
-    }
-    this.relayProbeInFlight = true
-    try {
-      const turnUrl = (cfg.urls || []).find(
-        (url) => typeof url === 'string' && /^turns?:/i.test(url.trim())
-      )
-      const turnHostPort = turnUrl ? parseIceUrlHostPort(turnUrl) : null
-      if (turnHostPort) {
-        const reachable = await probeStunReachable(turnHostPort.host, turnHostPort.port)
-        this.turnReachable = reachable
-        if (reachable) {
-          console.info(
-            '[RemoteAssistService] TURN UDP 端点可达（中继分配由 ICE 验证）: ' +
-              turnHostPort.host +
-              ':' +
-              turnHostPort.port
-          )
-        } else {
-          console.warn(
-            '[RemoteAssistService] TURN UDP 端点无 STUN 响应: ' +
-              turnHostPort.host +
-              ':' +
-              turnHostPort.port +
-              ' —— 将跳过 UDP TURN；显式 TCP/TLS TURN 仍会保留。请检查 coturn 与 3478/UDP、49152-65535/UDP 放行情况'
-          )
-        }
-      } else {
-        // 新配置里没有可解析的 TURN 地址：重置为「未知」，避免旧的 false 继续把中继过滤掉
-        this.turnReachable = null
-      }
-
-      const fallbackHostPort = parseIceUrlHostPort(FALLBACK_STUN_URL)
-      if (fallbackHostPort) {
-        const fallbackReachable = await probeStunReachable(fallbackHostPort.host, fallbackHostPort.port)
-        this.fallbackStunReachable = fallbackReachable
-        if (!fallbackReachable) {
-          console.warn('[RemoteAssistService] 自建兜底 STUN 不可达: ' + FALLBACK_STUN_URL)
-        }
-      }
-    } finally {
-      this.relayProbeInFlight = false
-      const next = this.pendingRelayCfg
-      this.pendingRelayCfg = null
-      if (next) {
-        void this.verifyRelayReachability(next)
-      }
-    }
+  private async verifyRelayReachability(cfg: TurnConfig | null): Promise<void> {
+    const generation = ++this.probeGeneration
+    this.udpReachability.clear()
+    const endpoints = new Set(cfg?.urls.map(udpStunEndpoint))
+    await Promise.all([...endpoints].map(async (endpoint) => {
+      if (!endpoint) return
+      const address = parseIceUrlHostPort(endpoint)
+      if (!address) return
+      const reachable = await probeStunReachable(address.host, address.port)
+      if (this.probeGeneration === generation) this.udpReachability.set(endpoint, reachable)
+    }))
   }
 
   /**
@@ -340,12 +286,13 @@ export class RemoteAssistService {
       this.handshakeTimer = null
       if (this.state.phase !== 'connecting') return
       const turn = this.signalingClient.getTurnConfig()
+      const results = [...this.udpReachability.values()]
       let relayStatusText: string
       if (!turn) {
         relayStatusText = '未下发 TURN'
-      } else if (this.turnReachable === false) {
+      } else if (results.length && !results.some(Boolean)) {
         relayStatusText = 'TURN UDP 端点无响应（仍保留 TCP/TLS 中继）'
-      } else if (this.turnReachable === true) {
+      } else if (results.some(Boolean)) {
         relayStatusText = 'TURN UDP 端点可达（中继分配由 ICE 验证）'
       } else {
         relayStatusText = 'TURN UDP 端点探测中'
@@ -427,7 +374,7 @@ export class RemoteAssistService {
     grant?: SessionGrant
   ): Promise<RemoteAssistSessionStatus> {
     await this.initialize()
-    if (this.state.phase !== 'idle') throw new Error('已有远控会话或请求正在进行')
+    if (this.state.phase !== 'idle' || this.disconnecting || this.approving) throw new Error('已有远控会话或请求正在进行')
     if (!isValidDeviceCode(targetDeviceCode) || normalizeDeviceCode(targetDeviceCode) === normalizeDeviceCode(this.identity?.deviceCode || '')) throw new Error('无效的对端设备代码')
     if (targetSafetyCode && !/^\d{6}$/.test(targetSafetyCode)) throw new Error('配对码应为六位数字')
     this.sessionGrant = grant ?? { permission, incoming: transferPolicy(), outgoing: transferPolicy() }
@@ -604,8 +551,12 @@ export class RemoteAssistService {
   }
 
   public async disconnect(reason: string = 'user-initiated'): Promise<boolean> {
+    if (this.disconnecting) return false
+    this.disconnecting = true
     const { peerDeviceCode, sessionId } = this.state
     this.revokedInputSession = sessionId
+    this.pendingRequest = null
+    this.sessionGrant = undefined
     this.clearPendingInput()
     this.clearHandshakeTimeout()
     this.clearConsentTimeout()
@@ -620,20 +571,10 @@ export class RemoteAssistService {
     // 会话断开后，清理离线队列中属于旧会话的信令（除刚发出的 disconnect 外）
     this.signalingClient.clearOutboundQueue((env) => env.type !== 'disconnect')
 
-    if (this.inputHelper) {
-      if (typeof this.inputHelper.setCursorHidden === 'function') {
-        this.inputHelper.setCursorHidden(false)
-      }
-      await this.inputHelper.releaseAll()
-      await this.inputHelper.stop()
-    }
-    this.clearPendingInput()
     this.inputSeqDedupe.reset()
     this.inputWindowCount = 0
     this.inputWindowStartedAt = 0
 
-    this.pendingRequest = null
-    this.sessionGrant = undefined
     this.setState('idle', {
       sessionId: '',
       peerDeviceCode: '',
@@ -650,10 +591,18 @@ export class RemoteAssistService {
       reason
     } as RemoteAssistEvent)
 
+    try {
+      this.inputHelper?.setCursorHidden?.(false)
+      await this.inputHelper?.releaseAll()
+    } finally {
+      try { await this.inputHelper?.stop() }
+      finally { this.disconnecting = false }
+    }
     return true
   }
 
   private handleIncomingSignal(envelope: RemoteAssistSignalEnvelope): void {
+    if (this.disconnecting) return
     switch (envelope.type) {
       case 'session-request': {
         if (this.state.phase !== 'idle' || this.approving) return
@@ -762,7 +711,9 @@ export class RemoteAssistService {
       case 'error': {
         const payload = envelope.payload || {}
         console.warn(`[RemoteAssistService] 收到信令服务错误响应: [${payload.code || 'UNKNOWN'}] ${payload.message || ''}`)
-        if (payload.code === 'PEER_OFFLINE') {
+        if (payload.code === 'PEER_OFFLINE' && this.isEnvelopeForCurrentSession(envelope) &&
+            typeof payload.peerDeviceCode === 'string' &&
+            normalizeDeviceCode(payload.peerDeviceCode) === normalizeDeviceCode(this.state.peerDeviceCode)) {
           if (this.state.phase === 'requesting' || this.state.phase === 'connecting') {
             this.signalingClient.clearOutboundQueue()
             void this.disconnect('peer-offline')
@@ -815,8 +766,7 @@ export class RemoteAssistService {
     // 同步返回缓存的可达性探测结果：不可达的 TURN/兜底 STUN 会被剔除，避免死候选拖慢 ICE
     return buildIceServers({
       turn: this.signalingClient.getTurnConfig(),
-      turnReachable: this.turnReachable,
-      fallbackStunReachable: this.fallbackStunReachable
+      udpReachability: this.udpReachability
     })
   }
 }

@@ -25,6 +25,7 @@ export class RemoteInputHelper {
   private child: ChildProcess | null = null
   private sessionToken: string | null = null
   private started = false
+  private finishHello?: (accepted: boolean) => void
   private emitter = new EventEmitter()
   private stdoutBuffer = ''
 
@@ -66,18 +67,15 @@ export class RemoteInputHelper {
   }
 
   public async start(sessionToken: string): Promise<void> {
-    if (this.started) {
+    if (this.child) {
       await this.stop()
     }
-
-    this.sessionToken = sessionToken
 
     if (this.spawnHelper) {
       this.child = this.spawnHelper()
     } else {
       if (!fs.existsSync(this.helperPath)) {
-        console.warn(`[RemoteInputHelper] 原生输入助手程序未找到: ${this.helperPath}，将跳过原生输入注入`)
-        return
+        throw new Error('找不到原生输入助手，无法启动键鼠控制')
       }
       this.child = spawn(this.helperPath, [], {
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -89,21 +87,23 @@ export class RemoteInputHelper {
       throw new Error('Failed to spawn remote input helper process')
     }
 
-    this.started = true
+    this.sessionToken = sessionToken
+    this.stdoutBuffer = ''
+    const child = this.child
 
-    if (typeof this.child.stdin?.on === 'function') {
-      this.child.stdin.on('error', () => {
-        // Ignore EPIPE/EOF errors when child exits
+    if (typeof child.stdin?.on === 'function') {
+      child.stdin.on('error', () => {
+        if (this.child === child) this.finishHello?.(false)
       })
     }
 
-    this.child.stdout?.on('data', (chunk: Buffer) => {
-      this.handleStdoutData(chunk)
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (this.child === child) this.handleStdoutData(chunk)
     })
 
-    const child = this.child
     const exited = () => {
       if (this.child !== child) return
+      this.finishHello?.(false)
       this.started = false
       this.child = null
       this.sessionToken = null
@@ -111,11 +111,20 @@ export class RemoteInputHelper {
     child.on('exit', exited)
     child.on('error', exited)
 
-    // 发送初始握手，绑定本次会话 Token
-    this.sendRaw({
-      type: 'hello',
-      token: this.sessionToken
+    const acknowledged = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => this.finishHello?.(false), 3000)
+      this.finishHello = (accepted) => {
+        clearTimeout(timer)
+        this.finishHello = undefined
+        resolve(accepted)
+      }
+      this.sendRaw({ type: 'hello', token: sessionToken })
     })
+    if (!acknowledged || this.child !== child) {
+      if (this.child === child) await this.stop()
+      throw new Error('原生输入助手未确认本次会话')
+    }
+    this.started = true
   }
 
   private handleStdoutData(chunk: Buffer): void {
@@ -128,7 +137,9 @@ export class RemoteInputHelper {
       if (!trimmed) continue
       try {
         const msg = JSON.parse(trimmed)
-        if (msg.type === 'local-override') {
+        if (msg.type === 'ack' && msg.op === 'hello') {
+          this.finishHello?.(msg.success === true)
+        } else if (msg.type === 'local-override' && this.started) {
           this.emitter.emit('override', msg)
         }
       } catch {}
@@ -180,7 +191,8 @@ export class RemoteInputHelper {
   }
 
   public async stop(): Promise<void> {
-    if (!this.started) return
+    if (!this.child) return
+    this.finishHello?.(false)
 
     if (this.sessionToken) {
       this.sendRaw({

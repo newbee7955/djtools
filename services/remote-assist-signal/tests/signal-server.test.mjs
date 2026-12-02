@@ -249,6 +249,8 @@ test('SignalServer: returns PEER_OFFLINE error if destination device is not regi
   const err = await clientA.waitForNextMessage()
   assert.equal(err.type, 'error')
   assert.equal(err.payload.code, 'PEER_OFFLINE')
+  assert.equal(err.payload.peerDeviceCode, '999 999 999')
+  assert.equal(err.payload.sessionId, 's_x')
 
   clientA.close()
   await server.stop()
