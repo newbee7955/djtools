@@ -229,7 +229,7 @@ export class PluginManager {
       }
 
       const manifest: PluginManifest = JSON.parse(readFileSync(manifestPath, 'utf-8'))
-      commitPackage(this.userDataPluginsDir, extractedRoot, manifest)
+      await commitPackage(this.userDataPluginsDir, extractedRoot, manifest)
 
       // 5. 更新不可变状态指针 state.json
       const oldState = this.getPluginState(manifest.id)

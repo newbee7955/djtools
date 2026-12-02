@@ -320,11 +320,11 @@ test('画质切换提供即时与确认反馈，且 applyConstraints 带超时�
   assert.match(source,/localVideoTrack\.applyConstraints/)
 })
 
-test('连接先用 STUN/host 直连，仅由控制端从 checking 计时并通过 ICE restart 回退 TURN', async () => {
+test('自动模式在首轮 ICE 同时收集直连与中继，受限网络可直接连上 TURN', async () => {
   const source = await readSessionWindow()
   assert.match(source, /const directRtcConfig = \{[\s\S]*iceServers: directOnlyIceServers/)
-  assert.match(source, /pc = new RTCPeerConnection\(directRtcConfig\)/)
-  assert.match(source, /const DIRECT_ICE_TIMEOUT_MS = 5000/)
+  assert.match(source, /new RTCPeerConnection\(iceMode === 'direct-only' \? directRtcConfig : fullRtcConfig\)/)
+  assert.match(source, /iceTransportPolicy: iceMode === 'relay-only' \? 'relay' : 'all'/)
   assert.match(source, /pc\.iceConnectionState === 'checking'[\s\S]*scheduleRelayFallback\(\)/)
   assert.match(source, /if \(!isController \|\| iceMode !== 'auto'/)
   assert.match(source, /pc\.setConfiguration\(fullRtcConfig\)/)
@@ -348,7 +348,7 @@ test('direct-only 诊断模式从 checking 起保留 10 秒观测窗口且不启
 test('ICE restart 信令携带代次/阶段，隔离旧候选并显式交换 end-of-candidates', async () => {
   const source = await readSessionWindow()
   assert.match(source, /let iceGeneration = 0/)
-  assert.match(source, /let icePhase = 'direct'/)
+  assert.match(source, /let icePhase = iceMode === 'direct-only'/)
   assert.match(source, /let iceRestartInProgress = false/)
   assert.match(source, /const pendingCandidatesByGeneration = new Map\(\)/)
   assert.match(source, /iceGeneration: iceGeneration/)
@@ -446,14 +446,11 @@ test('button transitions, wheel and keys use the ordered channel', async () => {
   assert.match(source,/window.addEventListener\('blur',releaseInputs\)/)
 })
 
-test('宿主启动关闭隐藏窗口节流，避免受控端采集被降速', async () => {
-  const source = await read('../src/main/index.ts')
-  assert.match(source, /disable-renderer-backgrounding/)
-  assert.match(source, /disable-backgrounding-occluded-windows/)
-  assert.match(source, /disable-background-timer-throttling/)
-  assert.match(source, /ignore-gpu-blocklist/)
-  assert.match(source, /CalculateNativeWinOcclusion/)
-  assert.match(source, /disable-features['"],\s*['"]WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion['"]/)
+test('远控会话保持采集，主窗口继续采用 Electron 默认节流', async () => {
+  const main = await read('../src/main/index.ts')
+  const session = await read('../src/main/container/remote-assist-session-window.ts')
+  assert.doesNotMatch(main, /disable-renderer-backgrounding|disable-background-timer-throttling/)
+  assert.match(session, /backgroundThrottling:\s*false/)
 })
 
 test('only an open transfer channel can attach the current session grant', async () => {

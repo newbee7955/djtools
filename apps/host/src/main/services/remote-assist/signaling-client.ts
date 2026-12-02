@@ -130,37 +130,26 @@ export class SignalingClient {
     this.manualClosed = false
     this.setStatus('connecting')
 
-    this.connectPromise = new Promise<void>((resolve) => {
-      this.pendingConnectResolve = resolve
-      let settled = false
-      const settle = () => {
-        if (settled) return
-        settled = true
+    let finish!: () => void
+    const connection = new Promise<void>(resolve => { finish = resolve })
+    this.connectPromise = connection
+    const settle = () => {
+      if (this.connectPromise === connection) {
         this.connectPromise = null
         this.pendingConnectResolve = null
-        resolve()
       }
-
-      try {
-        if (this.createWebSocketFn) {
-          this.ws = this.createWebSocketFn(this.signalingUrl)
-        } else if (typeof WebSocket !== 'undefined') {
-          this.ws = new WebSocket(this.signalingUrl)
-        } else if (typeof globalThis.WebSocket !== 'undefined') {
-          this.ws = new globalThis.WebSocket(this.signalingUrl)
-        } else {
-          throw new Error('WebSocket is not available in current runtime environment')
-        }
-
-        this.setupSocketHandlers(settle, settle)
-      } catch (err) {
-        this.setStatus('disconnected')
-        this.scheduleReconnect()
-        settle()
-      }
-    })
-
-    return this.connectPromise
+      finish()
+    }
+    this.pendingConnectResolve = settle
+    try {
+      this.ws = this.createWebSocketFn ? this.createWebSocketFn(this.signalingUrl) : new WebSocket(this.signalingUrl)
+      this.setupSocketHandlers(settle, settle)
+    } catch {
+      this.setStatus('disconnected')
+      this.scheduleReconnect()
+      settle()
+    }
+    return connection
   }
 
   private setupSocketHandlers(onOpened?: () => void, onFailed?: () => void): void {

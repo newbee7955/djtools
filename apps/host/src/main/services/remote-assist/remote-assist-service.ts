@@ -26,7 +26,7 @@ import {
   DeviceIdentityStore,
   type DeviceIdentity
 } from './device-identity-store.ts'
-import { transferPolicy, type SessionGrant } from './session-grant.ts'
+import { readSessionGrant, transferPolicy, type SessionGrant } from './session-grant.ts'
 import { SignalingClient, normalizeSignalingUrl } from './signaling-client.ts'
 import { RemoteInputHelper } from './remote-input-helper.ts'
 import { InputSeqDedupe } from './input-seq-dedupe.ts'
@@ -725,8 +725,10 @@ export class RemoteAssistService {
         const payload = envelope.payload || {}
         this.clearRequestTimeout()
         if (payload.accepted === true) {
+          const permission = this.state.permission === 'control' ? normalizePermission(payload.permission) : 'view'
+          if (this.sessionGrant) this.sessionGrant = readSessionGrant({ ...this.sessionGrant, permission }, permission) ?? undefined
           this.setState('connecting', {
-            permission: this.state.permission === 'control' ? normalizePermission(payload.permission) : 'view',
+            permission,
             safetyCode: undefined
           })
         } else {

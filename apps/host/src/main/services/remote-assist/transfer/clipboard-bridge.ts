@@ -1,16 +1,19 @@
+import { clipboardAccess } from '../../system-clipboard.ts'
 /**
  * 剪贴板桥：文本 / PNG 图片 / FileNameW 文件列表的读写与变化轮询（含回声抑制）
  */
 
 import crypto from 'node:crypto'
 
+type Awaitable<T> = T | Promise<T>
 export interface ClipboardLike {
-  readText(): string
-  readImage(): { isEmpty(): boolean; toPNG(): Buffer }
-  readBuffer(format: string): Buffer
-  writeText(text: string): void
-  writeImage(image: any): void
-  writeBuffer(format: string, buffer: Buffer): void
+  readText(): Awaitable<string>
+  readImage(): Awaitable<{ isEmpty(): boolean; toPNG(): Buffer }>
+  readBuffer(format: string): Awaitable<Buffer>
+  writeText(text: string): Awaitable<void>
+  writeImage(image: any): Awaitable<void>
+  writeBuffer?(format: string, buffer: Buffer): Awaitable<void>
+  writeBuffers?(formats: Record<string, Buffer>): Awaitable<void>
 }
 
 export interface ClipboardSnapshot {
@@ -51,7 +54,7 @@ function resolveClipboard(injected?: ClipboardLike): ClipboardLike | null {
   if (injected) return injected
   try {
     const electron = require('electron')
-    return electron?.clipboard ?? null
+    return electron?.clipboard ? clipboardAccess(electron) : null
   } catch {
     return null
   }
@@ -70,6 +73,8 @@ function resolveNativeImage(injected?: NativeImageLike): NativeImageLike | null 
 export class ClipboardBridge {
   private clipboard: ClipboardLike | null
   private nativeImage: NativeImageLike | null
+  private generation = 0
+  private busy = false
   private kinds = { text: true, image: true, file: true }
   private pollIntervalMs: number
   private timer: any = null
@@ -83,33 +88,35 @@ export class ClipboardBridge {
     this.pollIntervalMs = options.pollIntervalMs ?? 700
   }
 
-  public start(onChange: (snap: ClipboardSnapshot) => void, kinds = { text: true, image: true, file: true }): void {
-    this.kinds = kinds
-    // 先复位（stop 会清空 onChange），再注册回调并记录基线，否则回调会被 stop 清掉
+  public async start(onChange: (snap: ClipboardSnapshot) => void, kinds = { text: true, image: true, file: true }): Promise<void> {
     this.stop()
+    this.kinds = kinds
+    const generation = this.generation
     this.onChange = onChange
-    this.lastHash = this.computeHash()
-    this.timer = setInterval(() => this.pollOnce(), this.pollIntervalMs)
-    if (this.timer?.unref) this.timer.unref()
+    const initial = await this.read()
+    if (generation !== this.generation) return
+    this.lastHash = initial?.hash ?? null
+    this.timer = setInterval(() => void this.pollOnce(), this.pollIntervalMs)
+    this.timer.unref?.()
   }
 
   public stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
+    this.generation++
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
     this.onChange = null
   }
 
-  public pollOnce(): void {
-    const snap = this.read()
-    if (!snap) return
-    if (snap.hash === this.lastHash) return
-    this.lastHash = snap.hash
-    if (this.suppressedHashes.has(snap.hash)) {
-      return
-    }
-    this.onChange?.(snap)
+  public async pollOnce(): Promise<void> {
+    if (this.busy || !this.onChange) return
+    const generation = this.generation
+    this.busy = true
+    try {
+      const snap = await this.read()
+      if (!snap || generation !== this.generation || snap.hash === this.lastHash) return
+      this.lastHash = snap.hash
+      if (!this.suppressedHashes.delete(snap.hash)) this.onChange?.(snap)
+    } finally { this.busy = false }
   }
 
   public markRemoteWrite(content: string | Uint8Array): void {
@@ -122,21 +129,21 @@ export class ClipboardBridge {
     this.lastHash = hash
   }
 
-  public read(): ClipboardSnapshot | null {
+  public async read(): Promise<ClipboardSnapshot | null> {
     if (!this.clipboard) return null
     try {
-      const files = this.kinds.file ? decodeFileNameW(this.clipboard.readBuffer(FILENAME_W)) : []
+      const files = this.kinds.file ? decodeFileNameW(await this.clipboard.readBuffer(FILENAME_W)) : []
       if (files.length > 0) {
         return { kind: 'files', files, hash: crypto.createHash('sha256').update(files.join('|')).digest('hex') }
       }
-      const image = this.kinds.image ? this.clipboard.readImage() : undefined
+      const image = this.kinds.image ? await this.clipboard.readImage() : undefined
       if (image && !image.isEmpty()) {
         const png = image.toPNG()
         if (png.length > 0) {
           return { kind: 'image', png: new Uint8Array(png), hash: crypto.createHash('sha256').update(png).digest('hex') }
         }
       }
-      const text = this.kinds.text ? this.clipboard.readText() : undefined
+      const text = this.kinds.text ? await this.clipboard.readText() : undefined
       if (text) {
         return { kind: 'text', text, hash: this.hashText(text) }
       }
@@ -147,10 +154,10 @@ export class ClipboardBridge {
   }
 
   /** 返回 true 仅当剪贴板确实可用且写入未抛错；失败时返回 false（不标记回声） */
-  public writeText(text: string): boolean {
+  public async writeText(text: string): Promise<boolean> {
     if (!this.clipboard) return false
     try {
-      this.clipboard.writeText(text)
+      await this.clipboard.writeText(text)
     } catch {
       return false
     }
@@ -158,7 +165,7 @@ export class ClipboardBridge {
     return true
   }
 
-  public writeImage(png: Uint8Array): boolean {
+  public async writeImage(png: Uint8Array): Promise<boolean> {
     if (!this.clipboard) return false
     let image: any = null
     if (this.nativeImage?.createFromBuffer) {
@@ -172,7 +179,7 @@ export class ClipboardBridge {
       }
     }
     try {
-      this.clipboard.writeImage(image ?? Buffer.from(png))
+      await this.clipboard.writeImage(image ?? Buffer.from(png))
     } catch {
       return false
     }
@@ -180,22 +187,20 @@ export class ClipboardBridge {
     return true
   }
 
-  public writeFiles(paths: string[]): boolean {
+  public async writeFiles(paths: string[]): Promise<boolean> {
     if (!this.clipboard || paths.length === 0) return false
     try {
       const encoded = Buffer.from(encodeFileNameW(paths))
-      this.clipboard.writeBuffer(FILENAME_W, encoded)
-      this.clipboard.writeBuffer('FileName', Buffer.from(paths.join('\r\n') + '\r\n\0', 'latin1'))
+      const formats = { [FILENAME_W]: encoded, FileName: Buffer.from(paths.join('\r\n') + '\r\n\0', 'latin1') }
+      if (this.clipboard.writeBuffers) await this.clipboard.writeBuffers(formats)
+      else if (this.clipboard.writeBuffer) {
+        for (const [format, bytes] of Object.entries(formats)) await this.clipboard.writeBuffer(format, bytes)
+      } else return false
     } catch {
       return false
     }
     this.markRemoteWrite(paths.join('|'))
     return true
-  }
-
-  private computeHash(): string | null {
-    const snap = this.read()
-    return snap ? snap.hash : null
   }
 
   private hashText(text: string): string {

@@ -73,17 +73,15 @@ test('tray manager and host api provide auto-start toggle with silent background
   assert.match(preloadSource, /setAutoStart/)
 })
 
-test('host main handles incoming-request with native notification and window wakeup', async () => {
+test('only the host receives incoming requests and controls the consent window', async () => {
   const indexSource = await read('../src/main/index.ts')
   assert.match(indexSource, /--hidden/)
   assert.match(indexSource, /incoming-request/)
-  assert.match(indexSource, /Notification/)
-  assert.match(indexSource, /收到远程协助请求/)
-  assert.match(indexSource, /host:navigate/)
-  assert.match(indexSource, /remote-assist/)
-
+  assert.match(indexSource, /requestRemoteConsent\(mainWindow/)
+  assert.match(indexSource, /showWindow\(\)/)
   const bridgeSource = await read('../src/main/ipc/bridge.ts')
-  assert.match(bridgeSource, /pendingRequest/)
+  assert.doesNotMatch(bridgeSource, /handle\('plugin:remote-assist:respond-to-session'/)
+  assert.match(bridgeSource, /assistEvent.type === 'incoming-request'\) return/)
 })
 
 test('tray menu dynamically filters options based on plugin installation and enablement', async () => {

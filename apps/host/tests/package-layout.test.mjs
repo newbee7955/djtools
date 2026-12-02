@@ -18,9 +18,10 @@ test('packages use canonical names and commit an immutable version without repla
   for (const id of ['Demo App', 'COM1', 'a:b', 'two/parts']) assert.throws(() => api.validatePackageIdentity(id,'1.2.3'))
   for (const v of ['latest','1','1.02.3','1.2.3/x']) assert.throws(() => api.validatePackageIdentity('demo',v))
   const manifest = {id:'demo', version:'1.2.3', entrypoints:{ui:'index.html'}}
-  const old = api.commitPackage(plugins, stage(), manifest)
+  const old = await api.commitPackage(plugins, stage(), manifest)
+  assert.deepEqual(await Promise.all([api.commitPackage(plugins,stage(),manifest), api.commitPackage(plugins,stage(),manifest)]),[old,old])
   const next=stage(); writeFileSync(join(next,'index.html'),'two')
-  assert.throws(() => api.commitPackage(plugins,next,manifest))
+  await assert.rejects(() => api.commitPackage(plugins,next,manifest))
   assert.equal(readFileSync(join(old,'index.html'),'utf8'),'one')
 })
 

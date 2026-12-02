@@ -1,9 +1,9 @@
+import { systemClipboard } from './system-clipboard.ts'
 import {
   app,
   BrowserWindow,
   desktopCapturer,
   screen,
-  clipboard,
   nativeImage,
   globalShortcut,
   dialog,
@@ -180,7 +180,7 @@ export class ScreenshotService {
       if (options?.mode === 'fullscreen') {
         if (!options.directResultOnly && !options.selectionOnly) {
           const img = nativeImage.createFromDataURL(fullImageDataUrl)
-          clipboard.writeImage(img)
+          await systemClipboard().writeImage(img)
         }
         const result: ScreenCaptureResult = { success: true, dataUrl: fullImageDataUrl }
         if (!options.directResultOnly && !options.selectionOnly) this.notifyActivePlugin(result)
@@ -459,7 +459,7 @@ $b.Dispose()
         // 1. 自动存入系统剪贴板
         if (!selectionOnly && !directResultOnly && dataUrl) {
           const img = nativeImage.createFromDataURL(dataUrl)
-          clipboard.writeImage(img)
+          await systemClipboard().writeImage(img)
         }
 
         // 4. 通知当前活跃视图（若有），不再强制跳转切入图片编辑插件
@@ -489,7 +489,7 @@ $b.Dispose()
       const generation = this.captureGeneration
       if (dataUrl) {
         const img = nativeImage.createFromDataURL(dataUrl)
-        clipboard.writeImage(img)
+        await systemClipboard().writeImage(img)
       }
       this.completeCapture({ success: true, dataUrl }, generation)
       return { success: true }
@@ -539,7 +539,7 @@ $b.Dispose()
     handle('host:screenshot:copy-color', async (_, text: string) => {
       if (this.currentCaptureData?.directResultOnly || this.currentCaptureData?.selectionOnly) return { success: false }
       if (text) {
-        clipboard.writeText(text)
+        await systemClipboard().writeText(text)
         return { success: true }
       }
       return { success: false }

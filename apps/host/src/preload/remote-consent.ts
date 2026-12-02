@@ -34,6 +34,15 @@ ipcRenderer.once('remote-consent:model', (_event, model) => {
     }
     policies.append(group)
   }
+  const syncFileControls = () => {
+    for (const dir of ['incoming','outgoing']) for (const key of ['files','file']) {
+      const input = byId<HTMLInputElement>(dir + '-' + key)
+      input.disabled = permission.value === 'view'
+      if (input.disabled) input.checked = false
+    }
+  }
+  permission.onchange = syncFileControls
+  syncFileControls()
   byId('cancel').onclick = () => ipcRenderer.send('remote-consent:decision', null)
   const allow = byId<HTMLButtonElement>('allow')
   allow.disabled = !!model.displays && !display.value

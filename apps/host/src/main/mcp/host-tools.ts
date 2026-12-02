@@ -21,7 +21,7 @@ export interface Adapters {
   pickImage: () => Promise<string | null>
   notepadWorkspace?: () => NotepadWorkspace
   clipboardHistory?: () => ClipboardItemRecord[] | Promise<ClipboardItemRecord[]>
-  clipboardWrite?: (text: string) => boolean
+  clipboardWrite?: (text: string) => boolean | Promise<boolean>
 }
 
 const schema = (properties: Record<string, unknown> = {}, required: string[] = []) => ({
@@ -205,7 +205,7 @@ export function createHostTools(a: Adapters): RegisteredTool[] {
       async (args, context) => {
         context.signal?.throwIfAborted()
         if (!a.clipboardWrite) throw Error('Clipboard write unavailable')
-        const success = a.clipboardWrite(args.text as string)
+        const success = await a.clipboardWrite(args.text as string)
         if (!success) throw Error('Failed to write to clipboard')
         return { success: true }
       }

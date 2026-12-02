@@ -1,89 +1,34 @@
-# 豆角远程协助信令与 TURN 中继服务 (Remote Assist Signal & TURN Service)
+# 远程协助信令与 TURN
 
-本目录提供豆角桌面端公网远程协助所需的信令分发服务及 TURN 中继服务部署配置。
+桌面端 1.2 与本目录的服务端配套升级。每条 WebSocket 连接先完成随机挑战和 Ed25519 设备身份验证，接着才接受会话请求。客户端验证对端设备码、公钥和信令签名，签名覆盖会话信息及包含 DTLS 指纹的 SDP。双方电脑分别批准本次文件和剪贴板权限，被控端在宿主窗口选择显示器。六位配对码五分钟有效，完成批准后失效。
 
-## 架构说明
+## 部署
 
-1. **信令服务 (`signal`)**:
-   - 原生 Node.js 实现，零外部依赖（无需安装第三方 npm 包），基于 RFC 6455 规范高效处理 WebSocket 握手与二进/文本帧。
-   - 设备身份注册管理：存储在线设备的 9 位设备码（基于公钥哈希派生）、公钥与活跃连接映射。
-   - 端到端消息转发：中继握手协商（Offer / Answer / Candidate）、配对请求、确认与断开。
-   - 动态 TURN 临时凭据分发：为已连接客户端生成 5 分钟有效期的 HMAC-SHA1 临时凭据，防止 TURN 服务器遭盗用。
+给信令服务配置可验证的 HTTPS 证书，通过反向代理转发 WebSocket。Compose 将信令服务发布在服务器本机的 127.0.0.1:8080。两台桌面端在远程协助页填写同一个 WSS 地址，也可以通过进程环境变量 `DOUJIAO_SIGNAL_URL` 为新配置指定地址。兼容本机测试的明文连接限于回环地址。
 
-2. **TURN / STUN 服务 (`coturn`)**:
-   - 基于标准开源 `coturn` 镜像，支持 RFC 5389 (STUN) 与 RFC 5766 (TURN)。
-   - 当两端处于对称型 NAT（Symmetric NAT）或复杂防火墙导致 P2P 直连失败时，自动承载 WebRTC SRTP 音视频及 DataChannel 转发。
+启动前设置 `TURN_HOST`（中继域名）、`TURN_EXTERNAL_IP`（公网 IPv4 地址）和 `TURN_SECRET`。使用密码生成器为每次部署生成独立的随机密钥，例如运行 `openssl rand -hex 32`，并将结果存入部署系统的密钥管理。环境变量 `SIGNAL_AUTH_TOKEN` 可额外限制哪些客户端能够注册。使用此选项时，客户端在地址查询参数中提供 token，代理访问日志应省略查询参数。
 
----
-
-## 快速部署 (Docker Compose)
-
-### 1. 配置环境变量
-在当前目录创建 `.env` 文件或直接设置环境变量：
-```bash
-# 必填项：TURN 共享密钥与公网 IP/域名
-TURN_SECRET=your_production_secure_turn_secret_here
-TURN_HOST=117.72.108.46
-PORT=8080
-
-# 可选：连接鉴权 Token（设置后客户端连接必须携带 ?token=你的Token，防止未授权连接和扫描盗用）
-SIGNAL_AUTH_TOKEN=your_custom_signal_token
-```
-
-### 2. 启动服务
-```bash
+```sh
 docker compose up -d
+curl --fail http://127.0.0.1:8080/health
 ```
 
-### 3. 健康检查
-```bash
-curl http://localhost:8080/health
-# 返回: {"status":"ok","onlineDevices":0}
-```
-
----
-
-## Nginx 反向代理与安全加固配置建议 (含 WSS / 证书 / 防扫描 / 限流防刷)
+Nginx 的 TLS 虚拟主机内可使用以下路径。将证书签发给桌面端实际配置的域名。
 
 ```nginx
-# 1. 连接数与请求速率限制（防 CC 攻击和连接耗尽）
-limit_conn_zone $binary_remote_addr zone=ws_conn_zone:10m;
-limit_req_zone $binary_remote_addr zone=ws_req_zone:10m rate=10r/s;
-
-server {
-    listen 443 ssl http2;
-    server_name signal.yourdomain.com;
-
-    ssl_certificate /path/to/fullchain.pem;
-    ssl_certificate_key /path/to/privkey.pem;
-
-    # 仅允许指定 Host 访问，防止全网扫描器通过 IP 直连嗅探
-    if ($host !~ ^(signal.yourdomain.com)$) {
-        return 444;
-    }
-
-    location / {
-        # 单 IP 限制最多 10 个长连接，突发速率限制
-        limit_conn ws_conn_zone 10;
-        limit_req zone=ws_req_zone burst=20 nodelay;
-
-        proxy_pass http://127.0.0.1:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "Upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }
+location /v1/signal {
+    access_log off;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 3600s;
 }
 ```
 
----
+开放 443/TCP 供 WSS 使用，3478/UDP 与 3478/TCP 供中继鉴权，49152–65535/UDP 供中继分配。本地 Node 服务默认绑定回环，容器通过 `SIGNAL_BIND_HOST` 显式选择内部监听地址。健康接口仅表示信令服务运行，使用桌面端的链路诊断检查实际选定的 ICE 候选对。
 
-## 端口开放要求（云服务器防火墙）
+## 本机验证
 
-- `8080/TCP` (或通过 Nginx 映射到 443/TCP)
-- `3478/UDP` 及 `3478/TCP` (STUN/TURN 协议端口)
-- `49152-65535/UDP` (TURN Relay 动态媒体中继端口范围)
+仓库根目录运行 `npm test --workspace @doujiao/remote-assist-signal`。回环服务测试使用临时端口和临时密钥。两端的自动 ICE 模式同时收集直连和中继候选。诊断时设置 `DOUJIAO_REMOTE_ICE_MODE=direct-only` 或 `relay-only` 可仅测试指定路径。

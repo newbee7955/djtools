@@ -29,10 +29,12 @@ interface ConsentFields {
 export function readSessionGrant(fields: ConsentFields, requested: 'view' | 'control', displayIds?: string[]): SessionGrant | null {
   if (!fields || !['view', 'control'].includes(fields.permission || '')) return null
   if (displayIds && (!fields.displayId || !displayIds.includes(fields.displayId))) return null
-  return {
-    permission: requested === 'control' && fields.permission === 'control' ? 'control' : 'view',
-    approvedDisplayId: displayIds ? fields.displayId : undefined,
-    incoming: transferPolicy(fields.incoming),
-    outgoing: transferPolicy(fields.outgoing)
+  const permission = requested === 'control' && fields.permission === 'control' ? 'control' : 'view'
+  const visible = (policy?: TransferPolicy) => {
+    const result = transferPolicy(policy)
+    if (permission === 'view') { result.receiveFiles = false; result.clipboard.file = false }
+    return result
   }
+  return { permission, approvedDisplayId: displayIds ? fields.displayId : undefined,
+    incoming: visible(fields.incoming), outgoing: visible(fields.outgoing) }
 }

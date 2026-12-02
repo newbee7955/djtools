@@ -97,6 +97,8 @@ function harness() {
   const tray = { getTrayIconPath: () => '/icon.png', init() {}, destroy() {}, getIsQuitting: () => quitting, setQuitting: (value) => { quitting = value } }
   const noop = () => {}
   const modules = {
+    '../services/system-clipboard.ts': {systemClipboard: () => electron.clipboard},
+    './container/remote-consent': {cancelRemoteConsent: noop},
     electron,
     'electron-log': { default: { initialize() {}, functions: {} } },
     '@electron-toolkit/utils': { is: { dev: false } },
@@ -160,12 +162,12 @@ function harness() {
 test('clipboard pin IPC is callable before the shell loads and while AI startup is pending', async () => {
   const h = harness()
   await flush()
-  assert.equal(h.invoke('plugin:pin:from-clipboard'), null)
+  assert.equal(await h.invoke('plugin:pin:from-clipboard'), null)
   assert.equal(h.shellLoads.length, 1)
   assert.ok(h.shellLoads[0].has('plugin:pin:from-clipboard'))
   assert.equal([...h.handlers.keys()].filter((channel) => channel.startsWith('plugin:pin:')).length, 14)
   h.setClipboard(png)
-  const id = h.invoke('plugin:pin:from-clipboard')
+  const id = await h.invoke('plugin:pin:from-clipboard')
   assert.match(id, /^pin_/)
   assert.equal(h.invoke('plugin:pin:get-data', id).dataUrl, png)
   assert.equal(h.invoke('plugin:pin:list').length, 1)
@@ -181,7 +183,7 @@ test('recreating the main window keeps IPC registered and binds pin notification
   h.windows[0].emit('closed')
   h.app.emit('activate')
   h.setClipboard(png)
-  h.invoke('plugin:pin:from-clipboard')
+  await h.invoke('plugin:pin:from-clipboard')
   const newMain = h.windows[1]
   assert.equal(newMain.messages.at(-1)[0], 'plugin:pin:changed')
   assert.equal(newMain.messages.at(-1)[1].length, 1)
@@ -193,7 +195,7 @@ test('pin shortcuts work after startup and quit releases shortcuts, pins and cur
   await h.completeStartup()
   h.setClipboard(png)
   assert.equal(typeof h.shortcuts.get('Alt+F3'), 'function')
-  h.shortcuts.get('Alt+F3')()
+  await h.shortcuts.get('Alt+F3')()
   const id = h.invoke('plugin:pin:list')[0].id
   h.invoke('plugin:pin:set-click-through', id, true)
   assert.equal(h.intervals.size, 1)
@@ -212,7 +214,7 @@ test('pin opacity and closing deliver updated state to the embedded workbench', 
   await h.completeStartup()
   const workbench = await h.openPlugin('screen-pin')
   h.setClipboard(png)
-  const id = h.invoke('plugin:pin:from-clipboard')
+  const id = await h.invoke('plugin:pin:from-clipboard')
   assert.equal(h.invoke('plugin:pin:set-opacity', id, 0.45), true)
   assert.equal(h.windows[1].opacity, 0.45)
   assert.equal(workbench.webContents.messages.at(-1)?.[1][0].opacity, 0.45)
@@ -226,7 +228,7 @@ test('hidden workbench stays synchronized without sending pin images to unrelate
   await h.completeStartup()
   const workbench = await h.openPlugin('screen-pin')
   h.setClipboard(png)
-  const id = h.invoke('plugin:pin:from-clipboard')
+  const id = await h.invoke('plugin:pin:from-clipboard')
   const other = await h.openPlugin('notepad')
   h.invoke('plugin:pin:set-opacity', id, 0.3)
   assert.equal(workbench.webContents.messages.at(-1)?.[1][0].opacity, 0.3)
@@ -235,7 +237,7 @@ test('hidden workbench stays synchronized without sending pin images to unrelate
   h.invoke('plugin:pin:close-all')
   assert.equal(workbench.webContents.messages.at(-1)[1].length, 0)
   h.container.destroyPluginView('screen-pin')
-  assert.doesNotThrow(() => h.invoke('plugin:pin:from-clipboard'))
+  await assert.doesNotReject(async () => await h.invoke('plugin:pin:from-clipboard'))
 })
 
 test('workbench slider and close button update through the real preload and host handlers', {
@@ -280,7 +282,7 @@ test('workbench slider and close button update through the real preload and host
     await h.completeStartup()
     const workbench = await h.openPlugin('screen-pin')
     h.setClipboard(png)
-    h.invoke('plugin:pin:from-clipboard')
+    await h.invoke('plugin:pin:from-clipboard')
     const ipcRenderer = new EventEmitter()
     ipcRenderer.invoke = async (channel, ...args) => h.invoke(channel, ...args)
     let sdk

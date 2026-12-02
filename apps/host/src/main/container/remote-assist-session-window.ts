@@ -334,7 +334,7 @@ export class RemoteAssistSessionWindow {
         displayId:this.displayGrant()?.displayId,
         clipboardEnabled:[policy,outgoing].some(p => p?.text || p?.image || p?.file),
         canSendFiles:canSend && this.options.outgoingTransferPolicy?.receiveFiles === true,
-        iceMode:process.env.DOUJIAO_REMOTE_ICE_MODE === 'direct-only' ? 'direct-only' : 'auto',
+        iceMode:['relay-only','direct-only'].includes(process.env.DOUJIAO_REMOTE_ICE_MODE || '') ? process.env.DOUJIAO_REMOTE_ICE_MODE : 'auto',
         preferredFps: this.options.service.getPreferredFps(),
         iceServers:this.options.iceServers?.length ? this.options.iceServers : [
           {urls:'stun:stun.miwifi.com:3478'}, {urls:'stun:stun.chat.bilibili.com:3478'}, {urls:'stun:stun.cloudflare.com:3478'}

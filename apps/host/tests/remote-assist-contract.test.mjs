@@ -41,9 +41,9 @@ test('isValidDeviceCode / normalizeDeviceCode: only accept 9-digit codes', () =>
 test('normalizePermission: coerces arbitrary input into the view/control whitelist', () => {
   assert.equal(normalizePermission('view'), 'view')
   assert.equal(normalizePermission('control'), 'control')
-  assert.equal(normalizePermission("'; require('x') //"), 'control')
-  assert.equal(normalizePermission(undefined), 'control')
-  assert.equal(normalizePermission({}), 'control')
+  assert.equal(normalizePermission('unsupported'), 'view')
+  assert.equal(normalizePermission(undefined), 'view')
+  assert.equal(normalizePermission({}), 'view')
 })
 
 test('parseInputEvent: accepts valid pointer-move and rejects out-of-range / invalid coordinates', () => {

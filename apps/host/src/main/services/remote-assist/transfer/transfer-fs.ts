@@ -199,7 +199,7 @@ export class PartWriter {
     })
   }
 
-  async finalize(expectedDigest?: string): Promise<string> {
+  async finalize(expectedDigest?: string, stillAuthorized = () => true): Promise<string> {
     if (this.streamError) throw this.streamError
     await new Promise<void>((resolve, reject) => {
       let settled = false
@@ -228,6 +228,7 @@ export class PartWriter {
     if (this.streamError) throw this.streamError
     this.finished = true
     if (expectedDigest && await sha256File(this.partPath) !== expectedDigest) throw new Error('checksum mismatch')
+    if (!stillAuthorized()) throw new Error('传输已取消')
     // Link publishes a verified file atomically and refuses to replace another receive or an existing document.
     try {
       await fs.link(this.partPath, this.targetPath)

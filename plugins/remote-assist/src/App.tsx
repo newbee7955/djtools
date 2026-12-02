@@ -141,7 +141,7 @@ export default function App() {
   const [chatInput, setChatInput] = useState('')
 
   // 仅查看会话下禁止主动发送：本机作为控制方且权限非 control 即不可发送
-  const canSend = !(sessionStatus?.role === 'controller' && sessionStatus.permission !== 'control')
+  const canSend = sessionStatus?.permission === 'control'
 
   const refreshDeviceInfo = useCallback(async () => {
     if (!sdk?.remoteAssist) return

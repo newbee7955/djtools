@@ -97,6 +97,7 @@ interface IncomingJob {
   entryReceived: Map<number, number>
   /** 串行化落盘：保证 complete/abort 前所有分块写入已完成 */
   writeChain: Promise<void>
+  completion?: Promise<void>
 }
 
 const MAX_FILE_BYTES_DEFAULT = 2 * 1024 * 1024 * 1024
@@ -628,6 +629,7 @@ export class TransferSession {
 
   private async handleOffer(frame: Extract<ControlFrame, { t: 'transfer-offer' }>): Promise<void> {
     if (this.disposed || typeof frame.transferId !== 'string' || !frame.transferId || frame.transferId.length > 128 || this.states.has(frame.transferId)) return
+    if (this.incoming.size >= 16) { this.sendControl({t:'transfer-reject',transferId:frame.transferId,reason:'receiver-busy'}); return }
     if (!['send', 'clipboard-file', 'clipboard-image'].includes(frame.mode) || !Array.isArray(frame.entries) ||
         !frame.entries.length || frame.entries.length > 4096 || frame.entries.some(e => !e || typeof e.relPath !== 'string' ||
           !isSafeRelPath(e.relPath) || !Number.isSafeInteger(e.size) || e.size < 0 || !/^[0-9a-f]{64}$/i.test(e.sha256))) {
@@ -698,7 +700,7 @@ export class TransferSession {
 
   private handleBinary(header: { transferId: string; entryIndex: number; seq: number; len: number }, payload: Uint8Array): void {
     const job = this.incoming.get(header.transferId)
-    if (!job) return
+    if (!job || job.completion) return
     // 单帧不得超过协议分块大小：不信任对端，超限立即中止
     if (header.len > CHUNK_SIZE || payload.length > CHUNK_SIZE) {
       this.failIncomingOverflow(job, 'chunk-too-large')
@@ -724,7 +726,9 @@ export class TransferSession {
     }
     // 同步推进序号，落盘串行排队，避免与 transfer-complete/abort 竞态
     job.expectedSeq += 1
-    job.writeChain = job.writeChain.then(() => this.writeChunk(job, header.entryIndex, payload))
+    job.writeChain = job.writeChain.then(() => this.writeChunk(job, header.entryIndex, payload)).catch(() => {
+      this.failIncomingOverflow(job, 'write-failed')
+    })
   }
 
   private failIncomingSequence(transferId: string, job: IncomingJob): void {
@@ -782,12 +786,20 @@ export class TransferSession {
   private async completeIncoming(transferId: string): Promise<void> {
     const job = this.incoming.get(transferId)
     if (!job) return
+    if (!job.completion) job.completion = this.finishIncoming(transferId, job)
+    return job.completion
+  }
+
+  private async finishIncoming(transferId: string, job: IncomingJob): Promise<void> {
+    const active = () => !this.disposed && this.incoming.get(transferId) === job
     let ok = false
     try {
       // 等待所有已入队的分块写入完成，否则可能用空的 writers 提前收尾
       await job.writeChain
+      if (!active()) return
       // 每个条目（含零字节的空文件）都必须有写入器并落盘
       for (let i = 0; i < job.state.entries.length; i++) {
+        if (!active()) return
         if (!job.writers.has(i)) {
           const writer = await PartWriter.open(job.targetRoot, job.state.entries[i].relPath)
           job.writers.set(i, writer)
@@ -796,6 +808,7 @@ export class TransferSession {
         }
       }
       for (let i = 0; i < job.state.entries.length; i++) {
+        if (!active()) return
         const entry = job.state.entries[i]
         // 收齐性校验：实际字节数必须与声明一致，否则不允许宣告成功
         const received = job.entryReceived.get(i) ?? 0
@@ -804,9 +817,10 @@ export class TransferSession {
         }
         const writer = job.writers.get(i)
         if (!writer) throw new Error(`missing writer: ${entry.relPath}`)
-        await writer.finalize(entry.sha256)
+        await writer.finalize(entry.sha256, active)
       }
       // 完成后的模式特定动作
+      if (!active()) return
       if (job.state.mode === 'clipboard-file') {
         for (const cb of this.clipFilesListeners) cb(Array.from(job.topLevelPaths))
       } else if (job.state.mode === 'clipboard-image') {
@@ -822,6 +836,7 @@ export class TransferSession {
       this.sendControl({ t: 'transfer-result', transferId, ok: false, message: err?.message })
       this.setStatus(job.state, 'failed', err?.message)
     } finally {
+      if (this.incoming.get(transferId) !== job) return
       this.incoming.delete(transferId)
       if (!ok) {
         // 失败：删除已定型的坏文件、中止剩余 .part 写入、清理暂存目录
@@ -848,6 +863,7 @@ export class TransferSession {
 
   private async abortIncoming(transferId: string, job: IncomingJob, reason: string): Promise<void> {
     this.incoming.delete(transferId)
+    await job.completion?.catch(() => {})
     await this.cleanupIncoming(job)
     this.setStatus(job.state, 'cancelled', reason)
   }

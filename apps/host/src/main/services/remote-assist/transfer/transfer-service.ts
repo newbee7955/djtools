@@ -126,15 +126,15 @@ export class TransferService {
     session.broadcastPolicy()
     session.onState((state) => this.emit({ type: 'transfer-state', state }))
     session.onChat((text) => this.emit({ type: 'transfer-chat', text }))
-    session.onClipboardText((text) => {
+    session.onClipboardText(async (text) => {
       // 仅在剪贴板确实写入成功后才广播 clipboard-applied
-      if (this.clipboard.writeText(text)) this.emit({ type: 'clipboard-applied', kind: 'text' })
+      if (await this.clipboard.writeText(text)) this.emit({ type: 'clipboard-applied', kind: 'text' })
     })
-    session.onClipboardFiles((paths) => {
-      if (this.clipboard.writeFiles(paths)) this.emit({ type: 'clipboard-applied', kind: 'files' })
+    session.onClipboardFiles(async (paths) => {
+      if (await this.clipboard.writeFiles(paths)) this.emit({ type: 'clipboard-applied', kind: 'files' })
     })
-    session.onClipboardImage((png) => {
-      if (this.clipboard.writeImage(png)) this.emit({ type: 'clipboard-applied', kind: 'image' })
+    session.onClipboardImage(async (png) => {
+      if (await this.clipboard.writeImage(png)) this.emit({ type: 'clipboard-applied', kind: 'image' })
     })
     this.session = session
     if (Object.values(this.outgoingGrant.clipboard).some(Boolean)) this.startClipboardWatcher(session)

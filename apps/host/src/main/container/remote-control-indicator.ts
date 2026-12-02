@@ -25,8 +25,8 @@ export class RemoteControlIndicator {
     this.onDisconnectCallback = onDisconnect
 
     if (this.window && !this.window.isDestroyed()) {
-      this.window.show()
-      return
+      this.destroy()
+      this.onDisconnectCallback = onDisconnect
     }
 
     const primaryDisplay = screen.getPrimaryDisplay()
@@ -152,7 +152,7 @@ export class RemoteControlIndicator {
     <div class="dot"></div>
     <div style="display: flex; align-items: center;">
       <span class="title">${statusText}</span>
-      <span class="peer-name">(${controllerName})</span>
+      <span class="peer-name">(${controllerName.replace(/[^0-9 ]/g, '')})</span>
     </div>
     ${isControl ? `
     <span id="transferStatus"></span>
@@ -181,11 +181,11 @@ export class RemoteControlIndicator {
 
     this.window.webContents.on('will-navigate', (event, url) => {
       event.preventDefault()
-      if (url.includes('doujiao.internal/disconnect')) {
+      if (url === 'https://doujiao.internal/disconnect') {
         this.onDisconnectCallback?.()
-      } else if (url.includes('doujiao.internal/send-files')) {
+      } else if (isControl && url === 'https://doujiao.internal/send-files') {
         void this.pickAndSendFiles()
-      } else if (url.includes('doujiao.internal/open-folder')) {
+      } else if (isControl && url === 'https://doujiao.internal/open-folder') {
         void TransferService.getInstance().openReceiveFolder()
       }
     })

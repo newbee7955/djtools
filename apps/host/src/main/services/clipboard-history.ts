@@ -11,7 +11,7 @@ export interface ClipboardChange { sequence: number; foreground: string; owner: 
 export interface ChangeMonitor { stop(): void; current(sequence: number): Promise<boolean> }
 export interface ClipboardDevice {
   watch(withApplications: boolean, changed: (change: ClipboardChange) => Promise<void>, failed: () => void): ChangeMonitor
-  read(): ClipboardContent | null
+  read(): ClipboardContent | null | Promise<ClipboardContent | null>
   thumbnail?(bytes: Buffer): Buffer | undefined
 }
 
@@ -224,7 +224,7 @@ export class ClipboardHistory extends EventEmitter {
       const excluded = this.settings.excludedApps
       if (excluded.length && (!change.foreground || excluded.includes(appName(change.foreground)) || excluded.includes(appName(change.owner)))) return
       if (!(await monitor.current(change.sequence)) || epoch !== this.generation) return
-      const content = this.device.read()
+      const content = await this.device.read()
       if (!content || !(await monitor.current(change.sequence)) || epoch !== this.generation) return
       let item: StoredItem
       if (content.type === 'image') {

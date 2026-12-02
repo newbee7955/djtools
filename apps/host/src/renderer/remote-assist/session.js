@@ -52,7 +52,7 @@ export function startSession(config) {
     let relayFallbackStarted = false;
     let iceRestartInProgress = false;
     let iceGeneration = 0;
-    let icePhase = 'direct';
+    let icePhase = iceMode === 'direct-only' ? 'direct' : 'all';
     let remoteDescriptionGeneration = -1;
     const pendingCandidatesByGeneration = new Map();
     const observedLocalCandidates = new Map();
@@ -61,7 +61,7 @@ export function startSession(config) {
     const rtcConfig = {
       iceServers: config.iceServers || [],
       bundlePolicy: 'max-bundle',
-      iceTransportPolicy: 'all',
+      iceTransportPolicy: iceMode === 'relay-only' ? 'relay' : 'all',
       iceCandidatePoolSize: 2
     };
 
@@ -71,7 +71,7 @@ export function startSession(config) {
     const iceServerUrls = (rtcConfig.iceServers || []).map(function (s) { return s && s.urls; }).flat().filter(Boolean);
     console.log('[ICE] 使用的 ICE 服务器:', iceServerUrls.join(', '));
 
-    // 先只用 host/STUN 尝试直连，避免 TURN 中继候选先被提名后锁定本代 ICE。
+    // 自动模式同时收集直连和中继候选；诊断模式可单独验证各路径。
     const allIceServers = rtcConfig.iceServers || [];
     const urlsOfIceServer = function (server) {
       if (!server || !server.urls) return [];
@@ -103,7 +103,7 @@ export function startSession(config) {
       iceTransportPolicy: rtcConfig.iceTransportPolicy,
       iceCandidatePoolSize: rtcConfig.iceCandidatePoolSize
     };
-    const DIRECT_ICE_TIMEOUT_MS = 5000;
+    const ICE_RETRY_TIMEOUT_MS = 12_000;
     const DIRECT_ONLY_DIAGNOSTIC_MS = 10000;
     console.log('[ICE] 模式:', iceMode, '直连服务器:', directOnlyIceServers.length, 'TURN服务器:', turnIceServers.length);
 
@@ -850,8 +850,8 @@ export function startSession(config) {
       directFallbackTimer = setTimeout(function () {
         directFallbackTimer = null;
         void beginRelayFallback('直连候选检查超时');
-      }, DIRECT_ICE_TIMEOUT_MS);
-      console.log('[ICE] 已从 checking 开始直连计时，' + DIRECT_ICE_TIMEOUT_MS + 'ms 后仍未连通则 ICE restart 回退 TURN');
+      }, ICE_RETRY_TIMEOUT_MS);
+      console.log('[ICE] 正在同时尝试直连和中继，' + ICE_RETRY_TIMEOUT_MS + 'ms 后仍未连通则重试 ICE');
     }
 
     function sendIceSignal(type, payload) {
@@ -973,7 +973,7 @@ export function startSession(config) {
 
     function initWebRTC() {
       // 首代只收集 host/STUN 候选；只有一次受控的 ICE restart 才会启用 TURN。
-      pc = new RTCPeerConnection(directRtcConfig);
+      pc = new RTCPeerConnection(iceMode === 'direct-only' ? directRtcConfig : fullRtcConfig);
 
       function handleConnectionFailed(reason) {
         if (iceRestartInProgress) {
@@ -984,7 +984,7 @@ export function startSession(config) {
           void beginRelayFallback(reason);
           return;
         }
-        if (!isController && iceMode === 'auto' && icePhase === 'direct' && turnIceServers.length > 0) {
+        if (!isController && iceMode === 'auto' && iceGeneration === 0 && turnIceServers.length > 0) {
           const waiting = document.getElementById('statsBar');
           if (waiting) waiting.innerText = 'P2P 直连未建立，等待对端切换中继...';
           return;
@@ -1225,7 +1225,7 @@ export function startSession(config) {
               console.warn('[ICE] 忽略旧代次 Offer:', incomingGeneration, '<', iceGeneration);
               return;
             }
-            const incomingPhase = sig.icePhase === 'relay-fallback' || incomingGeneration > 0 ? 'relay-fallback' : 'direct';
+            const incomingPhase = sig.icePhase === 'relay-fallback' || incomingGeneration > 0 ? 'relay-fallback' : icePhase;
             if (incomingGeneration > iceGeneration) {
               iceGeneration = incomingGeneration;
               icePhase = incomingPhase;

@@ -1,7 +1,7 @@
+import { systemClipboard } from '../services/system-clipboard.ts'
 import {
   BrowserWindow,
   screen,
-  clipboard,
   nativeImage,
   ipcMain,
   globalShortcut,
@@ -552,9 +552,9 @@ export class ShelfManager {
     })
 
     // 7. 复制文件路径到剪贴板
-    ipcMain.handle('plugin:shelf:copy-paths', (_, filePaths: string[]) => {
+    ipcMain.handle('plugin:shelf:copy-paths', async (_, filePaths: string[]) => {
       if (filePaths && filePaths.length > 0) {
-        clipboard.writeText(filePaths.join('\n'))
+        await systemClipboard().writeText(filePaths.join('\n'))
         return true
       }
       return false
@@ -627,7 +627,7 @@ export class ShelfManager {
 
   public async pasteFromClipboard(): Promise<{ success: boolean; count: number; message?: string }> {
     // 1. 优先检查剪贴板中的图片 (截屏、复制图片等)
-    const img = clipboard.readImage()
+    const img = await systemClipboard().readImage()
     if (!img.isEmpty()) {
       try {
         const storageDir = join(app.getPath('userData'), 'shelf', 'storage')
@@ -692,7 +692,7 @@ export class ShelfManager {
     }
 
     // 3. 检查是否有文本或 URL
-    const text = clipboard.readText().trim()
+    const text = (await systemClipboard().readText()).trim()
     if (text) {
       this.addItem({ content: text })
       return { success: true, count: 1, message: '已从剪贴板暂存便签文本' }

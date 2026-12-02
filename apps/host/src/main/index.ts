@@ -23,8 +23,6 @@ if (process.platform === 'win32' && is.dev) {
   process.env.LC_ALL = 'zh_CN.UTF-8'
 }
 
-app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns')
-app.commandLine.appendSwitch('ignore-gpu-blocklist')
 
 // 支持通过命令行参数 --profile=<name> 或环境变量 DOUJIAO_PROFILE 指定独立 profile，支持单机多开联调
 const profileArg = process.argv.find((arg) => arg.startsWith('--profile='))
@@ -278,29 +276,30 @@ app.on('window-all-closed', () => {
   }
 })
 
-let aiToolsQuitComplete = false
-app.on('before-quit', async (event) => {
-  if (!aiToolsQuitComplete) {
-    event.preventDefault()
-    AppTrayManager.getInstance().setQuitting(true)
-    await stopAiToolsRuntime().catch(() => {})
-    await import('./services/clipboard-service').then(module => module.ClipboardHistoryService.shutdown()).catch(() => {})
-    aiToolsQuitComplete = true
-    app.quit()
-    return
-  }
-  PinManager.getInstance().unregisterShortcuts()
-  PinManager.getInstance().closeAllPins()
-  try {
-    const { ScreenshotService } = await import('./services/screenshot-service')
-    ScreenshotService.getInstance().unregisterGlobalShortcuts()
-    const { ScreenRecordingService } = await import('./services/screen-recording-service')
-    ScreenRecordingService.getInstance().shutdown()
-    globalShortcut.unregister('CommandOrControl+Alt+Shift+Esc')
-    const { RemoteAssistService } = await import('./services/remote-assist/remote-assist-service')
-    await RemoteAssistService.getInstance().disconnect('app-quit')
-  } catch {}
+let shutdown: Promise<void> | undefined
+let readyToQuit = false
+app.on('before-quit', (event) => {
+  if (readyToQuit) return
+  event.preventDefault()
+  if (shutdown) return shutdown
   AppTrayManager.getInstance().setQuitting(true)
-  PluginViewContainerManager.getInstance().destroyAll()
-  AppTrayManager.getInstance().destroy()
+  shutdown = (async () => {
+    cancelRemoteConsent()
+    PinManager.getInstance().unregisterShortcuts()
+    PinManager.getInstance().closeAllPins()
+    globalShortcut.unregister('CommandOrControl+Alt+Shift+Esc')
+    await Promise.allSettled([
+      stopAiToolsRuntime(),
+      import('./services/clipboard-service').then(m => m.ClipboardHistoryService.shutdown()),
+      import('./services/screenshot-service').then(m => m.ScreenshotService.getInstance().unregisterGlobalShortcuts()),
+      import('./services/screen-recording-service').then(m => m.ScreenRecordingService.getInstance().shutdown()),
+      import('./services/remote-assist/remote-assist-service').then(m => m.RemoteAssistService.getInstance().disconnect('app-quit'))
+    ])
+    PluginViewContainerManager.getInstance().destroyAll()
+    AppTrayManager.getInstance().destroy()
+  })().finally(() => {
+    readyToQuit = true
+    app.quit()
+  })
+  return shutdown
 })

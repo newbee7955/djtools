@@ -1,4 +1,5 @@
-import { app, clipboard, nativeImage, type NativeImage } from 'electron'
+import { systemClipboard } from './system-clipboard.ts'
+import { app, nativeImage, type NativeImage } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -14,13 +15,11 @@ function thumbnail(image: NativeImage): Buffer | undefined {
 }
 
 function electronClipboard(): ClipboardDevice {
-  function read(): ClipboardContent | null {
-    const formats = clipboard.availableFormats()
-    if (formats.some(format => /image|bitmap|dib/i.test(format))) {
-      const image = clipboard.readImage()
-      if (!image.isEmpty()) return { type: 'image', bytes: image.toPNG(), ...image.getSize(), thumbnail: thumbnail(image) }
-    }
-    const text = clipboard.readText()
+  const clipboard = systemClipboard()
+  async function read(): Promise<ClipboardContent | null> {
+    const image = await clipboard.readImage()
+    if (!image.isEmpty()) return { type: 'image', bytes: image.toPNG(), ...image.getSize(), thumbnail: thumbnail(image) }
+    const text = await clipboard.readText()
     return text ? { type: 'text', text } : null
   }
   let polled: ClipboardContent | null = null
@@ -37,18 +36,29 @@ function electronClipboard(): ClipboardDevice {
       if (withApps) throw Error('当前平台不支持识别前台应用')
       let sequence = 0
       const fingerprint = (c: ClipboardContent | null) => c?.type === 'image' ? createHash('sha256').update(c.bytes).digest('hex') : c?.text
-      let previous = fingerprint(read())
-      const timer = setInterval(() => {
+      let previous: string | undefined
+      let stopped = false, busy = false, initial = true
+      const poll = async () => {
+        if (busy || stopped) return
+        busy = true
         try {
-          polled = read()
-          const key = fingerprint(polled)
-          if (key === previous) return
-          previous = key
-          void changed({ sequence: ++sequence, foreground: '', owner: '' }).catch(() => { })
-        } catch { failed() }
-      }, 900)
+          const content = await read()
+          if (stopped) return
+          const key = fingerprint(content)
+          if (initial || key !== previous) {
+            const notify = !initial
+            initial = false
+            previous = key
+            polled = content
+            if (notify) await changed({ sequence: ++sequence, foreground: '', owner: '' })
+          }
+        } catch { if (!stopped) failed() }
+        finally { busy = false }
+      }
+      void poll()
+      const timer = setInterval(() => void poll(), 900)
       timer.unref()
-      return { stop: () => { clearInterval(timer); polled = null }, current: async n => n === sequence }
+      return { stop: () => { stopped = true; clearInterval(timer); polled = null }, current: async n => !stopped && n === sequence }
     }
   }
 }
@@ -69,14 +79,14 @@ export class ClipboardHistoryService extends ClipboardHistory {
 
   public startWatching() { return this.setPluginEnabled(true) }
   public stopWatching() { return this.setPluginEnabled(false) }
-  public writeText(text: string): boolean {
-    try { clipboard.writeText(text); return true } catch { return false }
+  public async writeText(text: string): Promise<boolean> {
+    try { await systemClipboard().writeText(text); return true } catch { return false }
   }
-  public writeImage(dataUrl: string): boolean {
+  public async writeImage(dataUrl: string): Promise<boolean> {
     try {
       const image = nativeImage.createFromDataURL(dataUrl)
       if (image.isEmpty()) return false
-      clipboard.writeImage(image)
+      await systemClipboard().writeImage(image)
       return true
     } catch { return false }
   }

@@ -2,6 +2,7 @@ import test, { before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { createServer } from 'vite'
 import tailwindcss from 'tailwindcss'
@@ -12,7 +13,7 @@ const panel = resolve(root, 'apps/host/src/renderer/src/components/AiToolsPanel.
 let server, browser, base
 before(async () => {
   server = await createServer({ configFile: false, root, server: { host: '127.0.0.1', port: 0 }, css: { postcss: { plugins: [tailwindcss({ content: [resolve(root, 'apps/host/src/renderer/src/**/*.{tsx,css}')], theme: { extend: {} } })] } }, plugins: [{ name: 'ui-harness', resolveId(id) {
-    if (id === '/ui-entry.tsx') return resolve(root, '.superpowers/sdd/ai-mcp/ui-entry.tsx')
+    if (id === '/ui-entry.tsx') return resolve(root, 'apps/host/tests/fixtures/ai-panel.tsx')
     if (id === '/ui-panel.tsx') return existsSync(panel) ? panel : '\0ui-baseline'
   }, load(id) { if (id === '\0ui-baseline') return 'export default function Panel(){return null}' } }] })
   await server.listen(); base = `http://127.0.0.1:${server.httpServer.address().port}`
@@ -20,8 +21,10 @@ before(async () => {
 })
 after(async () => { await browser?.close(); await server?.close() })
 async function open(options = {}, theme = 'light') {
-  const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport: { width: 1000, height: 1050 } })
+  const context = await browser.newContext({ viewport: { width: 1000, height: 1050 } })
   await context.addInitScript(({ options }) => {
+    let clipboardText = ''
+    Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => clipboardText, writeText: async value => { clipboardText = String(value) } } })
     const titles = ['选择区域截图', '选择图片', '离线识别图片文字', '列出 Markdown 文件', '读取 Markdown 文件', '新建 Markdown 文件']
     const names = ['screen_capture', 'image_import', 'ocr_recognize', 'markdown_list', 'markdown_read', 'markdown_create']
     const state = { enabled: false, running: false, outputDirectory: null, ocrReady: false, calls: [], tools: names.map((name, i) => ({ name, title: titles[i], description: titles[i], pluginId: i === 0 ? 'screen-pin' : i < 3 ? 'ocr-recognizer' : 'markdown-editor', enabled: true, requiresApproval: [0,1,5].includes(i), readOnly: ![0,5].includes(i), inputSchema: {} })), ...options }
@@ -40,7 +43,7 @@ async function open(options = {}, theme = 'light') {
     }
     if (options.noHost) delete window.hostAPI
   }, { options })
-  const page = await context.newPage(); page.setDefaultTimeout(2500); await page.goto(`${base}/.superpowers/sdd/ai-mcp/ui-harness.html?theme=${theme}`)
+  const page = await context.newPage(); page.setDefaultTimeout(2500); await page.goto(`${base}/apps/host/tests/fixtures/ai-panel.html?theme=${theme}`)
   return { page, context }
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -184,7 +187,7 @@ test('delayed failed background status cannot show stale error after completed e
   } finally { await context.close() }
 })
 test('light dark and cyber panels fit narrow viewport with readable controls', async () => {
-  const dir = resolve(root, '.superpowers/sdd/ai-mcp/ui-screenshots'); mkdirSync(dir, { recursive: true })
+  const dir = resolve(tmpdir(), 'doujiao-ai-fixture-screenshots'); mkdirSync(dir, { recursive: true })
   for (const theme of ['light', 'dark', 'cyber']) {
     const { page, context } = await open({ ocrReady: true, outputDirectory: 'D:\\AI Markdown' }, theme)
     try {
