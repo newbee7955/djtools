@@ -97,6 +97,7 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [showServerModal, setShowServerModal] = useState(false)
   const [serverUrlInput, setServerUrlInput] = useState('')
+  const [clearServerToken, setClearServerToken] = useState(false)
   const [preferredFps, setPreferredFps] = useState<number>(() => {
     const saved = localStorage.getItem('doujiao:remote-assist:default-fps')
     return saved ? Number(saved) : 60
@@ -439,6 +440,7 @@ export default function App() {
             style={{ padding: '4px 8px', fontSize: '12px' }}
             onClick={() => {
               setServerUrlInput(deviceInfo.signalingUrl || '')
+              setClearServerToken(false)
               setShowServerModal(true)
             }}
             title="配置信令服务器地址"
@@ -821,6 +823,7 @@ export default function App() {
               onChange={(e) => setServerUrlInput(e.target.value)}
               placeholder="wss://signal.example.com/v1/signal"
             />
+            <label><input type="checkbox" checked={clearServerToken} onChange={e => setClearServerToken(e.target.checked)} /> 清除该地址的连接令牌</label>
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
               <button
                 className="btn btn-secondary"
@@ -836,7 +839,7 @@ export default function App() {
                 onClick={async () => {
                   try {
                     if (sdk?.remoteAssist?.setSignalingUrl) {
-                      if (!await sdk.remoteAssist.setSignalingUrl(serverUrlInput)) return
+                      if (!await sdk.remoteAssist.setSignalingUrl(serverUrlInput, clearServerToken)) return
                     }
                     setShowServerModal(false)
                     sdk?.ui?.notify({

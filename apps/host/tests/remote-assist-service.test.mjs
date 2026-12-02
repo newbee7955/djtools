@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { MockWebSocket, peer, other, viewGrant } from './remote-signaling-fixture.mjs'
 import { createHmac } from 'node:crypto'
-import { SignalingClient } from '../src/main/services/remote-assist/signaling-client.ts'
+import { SignalingClient, resolveSignalingEdit } from '../src/main/services/remote-assist/signaling-client.ts'
 import { RemoteAssistService } from '../src/main/services/remote-assist/remote-assist-service.ts'
 import { DeviceIdentityStore } from '../src/main/services/remote-assist/device-identity-store.ts'
 
@@ -15,6 +15,16 @@ class MemoryStore {
   set(key, value) { this.storage.set(key, value) }
   has(key) { return this.storage.has(key) }
 }
+
+test('saving the publicly displayed signaling URL preserves credentials only for the exact same endpoint', () => {
+  const address = 'wss://signal.example/v1/signal'
+  const previous = address + '?token=old-test-token'
+  assert.equal(resolveSignalingEdit(address, previous), previous)
+  assert.equal(resolveSignalingEdit(address, previous, true), address)
+  assert.equal(resolveSignalingEdit(address + '?token=new', previous), address + '?token=new')
+  assert.equal(resolveSignalingEdit('wss://other.example/v1/signal', previous), 'wss://other.example/v1/signal')
+  assert.equal(resolveSignalingEdit('wss://signal.example/another', previous), 'wss://signal.example/another')
+})
 
 function createTestHarness() {
   let activeMockWs = null

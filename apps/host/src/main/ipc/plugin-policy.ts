@@ -186,7 +186,8 @@ shape('remote-assist', {
   'get-device-info refresh-safety-code transfer:get-settings transfer:set-receive-dir transfer:choose-and-send transfer:open-receive-folder':
     '',
   'request-session': 's s s?',
-  'disconnect set-signaling-url transfer:cancel transfer:send-chat': 's',
+  'disconnect transfer:cancel transfer:send-chat': 's',
+  'set-signaling-url': 's b?',
   'set-preferred-fps': 'n',
   'transfer:set-policy': 'o',
   'transfer:send-paths': 'v',

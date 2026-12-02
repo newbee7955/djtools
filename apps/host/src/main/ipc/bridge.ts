@@ -880,7 +880,7 @@ export function registerPluginIpcBridge(): void {
     return await RemoteAssistService.getInstance().disconnect('plugin-requested')
   })
 
-  handle('plugin:remote-assist:set-signaling-url', async (event, url: string) => {
+  handle('plugin:remote-assist:set-signaling-url', async (event, url: string, clearSavedToken = false) => {
     await checkRemoteAssistPermission(event.sender.id)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
     const { dialog } = await import('electron')
@@ -889,7 +889,7 @@ export function registerPluginIpcBridge(): void {
     const decision = await dialog.showMessageBox({ type: 'question', title: '更改远控信令服务器', message: '连接至 ' + target.host + '？', detail: '该服务将处理本机的远控连接请求。', buttons: ['取消', '更改'], defaultId: 0, cancelId: 0 })
     if (decision.response !== 1) return false
     authorizePlugin(event,'plugin:remote-assist:set-signaling-url')
-    return RemoteAssistService.getInstance().setSignalingUrl(normalized)
+    return RemoteAssistService.getInstance().setSignalingUrl(normalized, clearSavedToken)
   })
 
   handle('plugin:remote-assist:set-preferred-fps', async (event, fps: number) => {

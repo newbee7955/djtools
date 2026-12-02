@@ -426,7 +426,7 @@ const sdk: DoujiaoSDK = {
 
   remoteAssist: {
     getDeviceInfo: () => ipcRenderer.invoke('plugin:remote-assist:get-device-info'),
-    setSignalingUrl: (url: string) => ipcRenderer.invoke('plugin:remote-assist:set-signaling-url', url),
+    setSignalingUrl: (url: string, clearSavedToken = false) => ipcRenderer.invoke('plugin:remote-assist:set-signaling-url', url, clearSavedToken),
     refreshSafetyCode: () => ipcRenderer.invoke('plugin:remote-assist:refresh-safety-code'),
     setPreferredFps: (fps: number) => ipcRenderer.invoke('plugin:remote-assist:set-preferred-fps', fps),
     requestSession: (targetDeviceCode: string, permission: RemoteAssistPermission, safetyCode?: string) =>

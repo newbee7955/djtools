@@ -27,7 +27,7 @@ import {
   type DeviceIdentity
 } from './device-identity-store.ts'
 import { readSessionGrant, transferPolicy, type SessionGrant } from './session-grant.ts'
-import { SignalingClient, normalizeSignalingUrl } from './signaling-client.ts'
+import { SignalingClient, resolveSignalingEdit } from './signaling-client.ts'
 import { RemoteInputHelper } from './remote-input-helper.ts'
 import { InputSeqDedupe } from './input-seq-dedupe.ts'
 import {
@@ -205,9 +205,9 @@ export class RemoteAssistService {
     return this.identityStore.refreshSafetyCode()
   }
 
-  public async setSignalingUrl(url: string): Promise<boolean> {
+  public async setSignalingUrl(url: string, clearSavedToken = false): Promise<boolean> {
     if (this.state.phase !== 'idle') throw new Error('请先结束当前会话')
-    const normalized = normalizeSignalingUrl(url)
+    const normalized = resolveSignalingEdit(url, this.signalingClient.getSignalingUrl(), clearSavedToken)
     await this.signalingClient.setSignalingUrl(normalized)
     this.identityStore.setSignalingUrl(normalized)
     return true

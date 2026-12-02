@@ -778,7 +778,7 @@ export type RemoteAssistEvent =
 
 export interface RemoteAssistApi {
   getDeviceInfo(): Promise<RemoteAssistDeviceInfo>;
-  setSignalingUrl?(url: string): Promise<boolean>;
+  setSignalingUrl?(url: string, clearSavedToken?: boolean): Promise<boolean>;
   refreshSafetyCode?(): Promise<string>;
   setPreferredFps?(fps: number): Promise<boolean>;
   requestSession(targetDeviceCode: string, permission: RemoteAssistPermission, safetyCode?: string): Promise<RemoteAssistSessionStatus>;

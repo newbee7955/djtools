@@ -52,6 +52,14 @@ export function normalizeSignalingUrl(rawUrl: string): string {
   return url.href
 }
 
+export function resolveSignalingEdit(input: string, current: string, clearSavedToken = false): string {
+  const target = normalizeSignalingUrl(input)
+  const publicTarget = target.split('?')[0]
+  if (clearSavedToken) return publicTarget
+  if (target === publicTarget && current.split('?')[0] === publicTarget) return current
+  return target
+}
+
 export class SignalingClient {
   private signalingUrl: string
   private createWebSocketFn?: (url: string) => any
