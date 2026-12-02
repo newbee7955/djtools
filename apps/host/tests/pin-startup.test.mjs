@@ -21,7 +21,7 @@ const [mainCode, pinCode, pluginViewCode, preloadCode] = await Promise.all([
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
-function harness() {
+function harness({ migrateStorage = () => {} } = {}) {
   const handlers = new Map(), shortcuts = new Map(), windows = [], shellLoads = [], intervals = new Set()
   let clipboardImage = null, readyTask, finishRuntime, quitting = false
   const runtimeStarted = new Promise((resolve) => { finishRuntime = resolve })
@@ -103,7 +103,7 @@ function harness() {
     'electron-log': { default: { initialize() {}, functions: {} } },
     '@electron-toolkit/utils': { is: { dev: false } },
     '../ipc/plugin-sender': {pluginHandler:(channel,listener)=>electron.ipcMain.handle(channel,listener),registerAuxiliaryPlugin:noop,authorizePlugin:noop,canDeliver:()=>true,canDeliverHost:()=>true},
-    './services/object-storage-resources':{migrateLegacyStorageOrigins:async()=>{}},
+    './services/object-storage-resources': { migrateLegacyStorageOrigins: () => migrateStorage(app) },
     './plugins/bundled-install':{upgradeInstalledBundles:async()=>{}},
     './protocol': { registerPluginScheme: noop, registerPluginProtocol: noop },
     './security': { setupSecurityGuards: noop },
@@ -161,6 +161,21 @@ function harness() {
     }
   }
 }
+
+test('closing the only migration window keeps startup alive until the main window has opened', async () => {
+  const h = harness({ migrateStorage(app) {
+    // Each origin gets its own temporary window before the main shell exists.
+    app.emit('window-all-closed')
+    app.emit('window-all-closed')
+  } })
+  let quitCalls = 0
+  h.app.quit = () => { quitCalls++ }
+  await h.completeStartup()
+  assert.equal(quitCalls, 0)
+  assert.equal(h.shellLoads.length, 1)
+  h.app.emit('window-all-closed')
+  assert.equal(quitCalls, 1)
+})
 
 test('clipboard pin IPC is callable before the shell loads and while AI startup is pending', async () => {
   const h = harness()

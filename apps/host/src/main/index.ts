@@ -59,6 +59,7 @@ if (!gotTheLock) {
 registerPluginScheme()
 
 let mainWindow: BrowserWindow | null = null
+let mainWindowHasOpened = false
 
 function createWindow(): BrowserWindow {
   const trayManager = AppTrayManager.getInstance()
@@ -149,6 +150,7 @@ app.whenReady().then(async () => {
   await upgradeInstalledBundles()
 
   mainWindow = createWindow()
+  mainWindowHasOpened = true
 
   // 3. 初始化全局屏幕截图服务 (注册全局快捷键 Alt+Shift+A 与 Ctrl+Alt+A)
   const { ScreenshotService } = await import('./services/screenshot-service')
@@ -275,7 +277,8 @@ app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  // Storage migration closes its temporary windows before the first shell opens.
+  if (mainWindowHasOpened && process.platform !== 'darwin') {
     app.quit()
   }
 })
