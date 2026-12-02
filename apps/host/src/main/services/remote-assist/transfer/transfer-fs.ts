@@ -2,7 +2,7 @@
  * 传输用文件系统原语：目录、路径树扫描、分块读取、原子落盘、哈希
  */
 
-import fs from 'node:fs/promises'
+import fs, { type FileHandle } from 'node:fs/promises'
 import { constants, createReadStream, createWriteStream } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -88,15 +88,18 @@ export function sha256File(absPath: string): Promise<string> {
   })
 }
 
-export async function readChunk(absPath: string, offset: number, length: number): Promise<Uint8Array> {
-  const handle = await fs.open(absPath, 'r')
-  try {
-    const buffer = Buffer.alloc(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, offset)
-    return new Uint8Array(buffer.subarray(0, bytesRead))
-  } finally {
-    await handle.close()
+export async function readChunk(source: string | FileHandle, offset: number, length: number): Promise<Uint8Array> {
+  if (typeof source === 'string') {
+    const handle = await fs.open(source, 'r')
+    try {
+      return await readChunk(handle, offset, length)
+    } finally {
+      await handle.close()
+    }
   }
+  const buffer = Buffer.allocUnsafe(length)
+  const { bytesRead } = await source.read(buffer, 0, length, offset)
+  return buffer.subarray(0, bytesRead)
 }
 
 export class PartWriter {

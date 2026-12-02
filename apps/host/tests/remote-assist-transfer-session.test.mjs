@@ -827,3 +827,181 @@ test('a low-water notification resumes a blocked transfer, including during inte
     assert.equal(waits,1)
   } finally {a.dispose();b.dispose();await cleanup(dir)}
 })
+
+function observeFileOpens(t, files, onOpen) {
+  const opens = new Map(), closes = new Map()
+  const open = fs.open.bind(fs)
+  t.mock.method(fs, 'open', async (file, flags, ...args) => {
+    const handle = await open(file, flags, ...args)
+    if (!files.includes(file) || flags !== 'r') return handle
+    opens.set(file, (opens.get(file) ?? 0) + 1)
+    onOpen?.(handle)
+    const close = handle.close.bind(handle)
+    handle.close = async () => {
+      await close()
+      closes.set(file, (closes.get(file) ?? 0) + 1)
+    }
+    return handle
+  })
+  return { opens, closes }
+}
+
+test('each sending file keeps one reader while the full wire frame adapts to interaction and negotiated size', async t => {
+  const dir = await tempDir()
+  const file = path.join(dir, 'sample.bin'), empty = path.join(dir, 'empty')
+  const original = Buffer.alloc(900000)
+  for (let i = 0; i < original.length; i++) original[i] = (i * 17) & 255
+  await fs.writeFile(file, original)
+  await fs.writeFile(empty, '')
+  const opened = observeFileOpens(t, [file, empty])
+  const ta = new LoopbackTransport(), tb = new LoopbackTransport()
+  const sent = []
+  const interactive = () => sent.length >= 1 && sent.length < 4
+  const negotiated = () => sent.length === 3 ? 7000 : 262144
+  ta.isInteracting = interactive
+  ta.maxMessageSize = negotiated
+  const send = ta.send.bind(ta)
+  ta.send = frame => {
+    if (frame[0] === 2) sent.push({size:frame.length, cap:Math.min(interactive() ? 16384 : 65536, negotiated())})
+    send(frame)
+  }
+  link(ta, tb)
+  const a = approvedSession({transport:ta, receiveDir:dir, stagingDir:path.join(dir,'s')})
+  const b = approvedSession({transport:tb, receiveDir:path.join(dir,'dest'), stagingDir:path.join(dir,'r')})
+  try {
+    await a.enqueueSend([empty,file])
+    await waitFor(() => a.list().some(s => s.status === 'done'))
+    assert.ok(sent.length > 5)
+    assert.ok(sent.every(({size,cap}) => size <= cap), 'each complete SCTP message fits the current budget')
+    assert.ok(sent[0].size > 60000 && sent[4].size > 60000, 'idle bulk framing resumes after interaction')
+    assert.equal(opened.opens.get(file), 1)
+    assert.equal(opened.closes.get(file), 1)
+    assert.deepEqual(await fs.readFile(path.join(dir,'dest','sample.bin')), original)
+    assert.equal((await fs.stat(path.join(dir,'dest','empty'))).size, 0)
+  } finally { a.dispose(); b.dispose(); await cleanup(dir) }
+})
+
+test('parallel sessions close independent readers on a gated cancellation and send failure', async t => {
+  const dir = await tempDir(), files = ['cancel','fail'].map(name=>path.join(dir,name+'.bin'))
+  await Promise.all(files.map(file=>fs.writeFile(file,Buffer.alloc(900000,61))))
+  const observed = observeFileOpens(t,files)
+  const pairs = files.map((file, index) => {
+    const ta=new LoopbackTransport(), tb=new LoopbackTransport()
+    link(ta,tb)
+    let sent=0, waiting
+    const send=ta.send.bind(ta)
+    ta.send=bytes=>{
+      if(bytes[0]===2 && ++sent===2 && index===1)throw Error('synthetic channel interruption')
+      send(bytes)
+    }
+    ta.bufferedAmount=()=>index===0 && sent===1?2000000:0
+    ta.onBufferChange=fn=>{waiting=fn; return ()=>{waiting=undefined}}
+    const a=approvedSession({transport:ta,receiveDir:dir,stagingDir:path.join(dir,'s'+index)})
+    const b=approvedSession({transport:tb,receiveDir:path.join(dir,'dest'+index),stagingDir:path.join(dir,'r'+index)})
+    return {a,b,waiting:()=>Boolean(waiting)}
+  })
+  try {
+    const ids=await Promise.all(pairs.map(({a},i)=>a.enqueueSend([files[i]])))
+    await waitFor(()=>pairs[0].waiting() && pairs[1].a.list()[0]?.status==='failed')
+    pairs[0].a.cancel(ids[0])
+    assert.equal(pairs[0].a.list()[0].status,'cancelled')
+    await waitFor(()=>files.every(file=>observed.closes.has(file)))
+    for(const file of files){assert.equal(observed.opens.get(file),1);assert.equal(observed.closes.get(file),1)}
+    await waitFor(()=>pairs.every(({b})=>['cancelled','failed'].includes(b.list()[0]?.status)))
+  } finally {
+    for(const {a,b} of pairs){a.dispose();b.dispose()}
+    await cleanup(dir)
+  }
+})
+
+test('progress coalesces between immediate state transitions for both transfer peers',async()=>{
+  const dir=await tempDir(),file=path.join(dir,'progress.bin')
+  await fs.writeFile(file, Buffer.alloc(900000,9))
+  const ta=new LoopbackTransport(),tb=new LoopbackTransport()
+  link(ta,tb)
+  let sent=0,wake,paused=true
+  ta.maxMessageSize=()=>8192
+  const send=ta.send.bind(ta)
+  ta.send=bytes=>{if(bytes[0]===2)sent++;send(bytes)}
+  ta.bufferedAmount=()=>sent>=16 && paused?2000000:0
+  ta.onBufferChange=fn=>{wake=fn;return ()=>{wake=undefined}}
+  const a=approvedSession({transport:ta,receiveDir:dir,stagingDir:path.join(dir,'s')})
+  const b=approvedSession({transport:tb,receiveDir:path.join(dir,'dest'),stagingDir:path.join(dir,'r')})
+  const series=[[],[]]
+  for(const [i,session] of [a,b].entries())session.onState(s=>series[i].push({status:s.status,bytes:s.transferredBytes,at:performance.now()}))
+  try{
+    await a.enqueueSend([file])
+    await waitFor(()=>Boolean(wake)&&series.every(events=>events.some(e=>e.status==='active' && e.bytes>0)))
+    for(const events of series){
+      assert.equal(events[0].status,'pending','announce initial state before progress')
+      assert.equal(events.filter(e=>e.status==='active'&&e.bytes>0).length,1,'buffered burst is published once')
+    }
+    paused=false;wake()
+    await waitFor(()=>series.every(events=>events.at(-1)?.status==='done'))
+    for(const events of series){
+      const last=events.at(-1)
+      assert.equal(last.bytes,900000)
+      assert.ok(events.filter(e=>e.status==='active'&&e.bytes>0).length<=1+Math.ceil((last.at-events[0].at)/100))
+    }
+    const counts=series.map(a=>a.length)
+    await new Promise(done=>setTimeout(done,125))
+    assert.deepEqual(series.map(a=>a.length),counts,'no stale progress after completion')
+  }finally{a.dispose();b.dispose();await cleanup(dir)}
+})
+
+test('interaction beginning during disk I/O splits unread bytes, and peer cancellation wakes the file reader', async t => {
+  const dir = await tempDir(), file = path.join(dir, 'switch.bin')
+  await fs.writeFile(file, Buffer.alloc(180000, 4))
+  let interacting = false, waiting
+  const observed = observeFileOpens(t, [file], handle => {
+    const read = handle.read.bind(handle)
+    handle.read = async (...args) => {
+      const result = await read(...args)
+      interacting = true
+      return result
+    }
+  })
+  const ta = new LoopbackTransport(), tb = new LoopbackTransport()
+  link(ta,tb)
+  ta.isInteracting = () => interacting
+  const sent = []
+  const send = ta.send.bind(ta)
+  ta.send = frame => { if (frame[0] === 2) sent.push(frame.length); send(frame) }
+  ta.bufferedAmount = () => sent.length > 0 ? 2 * 1024 * 1024 : 0
+  ta.onBufferChange = cb => { waiting = cb; return () => { waiting = undefined } }
+  const a = approvedSession({transport:ta, receiveDir:dir, stagingDir:path.join(dir,'local')})
+  const b = approvedSession({transport:tb, receiveDir:path.join(dir,'dest'), stagingDir:path.join(dir,'peer')})
+  const statuses = []
+  a.onState(s => statuses.push(s.status))
+  try {
+    const id = await a.enqueueSend([file])
+    await waitFor(() => Boolean(waiting))
+    assert.equal(sent.length, 1)
+    assert.ok(sent[0] <= 16384, 'apply the latest interaction state after reading the bulk-size buffer')
+    b.cancel(id)
+    assert.equal(statuses.at(-1), 'cancelled', 'peer cancellation bypasses the progress timer')
+    await waitFor(() => observed.closes.get(file) === 1 && b.list()[0]?.status === 'cancelled')
+    assert.equal(observed.opens.get(file), 1)
+    assert.equal(waiting, undefined)
+  } finally { a.dispose(); b.dispose(); await cleanup(dir) }
+})
+
+test('a source truncated after the offer fails, closes the reader and discards the pending receive', async t => {
+  const dir = await tempDir(), file = path.join(dir,'changing.bin')
+  await fs.writeFile(file, Buffer.alloc(40000))
+  const observed = observeFileOpens(t, [file], handle => {
+    const read = handle.read.bind(handle)
+    handle.read = async (...args) => { await fs.truncate(file,0); return read(...args) }
+  })
+  const ta=new LoopbackTransport(), tb=new LoopbackTransport()
+  link(ta,tb)
+  const a=approvedSession({transport:ta,receiveDir:dir,stagingDir:path.join(dir,'s')})
+  const b=approvedSession({transport:tb,receiveDir:path.join(dir,'dest'),stagingDir:path.join(dir,'r')})
+  try {
+    await a.enqueueSend([file])
+    await waitFor(()=>a.list()[0]?.status==='failed' && b.list()[0]?.status==='cancelled')
+    assert.equal(observed.opens.get(file),1)
+    assert.equal(observed.closes.get(file),1)
+    assert.deepEqual(await fs.readdir(path.join(dir,'dest')),[])
+  } finally { a.dispose(); b.dispose(); await cleanup(dir) }
+})

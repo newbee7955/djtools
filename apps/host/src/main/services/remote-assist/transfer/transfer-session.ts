@@ -110,6 +110,10 @@ const MAX_CHAT_BYTES = 4 * 1024
 const MAX_CLIP_TEXT_BYTES = 400 * 1024
 const FLOW_HIGH = 512 * 1024
 const FLOW_LOW = 64 * 1024
+const BULK_MESSAGE_BYTES = 64 * 1024
+const INTERACTIVE_MESSAGE_BYTES = 16 * 1024
+const PROGRESS_INTERVAL_MS = 100
+const EMPTY_PAYLOAD = new Uint8Array(0)
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
@@ -133,6 +137,8 @@ function isTerminalStatus(status: TransferStatus): boolean {
 }
 
 export class TransferSession {
+  private pendingProgress = new Set<TransferState>()
+  private progressTimer: ReturnType<typeof setTimeout> | undefined
   private wakeCapacity: (() => void) | null = null
   private transport: FrameTransport
   private receiveDir: string
@@ -294,6 +300,9 @@ export class TransferSession {
   public dispose(): void {
     this.wakeCapacity?.()
     this.disposed = true
+    clearTimeout(this.progressTimer)
+    this.progressTimer = undefined
+    this.pendingProgress.clear()
     const closing = Array.from(this.incoming, ([id, job]) => this.abortIncoming(id, job, 'disposed'))
     this.incoming.clear()
     for (const job of this.outgoingQueue) {
@@ -366,15 +375,25 @@ export class TransferSession {
     if (!job) return
     this.activeOutgoing = job
     this.setStatus(job.state, 'active')
+    let accepted = false
     try {
       // 先等对端 transfer-accept 再推分块：被拒绝则一个字节都不上传
       await this.waitForAccept(job)
       if (this.canContinueSending(job)) {
+        accepted = true
         await this.flowChunks(job)
       }
+      if (!this.transport.isOpen() && !isTerminalStatus(job.state.status)) throw new Error('传输通道已关闭')
     } catch (err: any) {
       // 被拒绝时状态已是 rejected（终态保护），此处不会覆盖；超时则置 failed
       this.setStatus(job.state, 'failed', err?.message)
+      if (accepted && !this.disposed && this.transport.isOpen()) {
+        try {
+          this.sendControl({ t: 'transfer-cancel', transferId: job.state.transferId, reason: 'send-failed' })
+        } catch {
+          // The local failure has already been published if the channel closed before cancellation.
+        }
+      }
     } finally {
       this.activeOutgoing = null
       void this.pumpQueue()
@@ -434,32 +453,52 @@ export class TransferSession {
     }
   }
 
+  private payloadLimit(emptyHeaderBytes: number, seq: number): number {
+    const target = this.transport.isInteracting?.() ? INTERACTIVE_MESSAGE_BYTES : BULK_MESSAGE_BYTES
+    const wireLimit = Math.min(target, this.transport.maxMessageSize?.() ?? target)
+    // The encoded empty frame already includes seq:0 and len:0. Account for the extra decimal digits.
+    const available = Math.floor(wireLimit) - emptyHeaderBytes - (String(seq).length - 1)
+    const payload = available - (String(available).length - 1)
+    if (!Number.isSafeInteger(payload) || payload < 1) throw new Error('SCTP message size too small')
+    return payload
+  }
+
   private async flowChunks(job: OutgoingJob): Promise<void> {
-    // The JSON frame header includes a locally generated UUID and integer indices.
-    // Reserving 256 bytes keeps the *encoded* message under SCTP's negotiated limit.
-    const mtu = this.transport.maxMessageSize?.() ?? (CHUNK_SIZE + 256)
-    const chunkSize = Math.min(CHUNK_SIZE, mtu - 256)
-    if (chunkSize <= 0) throw new Error('SCTP message size too small')
-    for (let entryIndex = 0; entryIndex < job.state.entries.length; entryIndex++) {
-      const entry = job.state.entries[entryIndex]
-      const source = job.sources[entryIndex]
-      let seq = 0
-      for (let offset = 0; offset < entry.size; offset += chunkSize) {
-        if (!this.canContinueSending(job)) return
-        const length = Math.min(chunkSize, entry.size - offset)
-        const chunk = job.inlineBytes
-          ? job.inlineBytes.subarray(offset, offset + length)
-          : await readChunk(source.absPath, offset, length)
-        await this.waitForCapacity(job)
-        if (!this.canContinueSending(job)) return
-        this.transport.send(encodeBinaryFrame({ transferId: job.state.transferId, entryIndex, seq, len: chunk.length }, chunk))
-        job.state.transferredBytes += chunk.length
-        this.emitState(job.state)
-        seq++
+    for (const [entryIndex, entry] of job.state.entries.entries()) {
+      if (!this.canContinueSending(job)) return
+      if (entry.size === 0) continue
+      const header = { transferId: job.state.transferId, entryIndex, seq: 0, len: 0 }
+      const emptyHeaderBytes = encodeBinaryFrame(header, EMPTY_PAYLOAD).length
+      const file = job.inlineBytes ? undefined : await fs.open(job.sources[entryIndex].absPath, 'r')
+      try {
+        let offset = 0
+        let seq = 0
+        while (offset < entry.size && this.canContinueSending(job)) {
+          const length = Math.min(this.payloadLimit(emptyHeaderBytes, seq), entry.size - offset)
+          const data = file
+            ? await readChunk(file, offset, length)
+            : job.inlineBytes!.subarray(offset, offset + length)
+          if (data.length === 0) throw new Error('源文件未包含声明的字节数')
+          let used = 0
+          while (used < data.length) {
+            await this.waitForCapacity(job)
+            if (!this.canContinueSending(job)) return
+            // Input or negotiation may change while the disk read or backpressure wait is pending.
+            const len = Math.min(data.length - used, this.payloadLimit(emptyHeaderBytes, seq))
+            const chunk = data.subarray(used, used + len)
+            this.transport.send(encodeBinaryFrame({ ...header, seq, len }, chunk))
+            used += len
+            offset += len
+            seq++
+            job.state.transferredBytes += len
+            this.reportProgress(job.state)
+          }
+        }
+      } finally {
+        await file?.close()
       }
     }
-    if (!this.canContinueSending(job)) return
-    this.sendControl({ t: 'transfer-complete', transferId: job.state.transferId })
+    if (this.canContinueSending(job)) this.sendControl({ t: 'transfer-complete', transferId: job.state.transferId })
   }
 
   private canContinueSending(job: OutgoingJob): boolean {
@@ -683,6 +722,8 @@ export class TransferSession {
     }
     // 同步登记再执行 await：发送端在 offer 之后立即发分块，异步登记会丢帧
     this.incoming.set(frame.transferId, job)
+    this.emitState(state)
+    if (this.disposed || this.incoming.get(frame.transferId) !== job) return
     await ensureDir(targetRoot)
     const free = await estimateFreeBytes(targetRoot)
     if (this.disposed || this.incoming.get(frame.transferId) !== job) return
@@ -780,7 +821,7 @@ export class TransferSession {
     await writer.write(payload)
     job.entryReceived.set(entryIndex, already + payload.length)
     job.state.transferredBytes += payload.length
-    this.emitState(job.state)
+    this.reportProgress(job.state)
   }
 
   private async completeIncoming(transferId: string): Promise<void> {
@@ -872,11 +913,30 @@ export class TransferSession {
     // 终态不可被改写：取消不得把已 done/failed/rejected/cancelled 的传输再置为 cancelled
     if (status !== state.status && isTerminalStatus(state.status)) return
     state.status = status
+    if (isTerminalStatus(status) && this.activeOutgoing?.state === state) this.wakeCapacity?.()
     if (message !== undefined) state.message = message
     this.emitState(state)
   }
 
+  private reportProgress(state: TransferState): void {
+    if (this.disposed || isTerminalStatus(state.status) || !this.stateListeners.size) return
+    this.pendingProgress.add(state)
+    if (this.progressTimer) return
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = undefined
+      for (const pending of this.pendingProgress) this.emitState(pending)
+    }, PROGRESS_INTERVAL_MS)
+  }
+
   private emitState(state: TransferState): void {
-    for (const cb of this.stateListeners) cb({ ...state, entries: state.entries })
+    this.pendingProgress.delete(state)
+    if (this.progressTimer && !this.pendingProgress.size) {
+      clearTimeout(this.progressTimer)
+      this.progressTimer = undefined
+    }
+    for (const cb of this.stateListeners) {
+      try { cb({ ...state, entries: state.entries }) }
+      catch (error) { console.warn('[remote-assist] transfer state listener threw', error) }
+    }
   }
 }
