@@ -52,12 +52,15 @@ async function endpoint(page, TransferSession, root, label) {
     stagingDir: path.join(root, label + '-staging')
   })
   const policy = { receiveFiles: true, clipboard: { text: false, image: false, file: false } }
+  let peerAcceptsFiles = false
+  session.onPolicyBroadcast((value) => { peerAcceptsFiles = value.receiveFiles })
   session.setPolicy(policy)
   session.setOutgoingPolicy(policy)
   await page.exposeFunction('benchmarkFileEvent', (event, value) => {
     if (event === 'ready') {
       mtu = value
       open = true
+      session.broadcastPolicy()
     }
     if (event === 'closed') {
       open = false
@@ -72,7 +75,7 @@ async function endpoint(page, TransferSession, root, label) {
   })
   return {
     session,
-    ready: () => open,
+    ready: () => open && peerAcceptsFiles,
     check() {
       if (failure) throw failure
     }
