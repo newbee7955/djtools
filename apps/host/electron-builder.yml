@@ -12,7 +12,7 @@ files:
   - build/icon.png
   - package.json
 asarUnpack:
-  # Tesseract Node 7 runtime closure for Electron 33 (built-in fetch and zlib).
+  # Tesseract Node 7 runtime closure (built-in fetch and zlib).
   # The unpacked entry/worker cannot resolve siblings inside app.asar.
   - node_modules/tesseract.js/**
   - node_modules/tesseract.js-core/**
