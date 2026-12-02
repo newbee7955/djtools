@@ -33,6 +33,32 @@ class LoopbackTransport {
 
 function link(a, b) { a.peer = b; b.peer = a }
 
+test('revoking incoming clipboard images during the final file read suppresses the clipboard callback', async (t) => {
+  const root = await tempDir()
+  const a = new LoopbackTransport(), b = new LoopbackTransport()
+  link(a, b)
+  const sender = approvedSession({ transport: a, receiveDir: root, stagingDir: path.join(root, 'sender') })
+  const receiver = approvedSession({ transport: b, receiveDir: root, stagingDir: path.join(root, 'receiver') })
+  const started = Promise.withResolvers(), resume = Promise.withResolvers()
+  const readFile = fs.readFile.bind(fs)
+  t.mock.method(fs, 'readFile', async (name, ...args) => {
+    const data = await readFile(name, ...args)
+    if (String(name).endsWith('.png')) { started.resolve(); await resume.promise }
+    return data
+  })
+  const writes = []
+  receiver.onClipboardImage((image) => writes.push(image))
+  try {
+    await sender.sendClipboardImage(Uint8Array.of(1, 2, 3))
+    await started.promise
+    receiver.setPolicy({ receiveFiles: false, clipboard: { image: false, text: false, file: false } })
+    resume.resolve()
+    await waitFor(() => receiver.list().some(s => ['done', 'cancelled'].includes(s.status)))
+    assert.equal(writes.length, 0)
+    assert.equal(receiver.list()[0].status, 'cancelled')
+  } finally { resume.resolve(); sender.dispose(); receiver.dispose(); await cleanup(root) }
+})
+
 async function tempDir() { return fs.mkdtemp(path.join(os.tmpdir(), 'dj-sess-')) }
 
 async function waitFor(pred, { timeoutMs = 10000, intervalMs = 5 } = {}) {

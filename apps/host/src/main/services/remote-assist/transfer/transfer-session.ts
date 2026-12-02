@@ -868,12 +868,14 @@ export class TransferSession {
         const firstEntry = job.state.entries[0]
         const pngPath = path.join(job.targetRoot, firstEntry.relPath)
         const png = new Uint8Array(await fs.readFile(pngPath))
+        if (!active() || !this.policy.clipboard.image) return
         for (const cb of this.clipImageListeners) cb(png)
       }
       this.sendControl({ t: 'transfer-result', transferId, ok: true })
       this.setStatus(job.state, 'done')
       ok = true
     } catch (err: any) {
+      if (!active()) return
       this.sendControl({ t: 'transfer-result', transferId, ok: false, message: err?.message })
       this.setStatus(job.state, 'failed', err?.message)
     } finally {

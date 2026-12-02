@@ -88,6 +88,6 @@ MCP 默认关闭，只绑定 `127.0.0.1`，采用 Streamable HTTP。启用后显
 node --test apps/host/tests/ai-tools-ui.test.mjs
 ```
 
-该测试使用本机已有 Playwright/Chromium；可通过 `AI_UI_CHROMIUM` 指定可执行文件。当前开发机器默认浏览器路径在测试脚本中，不会安装新的依赖。UI 测试覆盖显式配置复制/显示及请求参数，但不能代替原生选择器、系统安全存储重启、真实 MCP 客户端、安装包的验收。集成 SDK 请求验证也不等同于所有桌面 AI 客户端均已接受此通用配置；具体客户端按其配置格式适配。
+开发依赖包含 Playwright。首次使用运行 `npx playwright install chromium`，也可用 `CHROMIUM_PATH` 指定已有浏览器，或用 `PLAYWRIGHT_MODULE` 指定 Playwright 安装位置。UI 测试覆盖显式配置复制/显示及请求参数，但不能代替原生选择器、系统安全存储重启、真实 MCP 客户端、安装包的验收。集成 SDK 请求验证也不等同于所有桌面 AI 客户端均已接受此通用配置；具体客户端按其配置格式适配。
 
 2026-10-07 开发验证：相关回归 79 项通过，宿主 node/web 类型检查及生产构建通过；隔离 Windows Electron 中完成了真实 SDK 的工具发现、图片导入、离线 OCR、Markdown 保存/读取、覆盖拒绝、工具关闭和旧凭据拒绝，并验证系统加密凭据重启恢复。另用隔离 ASAR 包和真实 Electron 33 完成了本地样例识别，覆盖 OCR 的打包依赖。原生文件选择和确认采用受控测试选择，未代替人工操作验收；尚未对指定桌面 AI 客户端或完整安装程序进行验收。
