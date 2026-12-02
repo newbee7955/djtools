@@ -19,13 +19,11 @@ import {
   writeFileSync,
   statSync,
   mkdirSync,
-  createWriteStream,
   copyFileSync,
   cpSync,
   rmSync
 } from 'fs'
-// @ts-ignore
-import archiver from 'archiver'
+import { writeShelfZip } from './shelf-zip.ts'
 import type { ShelfItem, ShelfConfig } from '@doujiao/plugin-sdk'
 
 export class ShelfManager {
@@ -479,27 +477,7 @@ export class ShelfManager {
       const fileName = zipName || `暂存导出_${new Date().toISOString().slice(0, 10)}_${Date.now().toString().slice(-4)}.zip`
       const zipPath = join(outDir, fileName)
 
-      await new Promise<void>((resolve, reject) => {
-        const output = createWriteStream(zipPath,{flags:'wx'})
-        const archive = archiver('zip', { zlib: { level: 8 } })
-
-        output.on('close', () => resolve())
-        archive.on('error', (err: any) => reject(err))
-
-        archive.pipe(output)
-
-        for (const fpath of validPaths) {
-          const stat = statSync(fpath)
-          const name = basename(fpath)
-          if (stat.isDirectory()) {
-            archive.directory(fpath, name)
-          } else {
-            archive.file(fpath, { name })
-          }
-        }
-
-        archive.finalize()
-      })
+      await writeShelfZip(validPaths, zipPath)
 
       return { success: true, zipPath }
     } catch (err: any) {

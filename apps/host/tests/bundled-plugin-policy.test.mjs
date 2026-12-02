@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import extract from 'extract-zip'
+import { extractPluginArchive } from '../src/main/plugins/plugin-archive.ts'
 const api = await import('../src/main/plugins/bundled-policy.ts').catch((e) => {
   if (e.code === 'ERR_MODULE_NOT_FOUND') return {}
   throw e
@@ -59,10 +59,11 @@ test('every shipped compatibility archive matches the compiled digest, permissio
   assert.ok(catalog.length >= 4)
   for (const entry of catalog) {
     const archive = join(root, 'registry/bundled', entry.id + '-v' + entry.version + '.zip')
-    api.verifyBundled(await readFile(archive), entry)
+    const snapshot = await readFile(archive)
+    api.verifyBundled(snapshot, entry)
     const dest = await mkdtemp(join(tmpdir(), 'doujiao-bundle-test-'))
     try {
-      await extract(archive, { dir: dest })
+      await extractPluginArchive(snapshot, dest)
       const manifest = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8'))
       for (const key of ['id', 'version', 'publisher', 'engines', 'permissions'])
         assert.deepEqual(manifest[key], entry[key])

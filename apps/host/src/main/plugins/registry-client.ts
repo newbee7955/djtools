@@ -1,11 +1,15 @@
 import {bundledPlugins,installBundled} from './bundled-install'
 import {withBundled} from './bundled-policy.ts'
 import { app, net } from 'electron'
-import { join, resolve } from 'path'
-import { existsSync, readFileSync, createWriteStream, mkdirSync } from 'fs'
+import { resolve } from 'path'
+import { createHash } from 'node:crypto'
+import { validatePackageIdentity } from './package-layout.ts'
+import { readPluginArchive, readPluginResponse } from './plugin-archive.ts'
+import { requestUpdate } from '../services/app-update-transport.ts'
+import { existsSync, readFileSync } from 'fs'
 import semver from 'semver'
 import { PluginManager } from './plugin-manager'
-import { verifyEd25519Signature, calculateFileSha256 } from '../security/keys'
+import { verifyEd25519Signature } from '../security/keys'
 import type { PluginCapability, PluginEngines } from '@doujiao/plugin-sdk'
 
 export interface RegistryArtifact {
@@ -78,14 +82,7 @@ export class RegistryClient {
   private lastFetchTime = 0
   private lastSyncFromRemote = false
   private lastSyncError: string | null = null
-  private cacheDir: string
-
-  private constructor() {
-    this.cacheDir = join(app.getPath('userData'), 'cache', 'plugin-downloads')
-    if (!existsSync(this.cacheDir)) {
-      mkdirSync(this.cacheDir, { recursive: true })
-    }
-  }
+  private constructor() {}
 
   public static getInstance(): RegistryClient {
     if (!RegistryClient.instance) {
@@ -315,115 +312,54 @@ export class RegistryClient {
       throw new Error(`插件发布信息缺少安装构件 (artifacts)`)
     }
 
-    const zipFileName = `${pluginId}-v${release.version}.zip`
-    const targetZipPath = join(this.cacheDir, zipFileName)
-
-    console.log(`\n[RegistryClient] 开始下载插件: ${pluginId}@${release.version}`)
-    console.log(`[RegistryClient] 下载来源: ${artifact.url}`)
-
-    // 1. 如果本地开发或安装包内已有预置的 release 包，优先使用本地包提速 (0ms 离线安装)
-    let downloaded = false
-    const localReleaseCandidates = [
+    validatePackageIdentity(pluginId, release.version)
+    const sha256 = typeof artifact.sha256 === 'string' ? artifact.sha256.toLowerCase() : ''
+    if (!/^[a-f0-9]{64}$/.test(sha256) || !verifyEd25519Signature(Buffer.from(sha256, 'utf8'), artifact.signature)) {
+      throw new Error('插件构件的发行者签名无效')
+    }
+    const zipFileName = pluginId + '-v' + release.version + '.zip'
+    const checked = (bytes: Buffer): Buffer => {
+      if (bytes.length !== artifact.size || createHash('sha256').update(bytes).digest('hex') !== sha256) {
+        throw new Error('插件 ZIP 长度或 SHA-256 与发布记录不符')
+      }
+      return bytes
+    }
+    const local = new Set([
       resolve(process.resourcesPath || '', 'registry/releases', zipFileName),
       resolve(process.resourcesPath || '', 'releases', zipFileName),
       resolve(process.cwd(), 'registry/releases', zipFileName),
       resolve(app.getAppPath(), '../../registry/releases', zipFileName),
       resolve(app.getAppPath(), '../registry/releases', zipFileName),
       resolve(app.getAppPath(), 'registry/releases', zipFileName)
-    ]
-    for (const localZip of localReleaseCandidates) {
-      if (existsSync(localZip)) {
-        const buf = readFileSync(localZip)
-        const fs = await import('fs')
-        fs.writeFileSync(targetZipPath, buf)
-        downloaded = true
-        console.log(`[RegistryClient] Using local/bundled release archive: ${localZip}`)
+    ])
+    let bytes: Buffer | undefined
+    for (const file of local) {
+      if (!existsSync(file)) continue
+      try {
+        bytes = checked(await readPluginArchive(file))
         break
+      } catch {
+        // A damaged local copy can be recovered from a signed release mirror.
       }
     }
-
-    if (!downloaded) {
-      // 直连 GitHub 下载
-      const candidateUrls = Array.from(
-        new Set([
-          artifact.url,
-          `https://raw.githubusercontent.com/newbee7955/djtools/main/registry/releases/${zipFileName}`,
-          `https://github.com/newbee7955/djtools/raw/main/registry/releases/${zipFileName}`
-        ])
-      )
-
-      let lastError = ''
-      let fetchSuccess = false
-
-      for (const downloadUrl of candidateUrls) {
-        console.log(`[RegistryClient] 尝试下载插件包: ${downloadUrl}`)
+    if (!bytes) {
+      const urls = new Set([
+        artifact.url,
+        'https://raw.githubusercontent.com/newbee7955/djtools/main/registry/releases/' + zipFileName,
+        'https://github.com/newbee7955/djtools/raw/main/registry/releases/' + zipFileName
+      ])
+      let lastError: unknown
+      for (const url of urls) {
         try {
-          const resp = await net.fetch(downloadUrl, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Doujiao-Host/0.2.0'
-            },
-            signal: AbortSignal.timeout(20000)
-          })
-
-          if (resp && resp.ok) {
-            const fileStream = createWriteStream(targetZipPath)
-            const reader = resp.body?.getReader()
-            if (!reader) {
-              throw new Error('无法创建网络数据流')
-            }
-
-            while (true) {
-              const { done, value } = await reader.read()
-              if (done) break
-              fileStream.write(Buffer.from(value))
-            }
-            fileStream.end()
-
-            await new Promise<void>((resolve) => fileStream.on('finish', () => resolve()))
-            fetchSuccess = true
-            console.log(`[RegistryClient] 插件包下载完成 (${downloadUrl})`)
-            break
-          } else {
-            lastError = `HTTP ${resp?.status || '连接超时'}`
-            console.warn(`[RegistryClient] 下载源返回状态异常: ${downloadUrl} (${lastError})`)
-          }
-        } catch (err: any) {
-          lastError = err?.message || '网络连接异常'
-          console.warn(`[RegistryClient] 下载连接失败: ${downloadUrl} (${lastError})`)
+          const response = await requestUpdate(net, url, app.getVersion(), 20000)
+          bytes = checked(await readPluginResponse(response, artifact.size))
+          break
+        } catch (error) {
+          lastError = error
         }
       }
-
-      if (!fetchSuccess) {
-        throw new Error(`下载插件安装包失败: ${lastError}。请检查系统代理设置或网络是否畅通。`)
-      }
+      if (!bytes) throw lastError instanceof Error ? lastError : new Error('无法下载已验证的插件包')
     }
-
-    console.log(`[RegistryClient] 插件包下载完毕，开始双重密码学生命线安全校验...`)
-
-    // 2. 校验文件完整性 (SHA-256)
-    const actualSha256 = await calculateFileSha256(targetZipPath)
-    if (actualSha256.toLowerCase() !== artifact.sha256.toLowerCase()) {
-      throw new Error(
-        `[Security] 拦截篡改包：SHA-256 校验失败 (预期: ${artifact.sha256}, 实际: ${actualSha256})`
-      )
-    }
-    console.log(`[RegistryClient] ✓ SHA-256 完整性哈希校验通过`)
-
-    // 3. 校验官方 Ed25519 数字签名
-    const isSignatureValid = verifyEd25519Signature(
-      Buffer.from(actualSha256, 'utf-8'),
-      artifact.signature
-    )
-    if (!isSignatureValid) {
-      throw new Error(`[Security] 拦截非官方或伪造包：Ed25519 数字签名验证未通过！`)
-    }
-    console.log(`[RegistryClient] ✓ 官方 Ed25519 数字验签通过，证明来源完全可信`)
-
-    // 4. 移交 PluginManager 执行安全解压与不可变事务切换
-    const pluginManager = PluginManager.getInstance()
-    const result = await pluginManager.installFromZip(targetZipPath)
-    console.log(`[RegistryClient] ✓ 插件 ${pluginId}@${release.version} 事务加载完成！`)
-
-    return result
+    return PluginManager.getInstance().installFromZip(bytes, { id: pluginId, version: release.version, publisher: plugin.publisher })
   }
 }

@@ -19,8 +19,10 @@
     "create-plugin": "node scripts/create-plugin.cjs",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
+  "overrides": {
+    "archiver@8.0.0": { "readdir-glob": "4.0.0" }
+  },
   "dependencies": {
-    "@types/diff": "^7.0.2",
     "@types/js-yaml": "^4.0.9",
     "diff": "^9.0.0",
     "js-yaml": "^5.4.1",

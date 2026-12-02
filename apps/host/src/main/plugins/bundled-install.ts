@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { readPluginArchive } from './plugin-archive.ts'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { PluginManager } from './plugin-manager'
@@ -17,18 +17,14 @@ export async function installBundled(entry: BundledPlugin) {
       ]
   const location = paths.find(existsSync)
   if (!location) throw Error('内置插件文件缺失')
-  const bytes = await readFile(location)
+  const bytes = await readPluginArchive(location)
   verifyBundled(bytes, entry)
-  const temp = await mkdtemp(join(app.getPath('temp'), 'doujiao-verified-bundle-'))
   const pm = PluginManager.getInstance(),
     wasDisabled = pm.getPluginState(entry.id)?.enabled === false
   try {
-    const verified = join(temp, 'verified.zip')
-    await writeFile(verified, bytes, { flag: 'wx', mode: 0o600 })
-    return await pm.installFromZip(verified)
+    return await pm.installFromZip(bytes, entry)
   } finally {
     if (wasDisabled && pm.getPluginState(entry.id)?.enabled === true) pm.togglePlugin(entry.id, false)
-    await rm(temp, { recursive: true, force: true })
   }
 }
 export async function upgradeInstalledBundles() {

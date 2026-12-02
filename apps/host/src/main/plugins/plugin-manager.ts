@@ -14,7 +14,7 @@ import {
   renameSync,
   mkdtempSync
 } from 'fs'
-import extract from 'extract-zip'
+import { extractPluginArchive, readPluginArchive } from './plugin-archive.ts'
 import type { PluginManifest } from '@doujiao/plugin-sdk'
 
 export interface PluginState {
@@ -41,26 +41,18 @@ export interface DiscoveredPlugin {
   manifest: PluginManifest
 }
 
-// 安全限制常量 (根据 V2.0 规格书)
-const MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024 // 100 MB
-const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024        // 25 MB
-const MAX_ENTRY_COUNT = 2000                          // 2000 个文件条目 (支持富文本/离线渲染插件包)
-const PROHIBITED_EXTENSIONS = /\.(exe|bat|cmd|dll|node|sh|vbs|ps1|msi|so|dylib)$/i
-
 export class PluginManager {
   private static instance: PluginManager
   private userDataPluginsDir: string
-  private cacheDir: string
   private stagingDir: string
 
   private constructor() {
     const userData = app.getPath('userData')
     this.userDataPluginsDir = join(userData, 'plugins')
-    this.cacheDir = join(userData, 'cache', 'plugin-downloads')
     this.stagingDir = join(userData, 'cache', 'staging')
 
     // 确保基础目录存在
-    for (const dir of [this.userDataPluginsDir, this.cacheDir, this.stagingDir]) {
+    for (const dir of [this.userDataPluginsDir, this.stagingDir]) {
       if (!existsSync(dir)) {
         mkdirSync(dir, { recursive: true })
       }
@@ -163,49 +155,14 @@ export class PluginManager {
   /**
    * 事务式安装 ZIP 插件包 (防范 ZipSlip / 炸弹 / 危险执行模块)
    */
-  public async installFromZip(zipFilePath: string): Promise<{ success: boolean; pluginId: string; version: string }> {
-    if (!existsSync(zipFilePath)) {
-      throw new Error(`找不到 ZIP 文件: ${zipFilePath}`)
-    }
-
+  public async installFromZip(
+    source: string | Buffer,
+    expected?: { id: string; version: string; publisher?: string }
+  ): Promise<{ success: boolean; pluginId: string; version: string }> {
+    const bytes = typeof source === 'string' ? await readPluginArchive(source) : source
     const targetStageDir = mkdtempSync(join(this.stagingDir, 'stage-'))
-
-    let totalExtractedBytes = 0
-    let entryCount = 0
-
     try {
-      // 1. 安全防御解压
-      await extract(zipFilePath, {
-        dir: targetStageDir,
-        onEntry: (entry) => {
-          entryCount++
-          if (entryCount > MAX_ENTRY_COUNT) {
-            throw new Error(`[Security] 拦截解压炸弹：压缩包内文件数量超过最大限制 (${MAX_ENTRY_COUNT})`)
-          }
-
-          if (entry.uncompressedSize > MAX_SINGLE_FILE_BYTES) {
-            throw new Error(
-              `[Security] 拦截超大文件：条目 "${entry.fileName}" 解压体积超过上限 (${MAX_SINGLE_FILE_BYTES / 1024 / 1024}MB)`
-            )
-          }
-
-          totalExtractedBytes += entry.uncompressedSize
-          if (totalExtractedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-            throw new Error(
-              `[Security] 拦截解压炸弹：解压总体积超过上限 (${MAX_TOTAL_UNCOMPRESSED_BYTES / 1024 / 1024}MB)`
-            )
-          }
-
-          // 防范 ZipSlip 路径穿越
-          if (((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000) throw new Error('插件包不能含有链接')
-          resolveChildPath(targetStageDir, entry.fileName.replace(/\/$/, ''))
-
-          // 禁止任何可执行二进制/脚本模块
-          if (PROHIBITED_EXTENSIONS.test(entry.fileName)) {
-            throw new Error(`[Security] 拦截高危二进制文件: "${entry.fileName}"`)
-          }
-        }
-      })
+      await extractPluginArchive(bytes, targetStageDir)
 
       // 2. 定位 manifest.json (支持根目录或单个嵌套目录打包)
       let manifestPath = join(targetStageDir, 'manifest.json')
@@ -229,6 +186,10 @@ export class PluginManager {
       }
 
       const manifest: PluginManifest = JSON.parse(readFileSync(manifestPath, 'utf-8'))
+      if (expected && (manifest.id !== expected.id || manifest.version !== expected.version ||
+          (expected.publisher !== undefined && manifest.publisher !== expected.publisher))) {
+        throw new Error('插件包身份与所选发布版本不匹配')
+      }
       await commitPackage(this.userDataPluginsDir, extractedRoot, manifest)
 
       // 5. 更新不可变状态指针 state.json

@@ -1,7 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const archiver = require('archiver');
 const { execSync } = require('child_process');
 
 async function packagePlugin(pluginRelativeDir) {
@@ -38,11 +37,13 @@ async function packagePlugin(pluginRelativeDir) {
   }
 
   // 3. 使用 archiver 制作干净的 ZIP 包
+  const { ZipArchive } = await import('archiver');
   await new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputZipPath);
-    const archive = archiver('zip', { zlib: { level: 9 } });
+    const archive = new ZipArchive({ zlib: { level: 9 } });
 
     output.on('close', resolve);
+    output.on('error', reject);
     archive.on('error', reject);
 
     archive.pipe(output);
