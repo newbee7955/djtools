@@ -1,5 +1,43 @@
 [
   {
+    "id": "clipboard-history",
+    "version": "1.1.0",
+    "publisher": "doujiao-official",
+    "name": "剪贴板历史记录",
+    "description": "系统剪贴板实时监听、文本与图片历史记录持久化、一键回写复制、常用置顶与快捷检索",
+    "icon": "📋",
+    "permissions": [
+      {
+        "capability": "clipboard.history"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.2.0 <2.0.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 55803,
+    "sha256": "3fbe1e0b8da03db09b9c685a054ca89186d4f750854e7e0cd688f87d4bd0491f"
+  },
+  {
+    "id": "lan-transfer",
+    "version": "1.1.0",
+    "publisher": "doujiao-official",
+    "name": "局域网快传",
+    "description": "局域网跨设备文件传输助手：支持文件快速拖拽投放、电脑与手机双向互传、手机扫码秒连免装 App、局域网文本即时互传",
+    "icon": "⚡",
+    "permissions": [
+      {
+        "capability": "lan.transfer"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.2.0 <2.0.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 58387,
+    "sha256": "01f6cf0ccc7e0162644b7a5205852b0d4cab0c7a52f9eb16bdeec61189f17d03"
+  },
+  {
     "id": "object-storage",
     "version": "1.0.5",
     "publisher": "doujiao-official",
@@ -24,6 +62,34 @@
     },
     "size": 70047,
     "sha256": "7597254b2b46b67a6498885c742654e367c41fc230363cdd6c1d92f50d92d250"
+  },
+  {
+    "id": "remote-assist",
+    "version": "1.1.0",
+    "publisher": "doujiao-official",
+    "name": "远程协助",
+    "description": "安全低延迟的双向远程桌面协助，支持9位设备代码互联与严格授权确认",
+    "icon": "🖥️",
+    "permissions": [
+      {
+        "capability": "remote.desktop.view"
+      },
+      {
+        "capability": "remote.desktop.control"
+      },
+      {
+        "capability": "remote.file.transfer"
+      },
+      {
+        "capability": "remote.clipboard.sync"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.2.0 <2.0.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 55131,
+    "sha256": "5b8eb2c39ae3b18392468116ab7724c93b7039b5b2a0208465b1f7481d1f0b57"
   },
   {
     "id": "screen-pin",
