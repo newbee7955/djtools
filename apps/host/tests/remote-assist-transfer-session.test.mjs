@@ -33,6 +33,36 @@ class LoopbackTransport {
 
 function link(a, b) { a.peer = b; b.peer = a }
 
+test('file selection remains bound to the exact transport that opened the picker', async () => {
+  const root = await tempDir()
+  const service = new TransferService({ receiveDir: root, stagingRoot: root })
+  try {
+    const previous = service.attach(new LoopbackTransport(), 'first')
+    const target = service.attach(new LoopbackTransport(), 'second')
+    const observed = []
+    target.enqueueSend = async paths => { observed.push(...paths); return 'test' }
+    await assert.rejects(service.sendPaths(['synthetic.txt'], previous), /已更改/)
+    assert.deepEqual(observed, [])
+  } finally { service.detach(); await cleanup(root) }
+})
+
+test('a peer that has disabled file reception receives no file metadata', async () => {
+  const root = await tempDir()
+  const t = new LoopbackTransport()
+  const sender = approvedSession({ transport: t, receiveDir: root, stagingDir: path.join(root, 'stage') })
+  const source = path.join(root, 'synthetic.txt')
+  try {
+    await fs.writeFile(source, 'test')
+    sender.handleControl({ t: 'receive-policy', receiveFiles: false, clipboard: { text: false, image: false, file: false } })
+    await assert.rejects(sender.enqueueSend([source]), /授权|获准|接收/)
+    sender.handleControl({ t: 'receive-policy', ...approvedTransfer })
+    const scanning = sender.enqueueSend([source])
+    sender.handleControl({ t: 'receive-policy', receiveFiles: false, clipboard: { text: false, image: false, file: false } })
+    await assert.rejects(scanning, /授权|获准|接收/)
+    assert.equal(t.frames.some(f => f[0] === 1 && decodeFrame(f).frame?.t === 'transfer-offer'), false)
+  } finally { sender.dispose(); await cleanup(root) }
+})
+
 test('revoking incoming clipboard images during the final file read suppresses the clipboard callback', async (t) => {
   const root = await tempDir()
   const a = new LoopbackTransport(), b = new LoopbackTransport()

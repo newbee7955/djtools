@@ -460,7 +460,8 @@ test('only an open transfer channel can attach the current session grant', async
   assert.match(runtime,/channel\.onbufferedamountlow=/)
   const main=await read('../src/main/container/remote-assist-session-window.ts')
   assert.doesNotMatch(main,/receiveFiles: true|setPolicy\(/)
-  assert.match(main,/if \(!this\.transferTransport\?\.isOpen\(\) \|\| !this\.transferSession\)/)
+  assert.match(main,/!this\.transferTransport\?\.isOpen\(\) \|\| !session/)
+  assert.match(main,/sendPaths\(result\.filePaths, session\)/)
 })
 
 test('会话窗口支持帧率 (FPS) 动态调节与持久化配置', async () => {

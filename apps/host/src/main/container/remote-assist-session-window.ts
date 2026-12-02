@@ -368,21 +368,19 @@ export class RemoteAssistSessionWindow {
    */
   private async pickAndSendFiles(): Promise<void> {
     const win = this.window
+    const session = this.transferSession
     try {
-      if (!this.transferTransport?.isOpen() || !this.transferSession) throw new Error('传输通道未建立（等待连接），暂时无法发送')
+      if (!win || win.isDestroyed() || !this.transferTransport?.isOpen() || !session) throw new Error('传输通道未建立（等待连接），暂时无法发送')
       if (this.options.outgoingTransferPolicy?.receiveFiles !== true) throw new Error('本次会话未授权发送文件')
       const options: Electron.OpenDialogOptions = {
         title: '选择要发送的文件',
         properties: ['openFile', 'multiSelections']
       }
-      const result = win && !win.isDestroyed()
-        ? await dialog.showOpenDialog(win, options)
-        : await dialog.showOpenDialog(options)
+      const result = await dialog.showOpenDialog(win, options)
       if (result.canceled || !result.filePaths || result.filePaths.length === 0) return
-      if (win && !win.isDestroyed()) {
-        win.webContents.send('host:transfer:pick-files', result.filePaths)
-      }
-      await TransferService.getInstance().sendPaths(result.filePaths)
+      if (win.isDestroyed() || this.window !== win || this.transferSession !== session) return
+      await TransferService.getInstance().sendPaths(result.filePaths, session)
+      if (!win.isDestroyed()) win.webContents.send('host:transfer:pick-files', result.filePaths)
     } catch (err) {
       console.warn('[RemoteAssistSessionWindow] 选择/发送文件失败:', err)
       // 把失败原因回传会话窗口，让 UI 有可见反馈（而非仅 console.warn 后"点了没反应"）

@@ -954,6 +954,10 @@ export function registerPluginIpcBridge(): void {
     const assist=RemoteAssistService.getInstance()
     const state=assist.getState()
     if (state.phase !== 'connected' || state.permission !== 'control') throw new Error('[Security] 仅查看会话不允许发送文件或消息')
+    const { TransferService } = await import('../services/remote-assist/transfer/transfer-service')
+    const transfer = TransferService.getInstance()
+    const session = transfer.getSession()
+    if (!session) throw new Error('远程文件传输通道未建立')
     const { dialog } = await import('electron')
     const { BrowserWindow } = await import('electron')
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -965,8 +969,7 @@ export function registerPluginIpcBridge(): void {
     authorizePlugin(event,'plugin:remote-assist:transfer:choose-and-send')
     const current=assist.getState()
     if (current.sessionId!==state.sessionId || current.phase!=='connected' || current.permission!=='control') throw Error('远程协助会话已更改')
-    const { TransferService } = await import('../services/remote-assist/transfer/transfer-service')
-    return TransferService.getInstance().sendPaths(result.filePaths)
+    return transfer.sendPaths(result.filePaths, session)
   })
 
   handle('plugin:remote-assist:transfer:send-paths', async (event, paths: string[]) => {

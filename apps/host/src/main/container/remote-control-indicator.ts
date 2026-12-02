@@ -221,18 +221,20 @@ export class RemoteControlIndicator {
 
   private async pickAndSendFiles(): Promise<void> {
     try {
-      if (!TransferService.getInstance().getSession()) {
+      const service = TransferService.getInstance()
+      const session = service.getSession()
+      const win = this.window
+      if (!session || !win || win.isDestroyed()) {
         throw new Error('传输通道未建立（等待连接），暂时无法发送')
       }
       const options: Electron.OpenDialogOptions = {
         title: '选择要发送给控制端的文件',
         properties: ['openFile', 'multiSelections']
       }
-      const result = this.window && !this.window.isDestroyed()
-        ? await dialog.showOpenDialog(this.window, options)
-        : await dialog.showOpenDialog(options)
+      const result = await dialog.showOpenDialog(win, options)
       if (result.canceled || !result.filePaths || result.filePaths.length === 0) return
-      await TransferService.getInstance().sendPaths(result.filePaths)
+      if (win.isDestroyed() || this.window !== win) return
+      await service.sendPaths(result.filePaths, session)
     } catch (err: any) {
       console.warn('[RemoteControlIndicator] 选择/发送文件失败:', err)
       if (this.window && !this.window.isDestroyed()) {

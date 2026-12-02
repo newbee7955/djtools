@@ -150,6 +150,7 @@ export class TransferSession {
   private policy = transferPolicy()
   private outgoingPolicy = transferPolicy()
   private peerPolicy = transferPolicy()
+  private seenPeerPolicy = false
   private states = new Map<string, TransferState>()
   private outgoingQueue: OutgoingJob[] = []
   private activeOutgoing: OutgoingJob | null = null
@@ -260,7 +261,7 @@ export class TransferSession {
     if (!this.outgoingAllowed && (mode === 'send' || mode === 'clipboard-file')) {
       throw new Error('当前会话为仅查看模式，禁止发送文件')
     }
-    if (this.disposed || (mode === 'send' ? !this.outgoingPolicy.receiveFiles : mode !== 'clipboard-file' || !this.outgoingPolicy.clipboard.file)) throw new Error('本次会话未获准发送文件')
+    if (this.disposed || (mode !== 'send' && mode !== 'clipboard-file') || !this.permitsOffer(mode)) throw new Error('本次会话未获准发送文件或对方未开启接收')
     const scanned = await scanPaths(paths)
     const files = scanned.filter((e) => !e.isDirectory)
     if (files.length === 0) {
@@ -319,6 +320,13 @@ export class TransferSession {
 
   // ---- 内部实现 ----
 
+  private permitsOffer(mode: TransferMode): boolean {
+    if (mode === 'clipboard-image') return this.outgoingPolicy.clipboard.image && this.peerPolicy.clipboard.image
+    if (!this.outgoingAllowed) return false
+    if (mode === 'clipboard-file') return this.outgoingPolicy.clipboard.file && this.peerPolicy.clipboard.file
+    return this.outgoingPolicy.receiveFiles && this.peerPolicy.receiveFiles
+  }
+
   private async enqueueTransfer(mode: TransferMode, files: TreeEntry[], extras?: { inlineData?: Uint8Array }): Promise<string> {
     // 双保险：enqueueSend 已在扫描前短路，这里覆盖直接调用 enqueueTransfer 的路径
     if (!this.outgoingAllowed && (mode === 'send' || mode === 'clipboard-file')) {
@@ -335,6 +343,7 @@ export class TransferSession {
     )
     const totalBytes = entries.reduce((sum, e) => sum + e.size, 0)
     const offer: ControlFrame = {t:'transfer-offer',transferId,mode,totalBytes,entries}
+    if (!this.permitsOffer(mode)) throw new Error('本次会话未获准发送或对方已关闭接收')
     const encodedOffer = encodeJsonFrame(offer)
     if (encodedOffer.length > (this.transport.maxMessageSize?.() ?? Infinity)) throw new Error('Transfer offer exceeds negotiated SCTP message size')
     if (this.disposed || !this.transport.isOpen()) throw new Error('传输通道已关闭')
@@ -646,15 +655,12 @@ export class TransferSession {
         break
       }
       case 'receive-policy': {
-        const policy: TransferPolicy = { receiveFiles: frame.receiveFiles, clipboard: { ...frame.clipboard } }
-        this.peerPolicy = {
-          receiveFiles: Boolean(policy.receiveFiles),
-          clipboard: {
-            text: Boolean(policy.clipboard?.text),
-            image: Boolean(policy.clipboard?.image),
-            file: Boolean(policy.clipboard?.file)
-          }
-        }
+        const policy = transferPolicy(frame)
+        this.peerPolicy = policy
+        // One replay covers either peer attaching just after the other's first announcement.
+        if (!this.seenPeerPolicy) { this.seenPeerPolicy = true; this.broadcastPolicy() }
+        const sending = this.activeOutgoing ? [...this.outgoingQueue, this.activeOutgoing] : [...this.outgoingQueue]
+        for (const job of sending) if (!this.permitsOffer(job.state.mode)) this.cancel(job.state.transferId)
         for (const cb of this.policyListeners) cb(policy)
         break
       }

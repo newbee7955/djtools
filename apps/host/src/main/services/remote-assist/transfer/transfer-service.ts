@@ -155,10 +155,11 @@ export class TransferService {
     return this.session
   }
 
-  public async sendPaths(paths: string[]): Promise<string> {
+  public async sendPaths(paths: string[], expected = this.session): Promise<string> {
+    if (!expected || this.session !== expected) throw new Error('远程文件传输会话已更改')
     if (!this.session) throw new Error('传输通道未建立（等待连接），暂时无法发送')
     // 收件目录是入站关注点，由真正需要它的接收路径按需创建，这里不再预建
-    return this.session.enqueueSend(paths)
+    return expected.enqueueSend(paths)
   }
 
   public cancel(transferId: string): void {
