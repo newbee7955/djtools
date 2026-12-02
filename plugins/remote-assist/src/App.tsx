@@ -15,6 +15,7 @@ const SESSION_END_REASON_TEXT: Record<string, string> = {
   'connection-failed': 'WebRTC 连接中断',
   'handshake-error': 'WebRTC 握手报文处理失败',
   'screen-capture-failed': '受控端屏幕捕获失败或超时',
+  'input-helper-unavailable': '键鼠助手已停止，本次协助已断开',
   'request-denied': '对方拒绝了本次协助请求',
   'peer-disconnected': '对端已断开连接',
   'consent-timeout': '请求超时未确认已自动取消',

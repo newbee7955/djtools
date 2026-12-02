@@ -136,8 +136,10 @@ export class RemoteAssistService {
   }
 
   private async initializeOnce(): Promise<void> {
+    const storedUrl = this.identityStore.getSignalingUrl()
     this.identity = await this.identityStore.getOrCreate()
     this.signalingClient.setIdentity(this.identity, this.displayName)
+    this.inputHelper?.onUnavailable?.(() => this.inputUnavailable())
 
     if (this.inputHelper && !this.localOverrideSubscribed && typeof this.inputHelper.onOverride === 'function') {
       this.localOverrideSubscribed = true
@@ -150,9 +152,6 @@ export class RemoteAssistService {
         } as RemoteAssistEvent)
       })
     }
-
-    const storedUrl = this.identityStore.getSignalingUrl()
-
 
     this.signalingClient.onStatus((status) => {
       this.emitter.emit('event', {
@@ -466,7 +465,7 @@ export class RemoteAssistService {
         const move = this.pendingMove
         this.moveTimer = undefined
         this.pendingMove = undefined
-        if (move && this.state.phase === 'connected' && this.state.sessionId === move.sessionId) this.inputHelper?.send(move)
+        if (move && this.state.phase === 'connected' && this.state.sessionId === move.sessionId) this.sendNativeInput(move)
       }, 8)
       return
     }
@@ -485,7 +484,18 @@ export class RemoteAssistService {
       if (event.pressed) this.heldInputs.add(key)
       else this.heldInputs.delete(key)
     }
-    this.inputHelper?.send(event)
+    this.sendNativeInput(event)
+  }
+
+  private sendNativeInput(event: RemoteAssistInputEvent): void {
+    try { this.inputHelper?.send(event) }
+    catch { this.inputUnavailable() }
+  }
+
+  private inputUnavailable(): void {
+    if (this.state.role === 'controlled' && this.state.permission === 'control' && this.state.phase !== 'idle') {
+      void this.disconnect('input-helper-unavailable')
+    }
   }
 
   public setInputDisplay(point:{x:number;y:number} | null):void {

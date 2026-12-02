@@ -93,7 +93,12 @@ export class RemoteInputHelper {
 
     if (typeof child.stdin?.on === 'function') {
       child.stdin.on('error', () => {
-        if (this.child === child) this.finishHello?.(false)
+        if (this.child !== child) return
+        this.finishHello?.(false)
+        if (this.started) {
+          this.started = false
+          this.emitter.emit('unavailable')
+        }
       })
     }
 
@@ -103,10 +108,12 @@ export class RemoteInputHelper {
 
     const exited = () => {
       if (this.child !== child) return
+      const wasReady = this.started
       this.finishHello?.(false)
       this.started = false
       this.child = null
       this.sessionToken = null
+      if (wasReady) this.emitter.emit('unavailable')
     }
     child.on('exit', exited)
     child.on('error', exited)
@@ -118,7 +125,7 @@ export class RemoteInputHelper {
         this.finishHello = undefined
         resolve(accepted)
       }
-      this.sendRaw({ type: 'hello', token: sessionToken })
+      if (!this.sendRaw({ type: 'hello', token: sessionToken })) this.finishHello(false)
     })
     if (!acknowledged || this.child !== child) {
       if (this.child === child) await this.stop()
@@ -146,15 +153,14 @@ export class RemoteInputHelper {
     }
   }
 
-  private sendRaw(data: Record<string, any>): void {
+  private sendRaw(data: Record<string, any>): boolean {
     if (!this.child || !this.child.stdin || !this.child.stdin.write) {
-      return
+      return false
     }
     try {
       this.child.stdin.write(JSON.stringify(data) + '\n')
-    } catch (err) {
-      console.error('[RemoteInputHelper] 写入管道失败:', err)
-    }
+      return true
+    } catch { return false }
   }
 
   public send(event: RemoteAssistInputEvent): void {
@@ -162,10 +168,7 @@ export class RemoteInputHelper {
       throw new Error('Remote input helper is not started')
     }
 
-    this.sendRaw({
-      ...event,
-      token: this.sessionToken
-    })
+    if (!this.sendRaw({ ...event, token: this.sessionToken })) throw new Error('原生输入通道已关闭')
   }
 
   public setDisplay(point: {x:number; y:number} | null): void {
@@ -192,6 +195,7 @@ export class RemoteInputHelper {
 
   public async stop(): Promise<void> {
     if (!this.child) return
+    this.started = false
     this.finishHello?.(false)
 
     if (this.sessionToken) {
@@ -229,5 +233,10 @@ export class RemoteInputHelper {
     return () => {
       this.emitter.removeListener('override', callback)
     }
+  }
+
+  public onUnavailable(callback: () => void): () => void {
+    this.emitter.on('unavailable', callback)
+    return () => this.emitter.off('unavailable', callback)
   }
 }

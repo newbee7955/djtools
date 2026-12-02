@@ -170,6 +170,22 @@ test('RemoteInputHelper: handles helper stdout events such as local override', a
   await helper.stop()
 })
 
+test('unexpected loss of a confirmed native helper is reported once and normal shutdown stays quiet', async () => {
+  const first = createFakeChild(), second = createFakeChild()
+  const pending = [first, second]
+  const helper = new RemoteInputHelper({ spawnHelper: () => pending.shift() })
+  let losses = 0
+  helper.onUnavailable(() => { losses++ })
+  await helper.start('first-session')
+  first.kill()
+  first.kill()
+  assert.equal(losses, 1)
+  await helper.start('second-session')
+  await helper.stop()
+  second.kill()
+  assert.equal(losses, 1)
+})
+
 test('RemoteInputHelper: successfully spawns real native binary and handshakes', async () => {
   const helper = new RemoteInputHelper()
   await helper.start('test_token_live')

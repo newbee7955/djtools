@@ -481,6 +481,15 @@ test('offline server replies end only the matching request to the matching peer'
   assert.equal(service.getState().phase, 'idle')
 })
 
+test('a queued move that loses its native channel ends control without an uncaught timer error', async () => {
+  const { service } = await boot({ inputHelper: { send() { throw new Error('closed channel') },
+    releaseAll: async () => {}, stop: async () => {} } })
+  service.testSetState({ phase: 'connected', role: 'controlled', sessionId: 's_lost', permission: 'control', peerDeviceCode: peer.deviceCode })
+  service.handleRemoteInput({ type: 'pointer-move', sessionId: 's_lost', seq: 1, x: 0.3, y: 0.4 })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(service.getState().phase, 'idle')
+})
+
 test('stale sessions and moves are dropped; a held button releases even over the input rate cap',async()=>{
   const sent=[]
   const {service}=createHarness({inputHelper:{send:e=>sent.push(e)}})
