@@ -192,29 +192,89 @@ static void sendError(const std::string& message) {
     std::cout << "{\"type\":\"error\",\"message\":\"" << message << "\"}\n" << std::flush;
 }
 
-static bool mousePosition(const RECT& selected, const RECT& desktop, double x, double y, INPUT& out) {
-    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 1 || y < 0 || y > 1 ||
-        selected.right <= selected.left || selected.bottom <= selected.top ||
-        desktop.right <= desktop.left || desktop.bottom <= desktop.top) return false;
-    const LONG px = selected.left + LONG(std::lround(x * (selected.right-selected.left-1)));
-    const LONG py = selected.top + LONG(std::lround(y * (selected.bottom-selected.top-1)));
+static bool absoluteMousePosition(const RECT& desktop, POINT point, INPUT& out) {
+    if (!PtInRect(&desktop, point)) return false;
     // Windows SendInput maps the 16-bit absolute range to half-open physical pixels.
     const auto scale = [](LONG p, LONG start, LONG size) {
         return std::clamp<LONG>(LONG((double(p-start)+0.5)*65536./size),0,65535);
     };
     out={};out.type=INPUT_MOUSE;
     out.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
-    out.mi.dx=scale(px,desktop.left,desktop.right-desktop.left);
-    out.mi.dy=scale(py,desktop.top,desktop.bottom-desktop.top);
+    out.mi.dx=scale(point.x,desktop.left,desktop.right-desktop.left);
+    out.mi.dy=scale(point.y,desktop.top,desktop.bottom-desktop.top);
     return true;
 }
 
-static bool position(const std::string& line, INPUT& out) {
+static bool mousePosition(const RECT& selected, const RECT& desktop, double x, double y, INPUT& out) {
+    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 1 || y < 0 || y > 1 ||
+        IsRectEmpty(&selected)) return false;
+    const POINT target{selected.left + LONG(std::lround(x * (selected.right-selected.left-1))),
+                       selected.top + LONG(std::lround(y * (selected.bottom-selected.top-1)))};
+    return absoluteMousePosition(desktop, target, out);
+}
+
+static bool approvedDesktop(RECT& desktop) {
     MONITORINFO info{sizeof(MONITORINFO)};
     if (!g_monitor || !GetMonitorInfo(g_monitor,&info) || !EqualRect(&info.rcMonitor,&g_selected)) return false;
-    RECT d{GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN),0,0};
-    d.right=d.left+GetSystemMetrics(SM_CXVIRTUALSCREEN);d.bottom=d.top+GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    return mousePosition(g_selected,d,extractDouble(line,"x",-1),extractDouble(line,"y",-1),out);
+    desktop.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    desktop.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    desktop.right = desktop.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    desktop.bottom = desktop.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    return !IsRectEmpty(&desktop);
+}
+
+static bool position(const std::string& line, INPUT& out) {
+    RECT desktop{};
+    return approvedDesktop(desktop) &&
+        mousePosition(g_selected,desktop,extractDouble(line,"x",-1),extractDouble(line,"y",-1),out);
+}
+
+static bool wheelHasPosition(const std::string& line) {
+    return line.find("\"x\":") != std::string::npos || line.find("\"y\":") != std::string::npos;
+}
+
+static bool wheelRouteAllowed(UINT routing, bool focusOnSelected) {
+    return routing == MOUSEWHEEL_ROUTING_MOUSE_POS || focusOnSelected;
+}
+
+static bool wheelFocusOnApprovedDisplay() {
+    UINT routing = MOUSEWHEEL_ROUTING_FOCUS;
+    SystemParametersInfoW(SPI_GETMOUSEWHEELROUTING, 0, &routing, 0);
+    GUITHREADINFO gui{sizeof(gui)};
+    bool focusOnSelected = false;
+    if (routing != MOUSEWHEEL_ROUTING_MOUSE_POS && GetGUIThreadInfo(0, &gui)) {
+        HWND focus = gui.hwndFocus ? gui.hwndFocus : gui.hwndActive;
+        focusOnSelected = focus && MonitorFromWindow(focus, MONITOR_DEFAULTTONULL) == g_monitor;
+    }
+    return wheelRouteAllowed(routing, focusOnSelected);
+}
+
+static UINT wheelBatch(const std::string& line, const RECT& selected, const RECT& desktop,
+                      const POINT* legacyCursor, INPUT (&batch)[3]) {
+    const double dx = extractDouble(line, "deltaX"), dy = extractDouble(line, "deltaY");
+    if (!std::isfinite(dx) || !std::isfinite(dy) || std::abs(dx) > 1000 || std::abs(dy) > 1000) return 0;
+    const LONG horizontal = static_cast<LONG>(dx), vertical = static_cast<LONG>(-dy);
+    if (!horizontal && !vertical) return 0;
+
+    if (wheelHasPosition(line)) {
+        if (!mousePosition(selected, desktop, extractDouble(line,"x",-1), extractDouble(line,"y",-1), batch[0])) return 0;
+    } else if (!legacyCursor || !PtInRect(&selected, *legacyCursor) ||
+               !absoluteMousePosition(desktop, *legacyCursor, batch[0])) {
+        return 0;
+    }
+
+    UINT count = 1;
+    const auto addAxis = [&](DWORD flag, LONG delta) {
+        if (!delta) return;
+        INPUT& input = batch[count++];
+        input = {};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = flag;
+        input.mi.mouseData = static_cast<DWORD>(delta);
+    };
+    addAxis(MOUSEEVENTF_WHEEL, vertical);
+    addAxis(MOUSEEVENTF_HWHEEL, horizontal);
+    return count;
 }
 static void recordInjection() {
     POINT pt{};
@@ -232,6 +292,32 @@ static int runSelfTest() {
     }
     if (mapDomCodeToVk("KeyA")!='A') return 1;
     std::cout<<"mixed-DPI negative-origin click mapping self-test: PASS\n";
+    const POINT otherScreen{320,200}, onSelected{-1200,300};
+    const std::string positioned = R"({"x":0.25,"y":0.75,"deltaX":35,"deltaY":120})";
+    const std::string legacy = R"({"deltaX":0,"deltaY":-120})";
+    INPUT batch[3]{}, expected{};
+    if (wheelBatch(positioned, selected, desktop, &otherScreen, batch) != 3 ||
+        !mousePosition(selected, desktop, .25, .75, expected) ||
+        batch[0].mi.dx != expected.mi.dx || batch[0].mi.dy != expected.mi.dy ||
+        batch[0].mi.dwFlags != expected.mi.dwFlags ||
+        batch[1].mi.dwFlags != MOUSEEVENTF_WHEEL || static_cast<LONG>(batch[1].mi.mouseData) != -120 ||
+        batch[2].mi.dwFlags != MOUSEEVENTF_HWHEEL || batch[2].mi.mouseData != 35) return 1;
+    if (wheelBatch(legacy, selected, desktop, &onSelected, batch) != 2 ||
+        !absoluteMousePosition(desktop, onSelected, expected) ||
+        batch[0].mi.dx != expected.mi.dx || batch[0].mi.dy != expected.mi.dy ||
+        batch[1].mi.dwFlags != MOUSEEVENTF_WHEEL || batch[1].mi.mouseData != 120) return 1;
+    if (wheelBatch(legacy, selected, desktop, &otherScreen, batch) ||
+        wheelBatch(legacy, selected, desktop, nullptr, batch) ||
+        wheelBatch(R"({"y":0.5,"deltaY":120})", selected, desktop, &onSelected, batch) ||
+        wheelBatch(positioned, RECT{}, desktop, &onSelected, batch) ||
+        wheelBatch(legacy, RECT{}, desktop, &onSelected, batch)) return 1;
+    std::cout << "approved-display wheel batches: PASS\n";
+    if (!wheelRouteAllowed(MOUSEWHEEL_ROUTING_MOUSE_POS, false) ||
+        wheelRouteAllowed(MOUSEWHEEL_ROUTING_FOCUS, false) ||
+        wheelRouteAllowed(MOUSEWHEEL_ROUTING_HYBRID, false) ||
+        !wheelRouteAllowed(MOUSEWHEEL_ROUTING_FOCUS, true) ||
+        !wheelRouteAllowed(MOUSEWHEEL_ROUTING_HYBRID, true)) return 1;
+    std::cout << "approved-display wheel focus routing: PASS\n";
     return 0;
 }
 
@@ -343,24 +429,14 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else if (type == "wheel") {
-            double deltaX = extractDouble(line, "deltaX", 0.0);
-            double deltaY = extractDouble(line, "deltaY", 0.0);
-
-            if (std::abs(deltaY) > 0.001) {
-                INPUT input = {0};
-                input.type = INPUT_MOUSE;
-                input.mi.dwFlags = MOUSEEVENTF_WHEEL;
-                input.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(-deltaY));
-                SendInput(1, &input, sizeof(INPUT));
-            }
-            if (std::abs(deltaX) > 0.001) {
-                INPUT input = {0};
-                input.type = INPUT_MOUSE;
-                input.mi.dwFlags = MOUSEEVENTF_HWHEEL;
-                input.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(deltaX));
-                SendInput(1, &input, sizeof(INPUT));
-            }
-            g_lastInjectTime = std::chrono::steady_clock::now();
+            RECT desktop{};
+            if (!approvedDesktop(desktop) || !wheelFocusOnApprovedDisplay()) continue;
+            POINT cursor{};
+            const POINT* legacyCursor = !wheelHasPosition(line) && GetCursorPos(&cursor) ? &cursor : nullptr;
+            INPUT batch[3]{};
+            const UINT count = wheelBatch(line, g_selected, desktop, legacyCursor, batch);
+            // Win32 inserts a single batch serially, keeping its anchor together with both wheel axes.
+            if (count && SendInput(count, batch, sizeof(INPUT)) == count) recordInjection();
         } else if (type == "key") {
             std::string code = extractString(line, "code");
             bool pressed = extractBool(line, "pressed", false);

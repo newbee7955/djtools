@@ -481,6 +481,23 @@ test('offline server replies end only the matching request to the matching peer'
   assert.equal(service.getState().phase, 'idle')
 })
 
+test('a positioned wheel supersedes queued and late older motion and preserves newer motion', async () => {
+  const sent = []
+  const { service } = createHarness({ inputHelper: { send: event => sent.push(event) } })
+  const sessionId = 's_wheel'
+  service.testSetState({ phase: 'connected', role: 'controlled', sessionId, permission: 'control' })
+  const move = { type: 'pointer-move', sessionId, x: 0.1, y: 0.2 }
+  const wheel = { type: 'wheel', sessionId, x: 0.8, y: 0.9, deltaX: 0, deltaY: 120 }
+  service.handleRemoteInput({ ...move, seq: 1 })
+  service.handleRemoteInput({ ...wheel, seq: 3 })
+  service.handleRemoteInput({ ...move, seq: 2 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  service.handleRemoteInput({ ...move, seq: 5 })
+  service.handleRemoteInput({ ...wheel, seq: 4 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(sent.map(event => event.seq), [3, 4, 5])
+})
+
 test('a queued move that loses its native channel ends control without an uncaught timer error', async () => {
   const { service } = await boot({ inputHelper: { send() { throw new Error('closed channel') },
     releaseAll: async () => {}, stop: async () => {} } })

@@ -1607,9 +1607,14 @@ export function startSession(config) {
 
       video.addEventListener('wheel', (e) => {
         e.preventDefault();
+        const coords = getNormalizedCoords(e);
+        if (!coords) return;
+        pendingPointerMove = null;
         const evt = {
           type: 'wheel',
           seq: seq++,
+          x: coords.normX,
+          y: coords.normY,
           deltaX: e.deltaX,
           deltaY: e.deltaY
         };

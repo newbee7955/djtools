@@ -102,6 +102,14 @@ test('parseInputEvent: accepts pointer-button, wheel, and key events', () => {
   )
 })
 
+test('positioned wheel events retain a complete normalized video position', () => {
+  const wheel = { type: 'wheel', sessionId: 's_1', seq: 5, deltaX: -10, deltaY: 120 }
+  assert.deepEqual(parseInputEvent({ ...wheel, x: 0.1234567, y: 1 }), { ...wheel, x: 0.123457, y: 1 })
+  for (const invalid of [{ x: 0.4 }, { y: 0 }, { x: null, y: 0.4 }, { x: -0.1, y: 0.5 }]) {
+    assert.throws(() => parseInputEvent({ ...wheel, ...invalid }), /coordinates/)
+  }
+})
+
 test('parseInputEvent: rejects oversized payloads', () => {
   const hugeModifiers = new Array(500).fill('ModifierLongNamePadding1234567890')
   assert.throws(

@@ -22,6 +22,8 @@ test('session window embedded script executes without ReferenceError in simulate
     }) + ');'
 
     const signalCallbacks = []
+    const videoListeners = new Map()
+    const sentInput = []
     const mockElement = {
       innerText: '',
       textContent: '',
@@ -33,7 +35,12 @@ test('session window embedded script executes without ReferenceError in simulate
       play: async () => {}
     }
     const mockDoc = {
-      getElementById: () => mockElement,
+      getElementById: id => id === 'remoteVideo' ? {
+        ...mockElement,
+        videoWidth: 1600, videoHeight: 900,
+        getBoundingClientRect: () => ({ left: 20, top: 10, width: 800, height: 600 }),
+        addEventListener: (name, callback) => videoListeners.set(name, callback)
+      } : mockElement,
       querySelector: () => mockElement,
       querySelectorAll: () => [],
       createElement: () => mockElement,
@@ -58,10 +65,10 @@ test('session window embedded script executes without ReferenceError in simulate
         this.ondatachannel = null
         instancePC = this
       }
-      createDataChannel() {
+      createDataChannel(label) {
         return {
           readyState: 'open',
-          send: () => {},
+          send: bytes => { if (label === 'doujiao-input') sentInput.push(JSON.parse(bytes)) },
           addEventListener: () => {},
           close: () => {}
         }
@@ -158,6 +165,12 @@ test('session window embedded script executes without ReferenceError in simulate
 
     const context = vm.createContext(sandbox)
     assert.doesNotThrow(() => vm.runInContext(script, context), `Script execution failed for isController=${isCtrl}`)
+
+    if (isCtrl) {
+      videoListeners.get('wheel')({ clientX: 220, clientY: 422.5, deltaX: 3, deltaY: -120, preventDefault() {} })
+      const wheel = sentInput.find(input => input.type === 'wheel')
+      assert.deepEqual([wheel.x, wheel.y, wheel.deltaX, wheel.deltaY], [0.25, 0.75, 3, -120])
+    }
 
     for (const cb of signalCallbacks) {
       if (!isCtrl) {

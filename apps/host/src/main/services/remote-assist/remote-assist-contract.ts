@@ -146,8 +146,11 @@ export function normalizePointer(x: number, y: number): { x: number; y: number }
 /**
  * 校验并解析输入的远程控制事件
  */
-function validatedClickPoint(x: number, y: number) {
-  if (![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) throw new Error('Invalid click coordinates')
+function optionalInputPoint(x: number | undefined, y: number | undefined) {
+  if (x === undefined && y === undefined) return {}
+  if (x === undefined || y === undefined || ![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) {
+    throw new Error('Invalid pointer coordinates')
+  }
   return normalizePointer(x, y)
 }
 
@@ -198,7 +201,7 @@ export function parseInputEvent(value: unknown): RemoteAssistInputEvent {
         type: 'pointer-button',
         sessionId: event.sessionId,
         seq: event.seq,
-        ...(event.x !== undefined || event.y !== undefined ? validatedClickPoint(event.x, event.y) : {}),
+        ...optionalInputPoint(event.x, event.y),
         button: event.button,
         pressed: event.pressed
       }
@@ -212,6 +215,7 @@ export function parseInputEvent(value: unknown): RemoteAssistInputEvent {
         type: 'wheel',
         sessionId: event.sessionId,
         seq: event.seq,
+        ...optionalInputPoint(event.x, event.y),
         deltaX: Math.min(1000, Math.max(-1000, event.deltaX)),
         deltaY: Math.min(1000, Math.max(-1000, event.deltaY))
       }

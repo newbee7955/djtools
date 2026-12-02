@@ -23,8 +23,10 @@ All messages are single-line JSON objects terminated by `\n`.
   `{"type":"pointer-move","token":"...","x":0.5,"y":0.5}`
 - `pointer-button`:
   `{"type":"pointer-button","token":"...","button":"left"|"middle"|"right","pressed":true|false}`
-- `wheel`:
-  `{"type":"wheel","token":"...","deltaX":0,"deltaY":120}`
+- `wheel` carries a position normalized to the approved display. The helper submits the position and both wheel axes together.
+  `{"type":"wheel","token":"...","x":0.25,"y":0.75,"deltaX":0,"deltaY":120}`
+  Older clients may omit both coordinates. Their wheel event is accepted only while the local cursor is on the approved display.
+  Windows focus and hybrid wheel routing also require the focused window to be on that display.
 - `key`:
   `{"type":"key","token":"...","code":"KeyA","pressed":true|false,"modifiers":[]}`
 - `hide-cursor`:

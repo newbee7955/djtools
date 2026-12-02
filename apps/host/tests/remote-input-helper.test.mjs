@@ -200,4 +200,6 @@ test('the packaged helper validates multi-monitor coordinates without using the 
   const result = spawnSync(binary, ['--self-test'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /mixed-DPI.*negative-origin.*click/i)
+  assert.match(result.stdout, /approved-display wheel batches: PASS/)
+  assert.match(result.stdout, /approved-display wheel focus routing: PASS/)
 })

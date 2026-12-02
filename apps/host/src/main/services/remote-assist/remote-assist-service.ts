@@ -458,7 +458,9 @@ export class RemoteAssistService {
 
     const event: RemoteAssistInputEvent = parseInputEvent(rawEvent)
 
-    if (event.sessionId === this.revokedInputSession || event.sessionId !== this.state.sessionId || this.inputSeqDedupe.isDuplicate(event.type,event.seq)) return
+    const positionedWheel = event.type === 'wheel' && event.x !== undefined
+    if (event.sessionId === this.revokedInputSession || event.sessionId !== this.state.sessionId ||
+        this.inputSeqDedupe.isDuplicate(event.type, event.seq, positionedWheel)) return
     if (event.type === 'pointer-move') {
       this.pendingMove = event
       if (!this.moveTimer) this.moveTimer = setTimeout(() => {
@@ -472,13 +474,13 @@ export class RemoteAssistService {
     const key = event.type === 'key' ? event.code : event.type === 'pointer-button' ? event.button : undefined
     const releasing = key && 'pressed' in event && !event.pressed && this.heldInputs.has(key)
     if (!releasing && !this.allowInputEvent()) return
-    if (event.type === 'pointer-button') {
-      // Compatibility with senders predating positioned clicks. A newer pending
-      // motion can arrive before an ordered button; preserve it for its own tick.
-      if (this.pendingMove && this.pendingMove.seq <= event.seq) {
-        if (event.x === undefined) {event.x=this.pendingMove.x;event.y=this.pendingMove.y}
-        this.pendingMove = undefined
+    if ((event.type === 'pointer-button' || positionedWheel) && this.pendingMove && this.pendingMove.seq <= event.seq) {
+      // Legacy clicks borrow the preceding motion. A positioned wheel or click carries its own target.
+      if (event.type === 'pointer-button' && event.x === undefined) {
+        event.x = this.pendingMove.x
+        event.y = this.pendingMove.y
       }
+      this.pendingMove = undefined
     }
     if (key && 'pressed' in event) {
       if (event.pressed) this.heldInputs.add(key)

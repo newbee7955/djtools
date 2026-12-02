@@ -721,7 +721,7 @@ export type RemoteAssistPermission = 'view' | 'control';
 export type RemoteAssistInputEvent =
   | { type: 'pointer-move'; sessionId: string; seq: number; x: number; y: number }
   | { type: 'pointer-button'; sessionId: string; seq: number; x?: number; y?: number; button: 'left' | 'middle' | 'right'; pressed: boolean }
-  | { type: 'wheel'; sessionId: string; seq: number; deltaX: number; deltaY: number }
+  | { type: 'wheel'; sessionId: string; seq: number; x?: number; y?: number; deltaX: number; deltaY: number }
   | { type: 'key'; sessionId: string; seq: number; code: string; pressed: boolean; modifiers: string[] };
 
 export interface RemoteAssistDeviceInfo {
