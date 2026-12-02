@@ -41,6 +41,7 @@ interface StoredIdentityPayload {
   encryptedPrivateKey: string
   privateKeyProtected?: boolean
   signalingUrl?: string
+  protectedSignalingUrl?: string
   safetyCode?: string
   preferredFps?: number
 }
@@ -166,7 +167,17 @@ export class DeviceIdentityStore {
   }
 
   public getSignalingUrl(): string | undefined {
-    return this.readStoredPayload()?.signalingUrl
+    const stored = this.readStoredPayload()
+    if (stored?.protectedSignalingUrl) {
+      const safe = this.resolveSafeStorage()
+      if (!safe?.isEncryptionAvailable()) throw new Error('请先解锁系统凭据存储以读取远控连接配置')
+      const url = safe.decryptString(Buffer.from(stored.protectedSignalingUrl, 'base64'))
+      if (url.split('?')[0] !== stored.signalingUrl) throw new Error('远控连接配置不匹配')
+      return url
+    }
+    const legacy = stored?.signalingUrl
+    if (legacy?.includes('?')) this.setSignalingUrl(legacy)
+    return legacy
   }
 
   public setSignalingUrl(url: string): void {
@@ -176,8 +187,14 @@ export class DeviceIdentityStore {
       publicKey: '',
       encryptedPrivateKey: ''
     }
-    payload.signalingUrl = url
-    this.writeStoredPayload(payload)
+    const [publicUrl] = url.split('?')
+    let protectedSignalingUrl: string | undefined
+    if (publicUrl !== url) {
+      const safe = this.resolveSafeStorage()
+      if (!safe?.isEncryptionAvailable()) throw new Error('请先解锁系统凭据存储以保存带令牌的远控连接配置')
+      protectedSignalingUrl = safe.encryptString(url).toString('base64')
+    }
+    this.writeStoredPayload({ ...payload, signalingUrl: publicUrl, protectedSignalingUrl })
   }
 
   public getSafetyCode(): string {
@@ -286,6 +303,7 @@ export class DeviceIdentityStore {
         encryptedPrivateKey: safeStorage.encryptString(privBase64).toString('base64'),
         privateKeyProtected: true,
         signalingUrl: stored?.signalingUrl,
+        protectedSignalingUrl: stored?.protectedSignalingUrl,
         preferredFps: stored?.preferredFps
       })
     }

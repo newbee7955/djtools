@@ -173,3 +173,18 @@ test('migration recovers an unmarked legacy identity and wraps its verified key 
   assert.equal(kv.get(key).encryptedPrivateKey, mismatched.encryptedPrivateKey)
 })
 
+test('signaling query credentials migrate to protected storage and survive a restart', () => {
+  const kv = new MemoryStore()
+  const key = 'remote_assist_device_identity_v1'
+  const url = 'wss://signal.example/v1/signal?token=fixture-only'
+  kv.set(key, { signalingUrl: url })
+  const create = () => new DeviceIdentityStore({ kvStore: kv, safeStorage: new FakeSafeStorage() })
+  const store = create()
+  assert.equal(store.getSignalingUrl(), url)
+  assert.equal(kv.get(key).signalingUrl, 'wss://signal.example/v1/signal')
+  assert.ok(!JSON.stringify(kv.get(key)).includes('fixture-only'))
+  assert.equal(create().getSignalingUrl(), url)
+  store.setSignalingUrl('wss://other.example')
+  assert.equal(create().getSignalingUrl(), 'wss://other.example')
+})
+

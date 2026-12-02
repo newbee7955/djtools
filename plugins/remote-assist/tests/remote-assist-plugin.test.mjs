@@ -24,10 +24,8 @@ test('remote-assist UI exposes device identity, request pairing, and consent wor
   assert.match(app, /onEvent/)
   assert.match(app, /允许协助/)
   assert.match(app, /远程协助他人/)
-  assert.match(app, /安全码/)
-  // 只保留固定安全码（连接口令）；动态「会话核对码」已移除
-  assert.match(app, /固定安全码/)
-  assert.doesNotMatch(app, /会话核对码/, '会话核对码 必须已移除')
+  assert.match(app, /一次性配对码在宿主窗口中显示，五分钟内有效/)
+  assert.doesNotMatch(app, /固定安全码|deviceInfo\?*\.safetyCode/)
   assert.match(app, /键鼠控制/)
   assert.match(app, /仅查看屏幕/)
 })
@@ -92,11 +90,10 @@ test('receive-files checkbox defaults to the host secure default (false)', async
   assert.match(app, /useState<TransferPolicy>\(\{[\s\S]{0,80}?receiveFiles:\s*false/)
 })
 
-test('plugin UI disables sending in a view-only (non-control) controller session', async () => {
+test('plugin UI disables sending in a view-only session for either role', async () => {
   const app = await read('../src/App.tsx')
 
-  // canSend 由 sessionStatus 派生：控制方且权限非 control 时禁止发送
-  assert.match(app, /const canSend = !\(sessionStatus\?\.role === 'controller' && sessionStatus\.permission !== 'control'\)/)
+  assert.match(app, /const canSend = sessionStatus\?\.permission === 'control'/)
   // 发送按钮与聊天入口据此禁用
   assert.match(app, /disabled=\{!sdk\?\.remoteAssist\?\.transfer \|\| !canSend \|\| !sessionStatus \|\| sessionStatus\.phase !== 'connected'\}/)
   assert.match(app, /disabled=\{!canSend\}/)
