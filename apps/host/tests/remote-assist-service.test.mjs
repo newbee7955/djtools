@@ -1,37 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { EventEmitter } from 'node:events'
+import { MockWebSocket, peer, other, viewGrant } from './remote-signaling-fixture.mjs'
+import { createHmac } from 'node:crypto'
 import { SignalingClient } from '../src/main/services/remote-assist/signaling-client.ts'
 import { RemoteAssistService } from '../src/main/services/remote-assist/remote-assist-service.ts'
 import { DeviceIdentityStore } from '../src/main/services/remote-assist/device-identity-store.ts'
-
-class MockWebSocket extends EventEmitter {
-  constructor(url) {
-    super()
-    this.url = url
-    this.readyState = 0 // CONNECTING
-    this.sentMessages = []
-
-    process.nextTick(() => {
-      this.readyState = 1 // OPEN
-      this.emit('open')
-    })
-  }
-
-  send(data) {
-    this.sentMessages.push(JSON.parse(data))
-  }
-
-  close() {
-    this.readyState = 3 // CLOSED
-    this.emit('close')
-  }
-
-  simulateServerMessage(msg) {
-    this.emit('message', Buffer.from(JSON.stringify(msg)))
-  }
-}
 
 class MemoryStore {
   constructor() {
@@ -93,27 +67,29 @@ test('RemoteAssistService: controller initiates session request with optional sa
   await signalingClient.connect()
 
   const targetCode = '123 456 789'
-  await service.requestSession(targetCode, 'control', '582 109')
+  await service.requestSession(targetCode, 'control', '582109')
 
   assert.equal(service.getState().phase, 'requesting')
   assert.equal(service.getState().role, 'controller')
-  assert.equal(service.getState().safetyCode, '582 109')
+  assert.equal(service.getState().safetyCode, undefined)
 
   const ws = getWs()
   const requestMsg = ws.sentMessages.find((m) => m.type === 'session-request')
   assert.ok(requestMsg)
   assert.equal(requestMsg.to, targetCode)
   assert.equal(requestMsg.payload.permission, 'control')
-  assert.equal(requestMsg.payload.safetyCode, '582 109')
+  assert.equal(requestMsg.payload.safetyCode, undefined)
+  assert.match(requestMsg.payload.pairingProof, /^[a-f0-9]{64}$/)
 })
 
-test('RemoteAssistService: controlled handles incoming request and verifies persistent safety code', async () => {
+test('RemoteAssistService: controlled handles incoming request and verifies single-use pairing before native consent', async () => {
   const { service, signalingClient, getWs } = createTestHarness()
   await service.initialize()
   await signalingClient.connect()
 
   const info = await service.getDeviceInfo()
-  assert.match(info.safetyCode, /^\d{6}$/)
+  assert.equal(info.safetyCode, undefined)
+  const oneTime = service.refreshSafetyCode()
 
   let incomingRequestEvent = null
   service.onEvent((event) => {
@@ -127,43 +103,35 @@ test('RemoteAssistService: controlled handles incoming request and verifies pers
   ws.simulateServerMessage({
     v: 1,
     type: 'session-request',
-    from: '999 888 777',
+    from: peer.deviceCode,
     to: info.deviceCode,
     timestamp: now,
     payload: {
       sessionId: 's_req_123',
       fromDisplayName: 'Alice Laptop',
       permission: 'control',
-      safetyCode: info.safetyCode,
+      pairingProof: createHmac('sha256', oneTime).update(JSON.stringify(['pair-v2', peer.deviceCode.replace(/\s/g,''), info.deviceCode.replace(/\s/g,''), 's_req_123', 'test_nonce_123'])).digest('hex'),
       nonce: 'test_nonce_123',
       timestamp: now
     }
   })
 
   assert.ok(incomingRequestEvent)
-  assert.equal(incomingRequestEvent.fromDeviceCode, '999 888 777')
+  assert.equal(incomingRequestEvent.fromDeviceCode, peer.deviceCode)
   assert.equal(incomingRequestEvent.fromDisplayName, 'Alice Laptop')
   assert.equal(incomingRequestEvent.safetyCode, info.safetyCode)
   assert.equal(incomingRequestEvent.safetyCodeMatched, true)
   assert.equal(service.getState().phase, 'awaiting-consent')
 
-  // Test manual refresh of safety code
-  const oldCode = info.safetyCode
-  const newCode = service.refreshSafetyCode()
-  assert.match(newCode, /^\d{6}$/)
-  assert.notEqual(newCode, oldCode)
-  const updatedInfo = await service.getDeviceInfo()
-  assert.equal(updatedInfo.safetyCode, newCode)
-
-  // Approve with control
-  await service.respondToSession(incomingRequestEvent.requestId, 'control')
+  await service.respondToSession(incomingRequestEvent.requestId, 'view', viewGrant)
   assert.equal(service.getState().phase, 'connecting')
 
   const responseMsg = ws.sentMessages.find((m) => m.type === 'session-response')
   assert.ok(responseMsg)
-  assert.equal(responseMsg.to, '999 888 777')
+  assert.equal(responseMsg.to, peer.deviceCode)
   assert.equal(responseMsg.payload.accepted, true)
-  assert.equal(responseMsg.payload.permission, 'control')
+  assert.equal(responseMsg.payload.permission, 'view')
+  assert.equal(responseMsg.payload.safetyCode, undefined)
 })
 
 test('RemoteAssistService: view-only session strictly rejects input events', async () => {
@@ -176,7 +144,7 @@ test('RemoteAssistService: view-only session strictly rejects input events', asy
     role: 'controlled',
     phase: 'connected',
     permission: 'view',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   assert.throws(() => {
@@ -200,7 +168,7 @@ test('RemoteAssistService: disconnect resets state to idle and releases resource
     role: 'controlled',
     phase: 'connected',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   await service.disconnect('user-initiated')

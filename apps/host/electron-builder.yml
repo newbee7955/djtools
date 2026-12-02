@@ -1,7 +1,7 @@
 appId: com.doujiao.app
 productName: 豆角工具箱
 executableName: doujiao
-electronVersion: 33.4.11
+electronVersion: 45.6.0
 copyright: Copyright © 2026 Doujiao Team
 directories:
   output: release

@@ -1,3 +1,6 @@
+import { requestRemoteConsent } from '../container/remote-consent'
+import { isValidDeviceCode, normalizePermission } from '../services/remote-assist/remote-assist-contract.ts'
+import { normalizeSignalingUrl } from '../services/remote-assist/signaling-client.ts'
 import { ipcMain, net, shell } from 'electron'
 import { PluginViewContainerManager } from '../container/plugin-view'
 import { DownloadTaskManager } from '../tasks/download-manager'
@@ -974,15 +977,15 @@ export function registerPluginIpcBridge(): void {
     return ScreenRecordingService.getInstance().showInFolder(pluginId, localPath)
   })
 
-  const checkRemoteAssistPermission = async (senderId: number): Promise<string> => {
+  const checkRemoteAssistPermission = async (senderId: number, requestedControl = false): Promise<string> => {
     const pluginId = containerManager.getPluginIdByWebContentsId(senderId)
     if (!pluginId) throw new Error('[Security] 未经授权的调用来源：非沙箱插件容器')
     const { PluginManager } = await import('../plugins/plugin-manager')
     const plugin = PluginManager.getInstance().getPlugin(pluginId)
     const hasPermission = plugin?.manifest?.permissions?.some(
-      (p: any) => p.capability === 'remote.desktop.view' || p.capability === 'remote.desktop.control'
+      (p: any) => (!requestedControl && p.capability === 'remote.desktop.view') || p.capability === 'remote.desktop.control'
     )
-    if (!hasPermission) {
+    if (!hasPermission || pluginId !== 'remote-assist') {
       throw new Error(`[Security] 插件 ${pluginId} 未声明 remote.desktop 权限，拒绝调用`)
     }
     return pluginId
@@ -994,18 +997,15 @@ export function registerPluginIpcBridge(): void {
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
     const service = RemoteAssistService.getInstance()
     service.onEvent((assistEvent) => {
+      if (assistEvent.type === 'incoming-request') return
       for (const wc of remoteAssistListeners) {
-        if (!wc.isDestroyed()) {
+        if (!wc.isDestroyed() && containerManager.getPluginIdByWebContentsId(wc.id) === 'remote-assist') {
           wc.send('plugin:remote-assist:event', assistEvent)
         } else {
           remoteAssistListeners.delete(wc)
         }
       }
-      try {
-        PluginViewContainerManager.getInstance().broadcastToPlugins('plugin:remote-assist:event', assistEvent)
-      } catch (err) {
-        console.warn('[RemoteAssist] 广播至插件视图失败:', err)
-      }
+
     })
   }
   ensureRemoteAssistForwarding().catch(console.error)
@@ -1015,39 +1015,31 @@ export function registerPluginIpcBridge(): void {
     remoteAssistListeners.add(event.sender)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
     const service = RemoteAssistService.getInstance()
-    const info = await service.getDeviceInfo()
-    const pending = service.getPendingRequest()
-    return {
-      ...info,
-      pendingRequest: pending ? {
-        requestId: pending.requestId,
-        fromDeviceCode: pending.fromDeviceCode,
-        fromDisplayName: pending.fromDisplayName,
-        permission: pending.permission,
-        safetyCode: pending.safetyCode,
-        providedSafetyCode: pending.providedSafetyCode,
-        safetyCodeMatched: pending.safetyCodeMatched
-      } : null
-    }
+    return service.getDeviceInfo()
   })
 
   ipcMain.handle('plugin:remote-assist:refresh-safety-code', async (event) => {
     await checkRemoteAssistPermission(event.sender.id)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    return RemoteAssistService.getInstance().refreshSafetyCode()
+    const { dialog } = await import('electron')
+    const code = RemoteAssistService.getInstance().refreshSafetyCode()
+    await dialog.showMessageBox({ type: 'info', title: '本机一次性配对码', message: code, detail: '请通过可信渠道将此码告诉协助者。五分钟内有效，授权使用后失效。', buttons: ['关闭'] })
+    return ''
   })
 
   ipcMain.handle('plugin:remote-assist:request-session', async (event, targetCode: string, permission: any, safetyCode?: string) => {
-    await checkRemoteAssistPermission(event.sender.id)
+    const requested = normalizePermission(permission)
+    await checkRemoteAssistPermission(event.sender.id, requested === 'control')
+    if (!isValidDeviceCode(targetCode)) throw new Error('设备代码应为九位数字')
+    const { BrowserWindow } = await import('electron')
+    const grant = await requestRemoteConsent(BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow(), {
+      peer: targetCode, permission: requested, shareDisplay: false
+    })
+    if (!grant || event.sender.isDestroyed()) throw new Error('已取消连接')
+    await checkRemoteAssistPermission(event.sender.id, grant.permission === 'control')
     remoteAssistListeners.add(event.sender)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    return await RemoteAssistService.getInstance().requestSession(targetCode, permission, safetyCode)
-  })
-
-  ipcMain.handle('plugin:remote-assist:respond-to-session', async (event, requestId: string, decision: any) => {
-    await checkRemoteAssistPermission(event.sender.id)
-    const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    return await RemoteAssistService.getInstance().respondToSession(requestId, decision)
+    return RemoteAssistService.getInstance().requestSession(targetCode, grant.permission, safetyCode, grant)
   })
 
   ipcMain.handle('plugin:remote-assist:disconnect', async (event, sessionId: string) => {
@@ -1059,7 +1051,12 @@ export function registerPluginIpcBridge(): void {
   ipcMain.handle('plugin:remote-assist:set-signaling-url', async (event, url: string) => {
     await checkRemoteAssistPermission(event.sender.id)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    return await RemoteAssistService.getInstance().setSignalingUrl(url)
+    const { dialog } = await import('electron')
+    const normalized = normalizeSignalingUrl(url)
+    const target = new URL(normalized)
+    const decision = await dialog.showMessageBox({ type: 'question', title: '更改远控信令服务器', message: '连接至 ' + target.host + '？', detail: '该服务将处理本机的远控连接请求。', buttons: ['取消', '更改'], defaultId: 0, cancelId: 0 })
+    if (decision.response !== 1) return false
+    return RemoteAssistService.getInstance().setSignalingUrl(normalized)
   })
 
   ipcMain.handle('plugin:remote-assist:set-preferred-fps', async (event, fps: number) => {
@@ -1077,7 +1074,7 @@ export function registerPluginIpcBridge(): void {
     const { PluginManager } = await import('../plugins/plugin-manager')
     const plugin = PluginManager.getInstance().getPlugin(pluginId)
     const hasPermission = plugin?.manifest?.permissions?.some((p: any) => p.capability === capability)
-    if (!hasPermission) throw new Error(`[Security] 插件 ${pluginId} 未声明 ${capability} 权限，拒绝调用`)
+    if (!hasPermission || pluginId !== 'remote-assist') throw new Error(`[Security] 插件 ${pluginId} 未声明 ${capability} 权限，拒绝调用`)
     return pluginId
   }
 
@@ -1103,7 +1100,10 @@ export function registerPluginIpcBridge(): void {
   ipcMain.handle('plugin:remote-assist:transfer:set-receive-dir', async (event, dir: string) => {
     await checkRemoteTransferPermission(event.sender.id, 'remote.file.transfer')
     const { TransferService } = await import('../services/remote-assist/transfer/transfer-service')
-    TransferService.getInstance().setReceiveDir(dir)
+    const { dialog } = await import('electron')
+    const choice = await dialog.showOpenDialog({ title: '选择远控文件接收目录', properties: ['openDirectory', 'createDirectory'] })
+    if (choice.canceled || !choice.filePaths[0]) return false
+    TransferService.getInstance().setReceiveDir(choice.filePaths[0])
     return true
   })
 
@@ -1138,13 +1138,7 @@ export function registerPluginIpcBridge(): void {
 
   ipcMain.handle('plugin:remote-assist:transfer:send-paths', async (event, paths: string[]) => {
     await checkRemoteTransferPermission(event.sender.id, 'remote.file.transfer')
-    const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    const state = RemoteAssistService.getInstance().getState()
-    if (state.phase !== 'connected' || state.permission !== 'control') {
-      throw new Error('[Security] 仅查看会话不允许发送文件或消息')
-    }
-    const { TransferService } = await import('../services/remote-assist/transfer/transfer-service')
-    return TransferService.getInstance().sendPaths(paths)
+    throw new Error('请使用系统文件选择器选择要发送的文件')
   })
 
   ipcMain.handle('plugin:remote-assist:transfer:cancel', async (event, transferId: string) => {

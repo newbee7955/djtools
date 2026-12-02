@@ -30,6 +30,8 @@ export const MAX_INPUT_PAYLOAD_BYTES = 4096
 export type RemoteAssistSignalType =
   | 'register'
   | 'registered'
+  | 'challenge'
+  | 'turn-refresh'
   | 'session-request'
   | 'session-response'
   | 'offer'
@@ -53,6 +55,8 @@ export interface RemoteAssistSignalEnvelope {
 const VALID_SIGNAL_TYPES = new Set<RemoteAssistSignalType>([
   'register',
   'registered',
+  'challenge',
+  'turn-refresh',
   'session-request',
   'session-response',
   'offer',
@@ -121,7 +125,7 @@ export function isValidDeviceCode(value: unknown): value is string {
  * 将任意入站权限值收敛到白名单 {view, control}，非 view 一律降级为 control
  */
 export function normalizePermission(value: unknown): RemoteAssistPermission {
-  return value === 'view' ? 'view' : 'control'
+  return value === 'control' ? 'control' : 'view'
 }
 
 /**
@@ -142,6 +146,11 @@ export function normalizePointer(x: number, y: number): { x: number; y: number }
 /**
  * 校验并解析输入的远程控制事件
  */
+function validatedClickPoint(x: number, y: number) {
+  if (![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) throw new Error('Invalid click coordinates')
+  return normalizePointer(x, y)
+}
+
 export function parseInputEvent(value: unknown): RemoteAssistInputEvent {
   if (!value || typeof value !== 'object') {
     throw new Error('Input event must be an object')
@@ -189,6 +198,7 @@ export function parseInputEvent(value: unknown): RemoteAssistInputEvent {
         type: 'pointer-button',
         sessionId: event.sessionId,
         seq: event.seq,
+        ...(event.x !== undefined || event.y !== undefined ? validatedClickPoint(event.x, event.y) : {}),
         button: event.button,
         pressed: event.pressed
       }

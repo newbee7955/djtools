@@ -31,6 +31,7 @@ export interface DeviceIdentityStoreOptions {
   kvStore?: KeyValueAdapter
   safeStorage?: SafeStorageAdapter
   storagePath?: string
+  now?: () => number
 }
 
 interface StoredIdentityPayload {
@@ -79,10 +80,13 @@ export class DeviceIdentityStore {
   private kvStore?: KeyValueAdapter
   private safeStorage?: SafeStorageAdapter
   private storagePath?: string
+  private code?: { value: string; expires: number }
+  private now: () => number
   private cachedIdentity: DeviceIdentity | null = null
   private cachedPayload: StoredIdentityPayload | null = null
 
   constructor(options: DeviceIdentityStoreOptions = {}) {
+    this.now = options.now ?? Date.now
     this.kvStore = options.kvStore
     this.safeStorage = options.safeStorage
     this.storagePath = options.storagePath
@@ -177,31 +181,20 @@ export class DeviceIdentityStore {
   }
 
   public getSafetyCode(): string {
-    const payload = this.readStoredPayload()
-    if (payload?.safetyCode && /^\d{6}$/.test(payload.safetyCode)) {
-      return payload.safetyCode
-    }
-    const newCode = generateRandomSafetyCode()
-    this.setSafetyCode(newCode)
-    return newCode
+    if (!this.code || this.code.expires <= this.now()) return this.refreshSafetyCode()
+    return this.code.value
   }
 
-  public setSafetyCode(code: string): string {
-    const payload = this.readStoredPayload() || {
-      rawDeviceId: '',
-      deviceCode: '',
-      publicKey: '',
-      encryptedPrivateKey: ''
-    }
-    payload.safetyCode = code
-    this.writeStoredPayload(payload)
-    return code
+  public consumeSafetyCode(value: string): boolean {
+    if (!this.code || this.code.expires <= this.now() || this.code.value !== value) return false
+    this.code = undefined
+    return true
   }
 
   public refreshSafetyCode(): string {
-    const newCode = generateRandomSafetyCode()
-    this.setSafetyCode(newCode)
-    return newCode
+    const value = generateRandomSafetyCode()
+    this.code = { value, expires: this.now() + 300_000 }
+    return value
   }
 
   public getPreferredFps(): number {
@@ -235,6 +228,7 @@ export class DeviceIdentityStore {
 
     const safeStorage = this.resolveSafeStorage()
     const stored = this.readStoredPayload()
+    if (stored?.safetyCode) { delete stored.safetyCode; this.writeStoredPayload(stored) }
 
     if (stored && stored.encryptedPrivateKey && stored.publicKey && stored.deviceCode) {
       try {
@@ -242,6 +236,11 @@ export class DeviceIdentityStore {
         if (stored.privateKeyProtected === false) {
           // 明确标记为明文存储 (safeStorage 不可用时的降级)
           privBase64 = Buffer.from(stored.encryptedPrivateKey, 'base64').toString('utf8')
+          if (safeStorage?.isEncryptionAvailable()) {
+            stored.encryptedPrivateKey = safeStorage.encryptString(privBase64).toString('base64')
+            stored.privateKeyProtected = true
+            this.writeStoredPayload(stored)
+          }
         } else if (stored.privateKeyProtected === true) {
           if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
             throw new Error('safeStorage 当前不可用，无法解密受保护的私钥')
@@ -275,7 +274,7 @@ export class DeviceIdentityStore {
         this.cachedIdentity = identity
         return identity
       } catch (err) {
-        console.warn('[DeviceIdentityStore] 解密已有私钥失败，将重新生成身份:', err)
+        throw new Error('本机远控身份读取失败，请先解锁系统凭据存储', { cause: err })
       }
     }
 
@@ -305,10 +304,10 @@ export class DeviceIdentityStore {
       privateKeyProtected: protectedBySafeStorage,
       // 保留既有配置，避免重新生成身份时丢失安全码/信令地址
       signalingUrl: stored?.signalingUrl,
-      safetyCode: stored?.safetyCode
+      preferredFps: stored?.preferredFps
     }
 
-    this.writeStoredPayload(newPayload)
+    if (protectedBySafeStorage) this.writeStoredPayload(newPayload)
 
     const identity: DeviceIdentity = {
       rawDeviceId,

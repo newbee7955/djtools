@@ -5,8 +5,10 @@ import { readFile } from 'node:fs/promises'
 const read = (relativeUrl) => readFile(new URL(relativeUrl, import.meta.url), 'utf8')
 const readSessionWindow = async () => {
   const ts = await read('../src/main/container/remote-assist-session-window.ts')
-  const runtime = await read('../src/main/container/remote-assist-session-runtime.js')
-  return ts + '\n' + runtime
+  const runtime = await read('../src/renderer/remote-assist/session.js')
+  const files = ['../src/renderer/remote-assist/index.html','../src/renderer/remote-assist/media.js',
+    '../src/renderer/remote-assist/entry.js','../src/main/services/remote-assist/sdp-h264.ts']
+  return [ts,runtime,...await Promise.all(files.map(read))].join('\n')
 }
 
 test('session window enforces strict sandbox and dedicated partition', async () => {
@@ -22,26 +24,17 @@ test('display-media-controller scopes capture strictly to approved source ID', a
   const source = await read('../src/main/services/remote-assist/display-media-controller.ts')
   assert.match(source, /setDisplayMediaRequestHandler/)
   assert.match(source, /videoRequested/)
-  assert.match(source, /approvedSourceId/)
+  assert.match(source, /approvedSource\(sources,grant\.id\)/)
 })
 
-test('display-media-controller allows fullscreen in both permission handlers', async () => {
-  const source = await read('../src/main/services/remote-assist/display-media-controller.ts')
-  const requestIdx = source.indexOf('setPermissionRequestHandler')
-  const checkIdx = source.indexOf('setPermissionCheckHandler')
-  assert.ok(requestIdx !== -1, 'setPermissionRequestHandler should exist')
-  assert.ok(checkIdx !== -1, 'setPermissionCheckHandler should exist')
-  // 请求处理器中放行 fullscreen（否则全屏按钮静默失败），且仍放行屏幕捕获权限
-  const requestBlock = source.slice(requestIdx, checkIdx)
-  assert.match(requestBlock, /perm === 'fullscreen'/, 'request handler must allow fullscreen')
-  assert.match(requestBlock, /perm === 'display-capture'/, 'request handler must still allow display-capture')
-  assert.match(requestBlock, /perm === 'media'/, 'request handler must still allow media')
-  assert.match(requestBlock, /callback\(false\)/, 'request handler must still deny other permissions')
-  // 校验处理器中同样放行 fullscreen
-  const checkBlock = source.slice(checkIdx, source.indexOf('setDisplayMediaRequestHandler'))
-  assert.match(checkBlock, /perm === 'fullscreen'/, 'check handler must allow fullscreen')
-  assert.match(checkBlock, /perm === 'display-capture'/, 'check handler must still allow display-capture')
-  assert.match(checkBlock, /perm === 'media'/, 'check handler must still allow media')
+test('display capture and fullscreen require an explicitly registered frame', async () => {
+  const source=await read('../src/main/services/remote-assist/display-media-controller.ts')
+  assert.match(source,/this\.grants\.has\(contents\)/)
+  assert.match(source,/permission === 'fullscreen'/)
+  assert.match(source,/permit\.permission\(/)
+  assert.match(source,/details\.isMainFrame/)
+  assert.match(source,/mainFrame\s*===\s*request\.frame/)
+  assert.match(source,/request\.audioRequested/)
 })
 
 test('preload entry exposes narrow remote assist session API', async () => {
@@ -84,19 +77,14 @@ test('preload buffers early signals before onSignal listener is registered', asy
   assert.match(source, /setConnected/)
 })
 
-test('session window escapes and whitelists network-sourced fields against HTML/JS injection', async () => {
-  const source = await readSessionWindow()
-  // 引入白名单/转义助手
-  assert.match(source, /normalizePermission/)
-  assert.match(source, /isValidDeviceCode/)
-  assert.match(source, /function escapeHtml/)
-  // 会话配置整体 JSON.stringify 注入，permission 不会被裸拼进脚本
-  assert.match(source, /const sessionConfigJson = JSON\.stringify\(/)
-  assert.match(source, /window\.__RA_SESSION__=\$\{sessionConfigJson\}/)
-  // 对端设备代码经 escapeHtml 处理
-  assert.match(source, /escapeHtml\(safePeerDeviceCode\)/)
-  // 不再存在裸拼接的旧写法
-  assert.doesNotMatch(source, /const permission = '\$\{permission\}';/)
+test('session data is delivered through main-frame IPC and rendered as text', async () => {
+  const source=await readSessionWindow()
+  assert.match(source,/normalizePermission/)
+  assert.match(source,/isValidDeviceCode/)
+  assert.match(source,/getSessionInfo\(\)/)
+  assert.match(source,/textContent = config.peerDeviceCode/)
+  assert.doesNotMatch(source,/__RA_SESSION__|document\.write\(/)
+  assert.match(source,/script-src 'self'/)
 })
 
 test('session window bounds screen capture and fails fast instead of hanging at handshake', async () => {
@@ -122,7 +110,7 @@ test('session window isolates IPC per window (sender guard + precise listener re
 test('controller session window offers capture-quality profiles and contain-fit fullscreen', async () => {
   const source = await readSessionWindow()
   assert.match(source, /QUALITY_PROFILES/)
-  assert.match(source, /applyQuality/)
+  assert.match(source, /applyProfile/)
   assert.match(source, /set-quality/)
   assert.match(source, /qualitySelect/)
   assert.match(source, /applyConstraints/)
@@ -156,18 +144,12 @@ test('session window surfaces transfer-readiness and send failures in the UI', a
   assert.match(source, /onError/)
 })
 
-test('generated session-window script is syntactically valid JavaScript', async () => {
-  const ts = await read('../src/main/container/remote-assist-session-window.ts')
-  const runtime = await read('../src/main/container/remote-assist-session-runtime.js')
-
-  // 运行时脚本是独立 JS，必须能直接解析；禁止再塞进 HTML 模板字符串里被 \n \/ 插值弄坏
-  assert.doesNotThrow(() => new Function(runtime), 'session runtime.js must be valid JavaScript')
-  assert.match(ts, /sessionRuntime \+/, 'runtime must be concatenated, not template-interpolated')
-  assert.doesNotMatch(ts, /\$\{sessionRuntime\}/)
-  assert.match(ts, /window\.__RA_SESSION__/)
-  assert.doesNotMatch(ts, /replace\(\/\^video\\\//, 'HTML template must not embed escaped-slash regex')
-  assert.match(runtime, /function paintStatsBar\(/)
-  assert.match(runtime, /识别链路中/)
+test('the production session imports as an ES module', async () => {
+  const runtime=await import('../src/renderer/remote-assist/session.js')
+  assert.equal(typeof runtime.startSession,'function')
+  const html=await read('../src/renderer/remote-assist/index.html')
+  assert.match(html, /<script type="module" src=".\/entry.js"><\/script>/)
+  assert.doesNotMatch(html,/<script>/)
 })
 
 test('session window wires the doujiao-data channel and transfer/chat panels', async () => {
@@ -201,8 +183,8 @@ test('view-only gate: session window blocks file/chat sends unless permission is
   assert.match(source, /setOutgoingAllowed\(canSend\)/)
 
   // 发送/聊天面板与按钮接线仅在 permission === 'control' 下生效
-  assert.match(source, /id="transferPanel"[\s\S]{0,160}?isController && permission === 'control'/)
-  assert.match(source, /id="chatPanel"[\s\S]{0,160}?isController && permission === 'control'/)
+  assert.match(source, /body\[data-permission="view"\] \.transfer-panel/)
+  assert.match(source, /body\[data-permission="view"\] \.chat-panel/)
   assert.match(source, /if \(permission === 'control'\) \{[\s\S]*?sendFilesBtn[\s\S]*?chatInput/)
 })
 
@@ -236,44 +218,25 @@ test('Batch B: dead send-paths session channel is removed', async () => {
   assert.doesNotMatch(source, /remote-assist:transfer:send-paths/, 'dead send-paths channel must be gone')
 })
 
-test('Batch B: session window renders a persistent clipboard-sync indicator', async () => {
+test('clipboard badges reflect the grants for this session', async () => {
   const source = await readSessionWindow()
-
-  // 初始状态取自 TransferService 的剪贴板策略（任一类型启用即视为同步中）
-  assert.match(source, /getSettings\(\)\.policy\.clipboard/)
-  assert.match(source, /clipboardEnabled/)
-  assert.match(source, /const clipboardBadgeText = clipboardEnabled \? '剪贴板同步中' : '剪贴板同步关闭'/)
-  // 控制端标题栏与受控端面板都渲染该徽标
-  assert.match(source, /id="clipboardBadge"/)
-  // 应用远端剪贴板时闪烁提示
-  assert.match(source, /onClipboardApplied/)
-  assert.match(source, /剪贴板已同步/)
-  // 服务事件被转发到窗口
-  assert.match(source, /remote-assist:transfer:clipboard-applied/)
+  assert.match(source,/this\.options\.transferPolicy\?\.clipboard/)
+  assert.match(source,/this\.options\.outgoingTransferPolicy\?\.clipboard/)
+  assert.match(source,/data-clipboard/)
+  assert.match(source,/onClipboardApplied/)
+  assert.match(source,/剪贴板已同步/)
+  assert.match(source,/remote-assist:transfer:clipboard-applied/)
 })
 
 test('控制端不显示本地十字光标，并启用低延迟采集/接收设置', async () => {
-  const source = await readSessionWindow()
-
-  // CSS 默认隐藏控制端系统光标；JS 再按「本地光标」开关改成 default/none
-  assert.match(source, /cursor: \$\{permission === 'control' \? 'none' : 'default'\}/)
-  assert.doesNotMatch(source, /cursor: \$\{permission === 'control' \? 'crosshair'/, '不得再使用十字光标')
-
-  // 采集侧：本地光标开启时不把被控端光标合成进画面
-  assert.match(source, /\? 'never' : 'always'/)
-  assert.match(source, /set-remote-cursor/)
-  assert.match(source, /applyRemoteCursorHidden/)
-  assert.match(source, /frameRate: \{ ideal: (currentFps|60), max: (currentFps|60) \}/)
-  assert.match(source, /contentHint = 'motion'/)
-  assert.match(source, /degradationPreference = 'maintain-framerate'/)
-
-  // 接收侧：压小抖动缓冲以降低延迟
-  assert.match(source, /playoutDelayHint = 0/)
-  assert.match(source, /jitterBufferTarget = 0/)
-
-  // 默认画质档位改为 1080p（高清画质，被控端为 1080p 时即原生分辨率）
-  assert.match(source, /let desiredQuality = '1080p'/)
-  assert.match(source, /let controllerDesiredQuality = '1080p'/)
+  const source=await readSessionWindow()
+  assert.match(source,/body\[data-permission="control"\] video \{cursor:none\}/)
+  assert.match(source,/remoteCursorHidden \? 'never' : 'always'/)
+  assert.match(source,/contentHint = 'motion'/)
+  assert.match(source,/degradationPreference = 'maintain-framerate'/)
+  assert.match(source,/playoutDelayHint = 0/)
+  assert.match(source,/jitterBufferTarget = 0/)
+  assert.match(source,/let desiredQuality = '1080p'/)
 })
 
 test('全屏时提供悬浮按钮，保证任何状态下都能退出全屏与断开连接', async () => {
@@ -345,37 +308,16 @@ test('远端画面铺满视口并按需留黑边（不再按原始尺寸居中�
   // 原有 max-width/max-height 会阻止放大，必须移除；cursor 规则保持原样
   assert.doesNotMatch(videoRule, /max-width:\s*100%/, 'video 规则不应再有 max-width: 100%')
   assert.doesNotMatch(videoRule, /max-height:\s*100%/, 'video 规则不应再有 max-height: 100%')
-  assert.match(videoRule, /cursor:\s*\$\{permission === 'control' \? 'none' : 'default'\}/, 'cursor 规则必须保持')
+  assert.match(videoRule, /cursor:\s*default/)
+  assert.match(source, /body\[data-permission="control"\] video \{cursor:none\}/)
 })
 
 test('画质切换提供即时与确认反馈，且 applyConstraints 带超时兜底', async () => {
-  const source = await readSessionWindow()
-
-  // 标题栏状态位
-  assert.match(source, /id="qualityStatus"/, '应渲染 qualityStatus 状态位')
-
-  // 档位标签映射与待确认/已应用状态
-  assert.match(source, /const QUALITY_LABELS = \{/, '应定义 QUALITY_LABELS 标签映射')
-  assert.match(source, /native: '原始'/)
-  assert.match(source, /let pendingQuality = null;/)
-  assert.match(source, /let appliedQuality = 'native';/)
-
-  // 即时反馈与确认反馈文案
-  assert.match(source, /切换中/, '应显示「切换中」即时反馈')
-  assert.match(source, /已切换/, '应显示「已切换」确认反馈')
-  assert.match(source, /切换超时/, '应显示「切换超时」')
-  assert.match(source, /6000/, '切换超时应使用 6 秒计时')
-
-  // 确认消息沿用控制消息通道
-  assert.match(source, /action: 'quality-applied'/, '受控端应回执 quality-applied')
-  assert.match(source, /data\.action === 'quality-applied'/, '控制端应处理 quality-applied')
-
-  // applyConstraints 必须在 4 秒超时内竞速，避免采集重启把流程挂死
-  assert.match(source, /Promise\.race\(/, 'applyConstraints 应以 Promise.race 包裹')
-  assert.match(source, /4000/, 'applyConstraints 超时应为 4000ms')
-
-  // 档位未变化时跳过重复应用
-  assert.match(source, /profileId === appliedQuality/, '相同档位应跳过应用')
+  const source=await readSessionWindow()
+  assert.match(source,/切换中/)
+  assert.match(source,/切换超时/)
+  assert.match(source,/Promise\.race\(\[apply\(profileId,targetFps\),timeout\]\)/)
+  assert.match(source,/localVideoTrack\.applyConstraints/)
 })
 
 test('连接先用 STUN/host 直连，仅由控制端从 checking 计时并通过 ICE restart 回退 TURN', async () => {
@@ -485,8 +427,8 @@ test('会话窗口强制硬件 H264 并设置低延迟编码参数', async () =>
 test('受控端上报编码延迟，控制端状态栏展示编码/网络/接收拆分', async () => {
   const source = await readSessionWindow()
 
-  assert.match(source, /action: 'media-stats'/)
-  assert.match(source, /data\.action === 'media-stats'/)
+  assert.match(source, /action:\s*'media-stats'/)
+  assert.match(source, /data\.action\s*===\s*'media-stats'/)
   assert.match(source, /totalEncodeTime/)
   assert.match(source, /encoderImplementation/)
   assert.match(source, /qualityLimitationReason/)
@@ -495,16 +437,13 @@ test('受控端上报编码延迟，控制端状态栏展示编码/网络/接收
   assert.match(source, /接收:/)
 })
 
-test('点击与滚轮走无序指针通道并保留可靠通道备份', async () => {
-  const source = await readSessionWindow()
-
-  assert.match(source, /function sendUrgentInput\(/)
-  assert.match(source, /sendUrgentInput\(evt\)/)
-  assert.match(source, /pointer-button/)
-  assert.match(source, /type !== 'pointer-move'/)
-  // 键盘仍走可靠通道，避免按键丢失
-  assert.match(source, /function sendReliableInput\(/)
-  assert.match(source, /type: 'key'[\s\S]*sendReliableInput\(evt\)/)
+test('button transitions, wheel and keys use the ordered channel', async () => {
+  const source=await readSessionWindow()
+  assert.match(source,/sendReliableInput\(\{type:'pointer-button',seq:seq\+\+,button,pressed,x:/)
+  assert.match(source,/type: 'wheel'[\s\S]*?sendReliableInput\(evt\)/)
+  assert.match(source,/function sendMotion\(/)
+  assert.match(source,/window.addEventListener\('mouseup'/)
+  assert.match(source,/window.addEventListener\('blur',releaseInputs\)/)
 })
 
 test('宿主启动关闭隐藏窗口节流，避免受控端采集被降速', async () => {
@@ -517,43 +456,29 @@ test('宿主启动关闭隐藏窗口节流，避免受控端采集被降速', as
   assert.match(source, /disable-features['"],\s*['"]WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion['"]/)
 })
 
-test('wireDataChannel immediately notifies ready when channel is open and pickAndSendFiles auto-recovers', async () => {
-  const runtime = await read('../src/main/container/remote-assist-session-runtime.js')
-  const windowTs = await read('../src/main/container/remote-assist-session-window.ts')
-  const indicatorTs = await read('../src/main/container/remote-control-indicator.ts')
-
-  // 1) 运行时在 channel.readyState === 'open' 时必须调用 markReady（含 notifyReady）
-  assert.match(runtime, /if\s*\(channel\.readyState === 'open'\)\s*\{\s*markReady\(\)/)
-  assert.match(runtime, /const markReady = \(\) => \{\s*setTransferReady\(true\);\s*window\.remoteAssistSession\.transfer\.notifyReady\(\);/)
-
-  // 2) onerror 不得无条件置未就绪（仅在 readyState !== 'open' 时置未就绪）
-  assert.match(runtime, /channel\.onerror = \(err\) => \{\s*console\.warn\('[^']*',\s*err\);\s*if \(channel\.readyState !== 'open'\)\s*\{\s*markClosed\(\);/)
-
-  // 3) 主进程 pickAndSendFiles 在 transferSession 未 attach 时必须自愈
-  assert.match(windowTs, /if \(!this\.transferSession && this\.transferTransport\) \{/)
-  assert.match(windowTs, /this\.transferTransport\.notifyReady\(\)/)
-  assert.match(windowTs, /TransferService\.getInstance\(\)\.attach\(this\.transferTransport, this\.options\.sessionId\)/)
-
-  // 4) 被控端桌面浮条在发送前检查 TransferService 会话就绪态
-  assert.match(indicatorTs, /if \(!TransferService\.getInstance\(\)\.getSession\(\)\) \{/)
-  assert.match(indicatorTs, /传输通道未建立（等待连接），暂时无法发送/)
+test('only an open transfer channel can attach the current session grant', async () => {
+  const runtime=await read('../src/renderer/remote-assist/session.js')
+  assert.match(runtime,/if\s*\(channel\.readyState === 'open'\)\s*\{\s*markReady\(\)/)
+  assert.match(runtime,/notifyReady\(pc\.sctp\?\.maxMessageSize/)
+  assert.match(runtime,/channel\.onbufferedamountlow=/)
+  const main=await read('../src/main/container/remote-assist-session-window.ts')
+  assert.doesNotMatch(main,/receiveFiles: true|setPolicy\(/)
+  assert.match(main,/if \(!this\.transferTransport\?\.isOpen\(\) \|\| !this\.transferSession\)/)
 })
 
 test('会话窗口支持帧率 (FPS) 动态调节与持久化配置', async () => {
-  const windowTs = await read('../src/main/container/remote-assist-session-window.ts')
-  const runtime = await read('../src/main/container/remote-assist-session-runtime.js')
-
-  // 1) 窗口标题栏包含帧率选择器与状态文本
-  assert.match(windowTs, /<select id="fpsSelect"/)
-  assert.match(windowTs, /<span id="fpsStatus"/)
-  assert.match(windowTs, /preferredFps: this\.options\.service\.getPreferredFps\(\)/)
-  assert.match(windowTs, /remote-assist:session:set-preferred-fps/)
-
-  // 2) 运行时支持 set-fps 与 fps-applied DataChannel 控制信令
-  assert.match(runtime, /action: 'set-fps'/)
-  assert.match(runtime, /action: 'fps-applied'/)
-  assert.match(runtime, /function applyFps\(/)
-  assert.match(runtime, /function sendFps\(/)
-  assert.match(runtime, /const fpsSelect = document\.getElementById\('fpsSelect'\)/)
+  const source=await readSessionWindow()
+  assert.match(source,/<select id="fpsSelect"/)
+  assert.match(source,/preferredFps: this\.options\.service\.getPreferredFps\(\)/)
+  assert.match(source,/setPreferredFps\?\.\(desiredFps\)/)
+  assert.match(source,/control\.request\(desiredQuality,desiredFps\)/)
+  assert.match(source,/action:'profile-result'/)
 })
 
+test('closing the active transfer channel disposes staging and preserves the current consent across a new channel',async()=>{
+  const main=await read('../src/main/container/remote-assist-session-window.ts')
+  const block=main.slice(main.indexOf("bind('remote-assist:transfer:closed'"),main.indexOf("bind('remote-assist:transfer:incoming-chunk'"))
+  assert.match(block,/getPolicy\(/)
+  assert.match(block,/detach\(/)
+  assert.match(block,/transferSession = null/)
+})

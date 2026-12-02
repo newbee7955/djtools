@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { approvedSession, approvedTransfer } from './transfer-grants-fixture.mjs'
 import { TransferSession } from '../src/main/services/remote-assist/transfer/transfer-session.ts'
 
 class LoopbackTransport {
@@ -23,8 +24,8 @@ test('transfers a nested folder between two sessions preserving structure', asyn
   await fs.writeFile(path.join(src, 'pics', 'raw', 'b.png'), 'BBBB')
 
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); ta.peer = tb; tb.peer = ta
-  const sender = new TransferSession({ transport: ta, receiveDir: path.join(base, 'a'), stagingDir: path.join(base, 'as') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: path.join(base, 'b'), stagingDir: path.join(base, 'bs') })
+  const sender = approvedSession({ transport: ta, receiveDir: path.join(base, 'a'), stagingDir: path.join(base, 'as') })
+  const receiver = approvedSession({ transport: tb, receiveDir: path.join(base, 'b'), stagingDir: path.join(base, 'bs') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   await sender.enqueueSend([path.join(src, 'pics')])

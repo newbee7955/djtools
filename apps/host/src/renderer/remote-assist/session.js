@@ -1,7 +1,25 @@
-    const isController = !!(window.__RA_SESSION__ && window.__RA_SESSION__.isController);
-    const permission = (window.__RA_SESSION__ && window.__RA_SESSION__.permission) || 'view';
-    const clipboardEnabled = !!(window.__RA_SESSION__ && window.__RA_SESSION__.clipboardEnabled);
-    const iceMode = (window.__RA_SESSION__ && window.__RA_SESSION__.iceMode) || 'auto';
+import { preferH264InSdp } from '../../main/services/remote-assist/sdp-h264.ts'
+import { QUALITY_PROFILES, createProfileControl, recentVideoStats, redactDiagnostics, readAppliedSettings } from './media.js'
+import { openNativeCapture } from './native-frames.js'
+
+export function startSession(config) {
+    const {isController,permission,clipboardEnabled,iceMode} = config
+    const connectStarted = performance.now()
+    let metrics = {}
+    let previousVideo = new Map()
+    let activeNative = null
+    let disposed = false
+    let remoteDisplayId
+    let control = null
+    let lastInteraction = -Infinity
+    let transferUnsubscribe = null
+    function interaction() {
+      const now = performance.now()
+      if (now-lastInteraction > 100) {
+        lastInteraction=now
+        window.remoteAssistSession.transfer?.markInteraction?.()
+      }
+    }
     let pc = null;
     let dataChannel = null;
     let dataDataChannel = null;
@@ -14,15 +32,12 @@
     let controllerDesiredQuality = '1080p';
     // 画质档位的中文标签：控制端状态栏回显用（原始/高清/流畅/省流）
     const QUALITY_LABELS = { native: '原始', '1080p': '高清 1080p', '720p': '流畅 720p', '540p': '省流 540p' };
-    // 控制端：正在等待受控端确认的档位（用于超时判定与状态回显）
-    let pendingQuality = null;
     // 受控端：最近一次成功应用的档位，用于跳过重复应用（避免无谓的采集重启）
     let appliedQuality = 'native';
-    const initialPreferredFps = (window.__RA_SESSION__ && window.__RA_SESSION__.preferredFps) || 60;
+    const initialPreferredFps = config.preferredFps || 60;
     let desiredFps = initialPreferredFps;
     let controllerDesiredFps = initialPreferredFps;
     let appliedFps = initialPreferredFps;
-    let pendingFps = null;
     let pointerChannel = null;     // 不可靠无序鼠标移动专用通道（消除队头阻塞）
     let pendingPointerMove = null; // 节流保留的最新坐标
     let pointerThrottleTimer = null; // 节流定时器
@@ -44,7 +59,7 @@
     const observedRemoteCandidates = new Map();
 
     const rtcConfig = {
-      iceServers: (window.__RA_SESSION__ && window.__RA_SESSION__.iceServers) || [],
+      iceServers: config.iceServers || [],
       bundlePolicy: 'max-bundle',
       iceTransportPolicy: 'all',
       iceCandidatePoolSize: 2
@@ -102,223 +117,72 @@
       ]);
     }
 
-    let dxgiWs = null;
-    let isUsingDxgiCapture = false;
-
-    async function tryCaptureDxgiScreen() {
-      if (typeof MediaStreamTrackGenerator === 'undefined' || typeof VideoFrame === 'undefined') {
-        console.warn('[DXGI] 当前环境不支持 MediaStreamTrackGenerator / VideoFrame，回退至浏览器采集');
-        return null;
-      }
-      if (!window.remoteAssistSession || typeof window.remoteAssistSession.getDxgiPort !== 'function') {
-        return null;
-      }
-
-      let port = null;
-      for (let i = 0; i < 15; i++) {
-        port = await window.remoteAssistSession.getDxgiPort().catch(function () { return null; });
-        if (port && port > 0) break;
-        await new Promise(function (r) { setTimeout(r, 100); });
-      }
-
-      if (!port || port <= 0) {
-        console.warn('[DXGI] 未获取到 DXGI 采集器端口，将使用浏览器采集');
-        return null;
-      }
-
-      console.log('[DXGI] 尝试连接原生采集器 ws://127.0.0.1:' + port);
-      const ws = await new Promise(function (resolve) {
-        let done = false;
-        try {
-          const s = new WebSocket('ws://127.0.0.1:' + port);
-          s.binaryType = 'arraybuffer';
-          const timer = setTimeout(function () {
-            if (!done) {
-              done = true;
-              try { s.close(); } catch (e) {}
-              resolve(null);
-            }
-          }, 2000);
-          s.onopen = function () {
-            if (!done) {
-              done = true;
-              clearTimeout(timer);
-              resolve(s);
-            }
-          };
-          s.onerror = function (err) {
-            if (!done) {
-              done = true;
-              clearTimeout(timer);
-              console.warn('[DXGI] WebSocket 连接错误:', err);
-              resolve(null);
-            }
-          };
-        } catch (err) {
-          resolve(null);
-        }
-      });
-
-      if (!ws) {
-        console.warn('[DXGI] 原生采集器连接失败，回退至浏览器采集');
-        return null;
-      }
-
-      dxgiWs = ws;
-      const generator = new MediaStreamTrackGenerator({ kind: 'video' });
-      const writer = generator.writable.getWriter();
-      let firstFrameReceived = false;
-
-      ws.onmessage = function (event) {
-        if (typeof event.data === 'string') {
-          try {
-            const data = JSON.parse(event.data);
-            if (data && data.type === 'cursor') {
-              if (dataChannel && dataChannel.readyState === 'open') {
-                dataChannel.send(JSON.stringify({
-                  kind: 'control',
-                  action: 'cursor-sync',
-                  visible: data.visible,
-                  x: data.x,
-                  y: data.y,
-                  hotspotX: data.hotspotX,
-                  hotspotY: data.hotspotY,
-                  shape: data.shape
-                }));
-              }
-            }
-          } catch (e) {}
-          return;
-        }
-
-        if (event.data instanceof ArrayBuffer) {
-          const ab = event.data;
-          if (ab.byteLength < 24) return;
-          const view = new DataView(ab);
-          const magic = view.getUint32(0, true);
-          if (magic !== 0x44584749) return;
-
-          const width = view.getUint32(4, true);
-          const height = view.getUint32(8, true);
-          const timestampUs = Number(view.getBigUint64(16, true));
-          const pixelBytes = new Uint8Array(ab, 24);
-
-          try {
-            const frame = new VideoFrame(pixelBytes, {
-              format: 'BGRA',
-              codedWidth: width,
-              codedHeight: height,
-              timestamp: timestampUs
-            });
-            writer.write(frame).catch(function () {});
-            frame.close();
-            if (!firstFrameReceived) {
-              firstFrameReceived = true;
-              console.log('[DXGI] 首帧纯净桌面渲染成功:', width, 'x', height);
-            }
-          } catch (e) {
-            console.warn('[DXGI] VideoFrame 构建异常:', e);
-          }
-        }
-      };
-
-      ws.onclose = function () {
-        console.warn('[DXGI] 采集器 WebSocket 连接已断开');
-        try { writer.close(); } catch (e) {}
-      };
-
-      const stream = new MediaStream([generator]);
-      isUsingDxgiCapture = true;
-      return stream;
+    function nativeProfile(id,fps) {
+      const profile = QUALITY_PROFILES[id]
+      return {width:profile.maxWidth || 0,height:profile.maxHeight || 0,fps}
     }
 
-    // 受控端屏幕捕获：优先尝试原生 DXGI 采集，失败自动回退至浏览器 getDisplayMedia
-    async function captureScreen() {
-      const targetProfile = QUALITY_PROFILES[controllerDesiredQuality] || QUALITY_PROFILES['1080p'];
+    function browserConstraints(profile,fps) {
+      const constraints = {frameRate:{ideal:fps,max:fps},cursor:remoteCursorHidden ? 'never' : 'always'}
+      if (profile.maxWidth) { constraints.width={max:profile.maxWidth}; constraints.height={max:profile.maxHeight} }
+      return constraints
+    }
 
-      // 1) 优先使用 C++ 原生 DXGI 模块采集纯净画面（天然无光标合成，根除重影）
+    async function browserCapture() {
+      for (let attempt=0;attempt<CAPTURE_MAX_ATTEMPTS && !disposed;attempt++) {
+        let expired=false
+        try {
+          const constraints = browserConstraints(QUALITY_PROFILES[controllerDesiredQuality],controllerDesiredFps)
+          if (!await window.remoteAssistSession.armDisplayCapture()) throw new Error('display grant expired')
+          const request = navigator.mediaDevices.getDisplayMedia({video:constraints,audio:false}).then(stream=>{
+            if (expired || disposed) { stream.getTracks().forEach(track=>track.stop());return null }
+            return stream
+          })
+          const stream = await withTimeout(request,CAPTURE_TIMEOUT_MS,null)
+          expired=true
+          if (stream) return stream
+        } catch { expired=true }
+      }
+      throw new Error('approved screen unavailable')
+    }
+
+    async function attachTrack(stream, capturePath) {
+      const track = stream.getVideoTracks()[0]
+      if (!track) throw new Error('missing video track')
+      if (disposed) {track.stop();throw new Error('session ended')}
+      track.contentHint = 'motion'
+      const previous = localVideoTrack
+      if (localVideoSender) await localVideoSender.replaceTrack(track)
+      else localVideoSender = pc.addTrack(track,stream) || pc.getSenders().find(s=>s.track===track)
+      localVideoTrack=track
+      if (previous && previous!==track) previous.stop()
+      metrics.capturePath=capturePath
+      await applyLowLatencyEncoding(localVideoSender,QUALITY_PROFILES[controllerDesiredQuality],controllerDesiredFps)
+      preferHardwareH264()
+      return stream
+    }
+
+    async function recoverBrowserTrack() {
+      if (disposed) return
+      activeNative=null
       try {
-        const dxgiStream = await tryCaptureDxgiScreen();
-        if (dxgiStream) {
-          const videoTrack = dxgiStream.getVideoTracks()[0];
-          if (videoTrack) {
-            if ('contentHint' in videoTrack) {
-              videoTrack.contentHint = 'motion';
-            }
-            pc.addTrack(videoTrack, dxgiStream);
-            localVideoTrack = videoTrack;
-            localVideoSender = pc.getSenders().find((s) => s.track === videoTrack) || null;
-            if (localVideoSender) {
-              await applyLowLatencyEncoding(localVideoSender, targetProfile);
-            }
-            preferHardwareH264();
-          }
-          console.log('[WebRTC] 原生 DXGI 屏幕捕获成功, 轨道数:', dxgiStream.getTracks().length);
-          appliedQuality = controllerDesiredQuality;
-          return dxgiStream;
-        }
-      } catch (err) {
-        console.warn('[WebRTC] 原生 DXGI 初始化异常，将使用浏览器采集:', err);
-      }
-
-      // 2) 回退至浏览器 getDisplayMedia 采集
-      for (let attempt = 1; attempt <= CAPTURE_MAX_ATTEMPTS; attempt++) {
-        try {
-          const stream = await withTimeout(
-            (function () {
-              const currentFps = appliedFps || desiredFps || 60;
-              const base = { frameRate: { ideal: currentFps, max: currentFps } };
-              if (targetProfile.maxWidth) {
-                base.width = { max: targetProfile.maxWidth };
-                base.height = { max: targetProfile.maxHeight };
-              }
-              const cursorMode = (permission === 'control') ? 'never' : 'always';
-              return navigator.mediaDevices.getDisplayMedia({ video: Object.assign({}, base, { cursor: cursorMode }), audio: false })
-                .catch(function () {
-                  return navigator.mediaDevices.getDisplayMedia({ video: base, audio: false });
-                });
-            })(),
-            CAPTURE_TIMEOUT_MS,
-            null
-          );
-          if (stream) {
-            const videoTrack = stream.getVideoTracks()[0];
-            if (videoTrack) {
-              if ('contentHint' in videoTrack) {
-                // motion 偏向低延迟/流畅（detail 会为清晰度牺牲延迟）
-                videoTrack.contentHint = 'motion';
-              }
-              pc.addTrack(videoTrack, stream);
-              localVideoTrack = videoTrack;
-              localVideoSender = pc.getSenders().find((s) => s.track === videoTrack) || null;
-              // 拥塞时优先保帧率（掉分辨率而非掉帧），减少"拖尾/卡顿"观感
-              if (localVideoSender) {
-                await applyLowLatencyEncoding(localVideoSender, targetProfile);
-              }
-              preferHardwareH264();
-            }
-            console.log('[WebRTC] 受控端屏幕捕获成功, 轨道数:', stream.getTracks().length);
-            // 标记已应用的画质档位，避免后续收到相同档位时重复 applyConstraints
-            appliedQuality = controllerDesiredQuality;
-            if (permission === 'control') applyRemoteCursorHidden(true);
-            return stream;
-          }
-          console.warn('[WebRTC] 受控端屏幕捕获第 ' + attempt + ' 次超时');
-        } catch (e) {
-          console.error('[WebRTC] 受控端屏幕捕获失败 (第 ' + attempt + ' 次):', e);
-        }
-      }
-      return null;
+        await attachTrack(await browserCapture(),'browser')
+        void checkConnectionMode()
+      } catch { if (!disposed) window.remoteAssistSession.disconnect('screen-capture-failed') }
     }
 
-    // 采集画质档位：只影响传给控制端的画面分辨率与码率，不改变被控机系统分辨率
-    // 码率已适配 60fps（较 30fps 时翻倍，避免码率不足导致跳帧/模糊）
-    const QUALITY_PROFILES = {
-      native: { maxWidth: null, maxHeight: null, maxBitrate: null, startBitrateKbps: 6000 },
-      '1080p': { maxWidth: 1920, maxHeight: 1080, maxBitrate: 8000000, startBitrateKbps: 5000 },
-      '720p': { maxWidth: 1280, maxHeight: 720, maxBitrate: 4000000, startBitrateKbps: 3000 },
-      '540p': { maxWidth: 960, maxHeight: 540, maxBitrate: 2000000, startBitrateKbps: 1500 }
-    };
+    async function captureScreen() {
+      const api = window.remoteAssistSession
+      if (permission==='control' && api.readDxgiFrame && typeof MediaStreamTrackGenerator !== 'undefined' && typeof VideoFrame !== 'undefined') {
+        try {
+          activeNative = await openNativeCapture(api,nativeProfile(controllerDesiredQuality,controllerDesiredFps),recoverBrowserTrack,{
+            onCursor:cursor=>{if(dataChannel?.readyState==='open')dataChannel.send(JSON.stringify({kind:'control',action:'cursor-sync',cursor}))}
+          })
+          if (activeNative) return await attachTrack(new MediaStream([activeNative.track]),'dxgi')
+        } catch { activeNative?.stop();activeNative=null }
+      }
+      try { return await attachTrack(await browserCapture(),'browser') } catch { return null }
+    }
 
     function orderCodecsH264First(caps) {
       if (!caps || !caps.codecs || !caps.codecs.length) return null;
@@ -376,42 +240,6 @@
       }
     }
 
-    function preferH264InSdp(sdp) {
-      if (!sdp || typeof sdp !== 'string') return sdp;
-      const parts = sdp.split('m=');
-      for (let i = 1; i < parts.length; i++) {
-        if (parts[i].indexOf('video') !== 0) continue;
-        const match = parts[i].match(/^(.*?)(\r\n|\n)/);
-        if (!match) continue;
-        const header = match[1];
-        const rest = parts[i].slice(match[0].length);
-        const headerParts = header.split(' ');
-        if (headerParts.length < 4) continue;
-        const payloadTypes = headerParts.slice(3);
-        const codecByPt = {};
-        const aptByPt = {};
-        rest.replace(/a=rtpmap:(\d+) ([^\s/]+)/g, function (_all, pt, name) {
-          codecByPt[pt] = String(name).toUpperCase();
-          return _all;
-        });
-        rest.replace(/a=fmtp:(\d+) (.*)/g, function (_all, pt, params) {
-          const apt = String(params).match(/(?:^|;)\s*apt=(\d+)/);
-          if (apt) aptByPt[pt] = apt[1];
-          return _all;
-        });
-        const h264Pts = payloadTypes.filter(function (pt) { return codecByPt[pt] === 'H264'; });
-        if (h264Pts.length === 0) continue;
-        const h264RtxPts = payloadTypes.filter(function (pt) {
-          return codecByPt[pt] === 'RTX' && h264Pts.indexOf(aptByPt[pt]) >= 0;
-        });
-        const used = {};
-        h264Pts.concat(h264RtxPts).forEach(function (pt) { used[pt] = true; });
-        const others = payloadTypes.filter(function (pt) { return !used[pt]; });
-        parts[i] = headerParts.slice(0, 3).concat(h264Pts, h264RtxPts, others).join(' ') + match[2] + rest;
-      }
-      return parts.join('m=');
-    }
-
     function applyLowLatencyEncoding(sender, profile, targetFps) {
       if (!sender || typeof sender.getParameters !== 'function') return Promise.resolve();
       try {
@@ -422,6 +250,7 @@
         }
         const enc = encParams.encodings[0];
         if (profile && profile.maxBitrate) enc.maxBitrate = profile.maxBitrate;
+        else delete enc.maxBitrate;
         enc.maxFramerate = targetFps || appliedFps || desiredFps || 60;
         enc.priority = 'high';
         enc.networkPriority = 'high';
@@ -447,7 +276,6 @@
       sdp = preferH264InSdp(sdp);
       const startKbps = currentStartBitrateKbps();
       const minKbps = Math.max(300, Math.round(startKbps / 2));
-      // 这段脚本嵌在外层模板字符串里，禁止写反斜杠转义（n/r/d），否则写出 HTML 时会被插值成真实换行把语法弄坏
       const parts = sdp.split('m=');
       for (let i = 1; i < parts.length; i++) {
         if (parts[i].indexOf('video') !== 0) continue;
@@ -459,137 +287,41 @@
       return parts.join('m=');
     }
 
-    // applyConstraints 超时上限：桌面采集轨改约束会重启采集器（Chromium 常见 1-2s），
-    // 用 Promise.race 兜底，避免个别环境卡死后画质流程永久挂起。
-    const APPLY_CONSTRAINTS_TIMEOUT_MS = 4000;
-    // 超时哨兵值：计时器分支解析为该字符串，用于区分"约束已应用"与"等待超时"
-    const APPLY_QUALITY_TIMEOUT = '__apply-quality-timeout__';
-
-    // 受控端：回执画质应用结果，控制端据此把「切换中」更新为「已切换」
     function applyRemoteCursorHidden(hidden) {
-      remoteCursorHidden = !!hidden;
-      if (localVideoTrack && typeof localVideoTrack.applyConstraints === 'function') {
-        localVideoTrack.applyConstraints({ cursor: remoteCursorHidden ? 'never' : 'always' }).catch(function () {});
+      if (permission !== 'control') return
+      remoteCursorHidden=!!hidden
+      if (!activeNative && localVideoTrack) {
+        localVideoTrack.applyConstraints(browserConstraints(QUALITY_PROFILES[controllerDesiredQuality],controllerDesiredFps)).catch(()=>{})
       }
-      if (window.remoteAssistSession && typeof window.remoteAssistSession.setRemoteCursorHidden === 'function') {
-        window.remoteAssistSession.setRemoteCursorHidden(remoteCursorHidden);
-      }
+      window.remoteAssistSession.setRemoteCursorHidden?.(remoteCursorHidden)
     }
-
     function sendRemoteCursorState(hidden) {
-      if (dataChannel && dataChannel.readyState === 'open') {
-        dataChannel.send(JSON.stringify({ kind: 'control', action: 'set-remote-cursor', hidden: !!hidden }));
-      }
+      if (dataChannel?.readyState==='open') dataChannel.send(JSON.stringify({kind:'control',action:'set-remote-cursor',hidden:!!hidden}))
     }
 
-    function sendQualityApplied(profileId) {
-      if (dataChannel && dataChannel.readyState === 'open') {
-        dataChannel.send(JSON.stringify({ kind: 'control', action: 'quality-applied', profileId }));
-      }
+    async function applyProfile(profileId,fps) {
+      if (!localVideoTrack) throw new Error('capture not ready')
+      controllerDesiredQuality = profileId
+      controllerDesiredFps = fps
+      const profile = QUALITY_PROFILES[profileId]
+      const configured = activeNative ? await activeNative.configure(nativeProfile(profileId,fps)) :
+        await localVideoTrack.applyConstraints(browserConstraints(profile,fps)).then(()=>readAppliedSettings(localVideoTrack,profile,fps))
+      await applyLowLatencyEncoding(localVideoSender,profile,fps)
+      const reports=await pc.getStats()
+      collectMediaStats(reports)
+      appliedQuality=profileId;appliedFps=fps
+      return {...lastEncodeStats,...metrics,width:configured.width,height:configured.height,
+        fps:metrics.encodedFps ?? configured.fps ?? configured.frameRate}
     }
 
-    async function applyQuality(profileId) {
-      const profile = QUALITY_PROFILES[profileId] || QUALITY_PROFILES.native;
-
-      // 档位未变化：跳过昂贵的采集重启（仍回执确认，避免控制端一直等到超时）
-      if (profileId === appliedQuality) {
-        console.log('[画质] 档位未变化，跳过应用:', profileId);
-        sendQualityApplied(profileId);
-        return;
-      }
-
-      // 1) 先限码率并套低延迟编码参数：setParameters 很快且不重启采集器
-      if (localVideoSender) {
-        await applyLowLatencyEncoding(localVideoSender, profile);
-      }
-
-      // 2) 再改分辨率：可能触发采集器重启，故用超时兜底，避免流程被挂住
-      if (localVideoTrack && typeof localVideoTrack.applyConstraints === 'function') {
-        const currentFps = appliedFps || 60;
-        const videoConstraints = profile.maxWidth
-          ? { width: { max: profile.maxWidth }, height: { max: profile.maxHeight }, frameRate: { ideal: currentFps, max: currentFps } }
-          : { frameRate: { ideal: currentFps, max: currentFps } };
-        const startedAt = Date.now();
-        try {
-          const result = await Promise.race([
-            localVideoTrack.applyConstraints(videoConstraints).then(function () { return 'ok'; }),
-            new Promise(function (resolve) {
-              setTimeout(function () { resolve(APPLY_QUALITY_TIMEOUT); }, APPLY_CONSTRAINTS_TIMEOUT_MS);
-            })
-          ]);
-          if (result === APPLY_QUALITY_TIMEOUT) {
-            console.warn('[画质] applyConstraints 超过 ' + APPLY_CONSTRAINTS_TIMEOUT_MS + 'ms 未返回，判定为超时');
-          } else {
-            console.log('[画质] applyConstraints 用时', Date.now() - startedAt, 'ms');
-            console.log('[WebRTC] 已应用画质档位:', profileId);
-          }
-        } catch (e) {
-          console.warn('[WebRTC] 应用分辨率约束失败:', e);
-        }
-      }
-
-      // 超时也记为已应用：约束请求可能仍在后台生效，标记可避免控制端重试反复重启采集器
-      appliedQuality = profileId;
-      applyRemoteCursorHidden(remoteCursorHidden);
-      sendQualityApplied(profileId);
+    function showProfile(report) {
+      const quality = document.getElementById('qualityStatus'), fps = document.getElementById('fpsStatus')
+      const state = report.status==='timeout' ? '切换超时' : report.status==='failed' ? '切换失败' : ''
+      if (quality) quality.textContent = state || (report.width && report.height ? report.width+'×'+report.height : QUALITY_LABELS[report.profileId])
+      if (fps) fps.textContent = state || (report.fps != null ? report.fps+' fps' : '等待帧率')
+      if (report.status==='applied') Object.assign(metrics,redactDiagnostics(report))
     }
-
-    // 控制端：通过 DataChannel 把画质档位下发给受控端
-    function sendQuality(profileId) {
-      desiredQuality = profileId;
-      if (dataChannel && dataChannel.readyState === 'open') {
-        dataChannel.send(JSON.stringify({ kind: 'control', action: 'set-quality', profileId }));
-      }
-    }
-
-    // 受控端：回执帧率应用结果给控制端
-    function sendFpsApplied(fps) {
-      if (dataChannel && dataChannel.readyState === 'open') {
-        dataChannel.send(JSON.stringify({ kind: 'control', action: 'fps-applied', fps: fps }));
-      }
-    }
-
-    // 受控端：动态应用目标帧率（同时调整编码器与采集轨约束）
-    async function applyFps(targetFps) {
-      const fps = Math.min(60, Math.max(10, Number(targetFps) || 60));
-      if (fps === appliedFps) {
-        console.log('[帧率] 帧率未变化，跳过应用:', fps);
-        sendFpsApplied(fps);
-        return;
-      }
-      appliedFps = fps;
-
-      // 1) 调整编码器最大帧率
-      if (localVideoSender) {
-        const profile = QUALITY_PROFILES[appliedQuality] || QUALITY_PROFILES['1080p'];
-        await applyLowLatencyEncoding(localVideoSender, profile, fps);
-      }
-
-      // 2) 动态调整采集轨约束
-      if (localVideoTrack && typeof localVideoTrack.applyConstraints === 'function') {
-        try {
-          await localVideoTrack.applyConstraints({
-            frameRate: { ideal: fps, max: fps }
-          });
-          console.log('[WebRTC] 已应用帧率约束:', fps, 'fps');
-        } catch (e) {
-          console.warn('[WebRTC] 应用帧率约束失败:', e);
-        }
-      }
-
-      sendFpsApplied(fps);
-    }
-
-    // 控制端：通过 DataChannel 发送目标帧率指令并记录偏好
-    function sendFps(targetFps) {
-      desiredFps = targetFps;
-      if (dataChannel && dataChannel.readyState === 'open') {
-        dataChannel.send(JSON.stringify({ kind: 'control', action: 'set-fps', fps: targetFps }));
-      }
-      if (window.remoteAssistSession && typeof window.remoteAssistSession.setPreferredFps === 'function') {
-        window.remoteAssistSession.setPreferredFps(targetFps);
-      }
-    }
+    control=createProfileControl({initialFps:desiredFps,apply:isController ? undefined : applyProfile,onReport:showProfile})
 
     // 传输通道就绪态：驱动发送按钮/聊天输入的可用性与状态提示，避免"点了没反应"
     function setTransferReady(ready) {
@@ -597,7 +329,7 @@
       const input = document.getElementById('chatInput');
       const status = document.getElementById('transferStatus');
       if (sendBtn) {
-        sendBtn.disabled = !ready;
+        sendBtn.disabled = !ready || config.canSendFiles !== true;
         sendBtn.title = ready ? '发送文件' : '传输通道未建立，暂时无法发送';
       }
       if (input) {
@@ -612,12 +344,19 @@
     // 传输/聊天数据通道的帧桥接线：双向帧 + 背压 + 就绪/关闭状态（走 Task 7 的 preload API）
     function wireDataChannel(channel) {
       if (!window.remoteAssistSession || !window.remoteAssistSession.transfer) return;
+      transferUnsubscribe?.()
       channel.binaryType = 'arraybuffer';
+      channel.bufferedAmountLowThreshold = 32768
+      channel.onbufferedamountlow=()=>{if(dataDataChannel===channel)window.remoteAssistSession.transfer.reportBackpressure(channel.bufferedAmount)}
+
       const markReady = () => {
+        if(dataDataChannel!==channel) return
         setTransferReady(true);
-        window.remoteAssistSession.transfer.notifyReady();
+        window.remoteAssistSession.transfer.notifyReady(pc.sctp?.maxMessageSize || 16384);
       };
       const markClosed = () => {
+        if (dataDataChannel!==channel) return
+        transferUnsubscribe?.();transferUnsubscribe=null
         setTransferReady(false);
         window.remoteAssistSession.transfer.notifyClosed();
       };
@@ -636,6 +375,7 @@
         }
       };
       channel.onmessage = (event) => {
+        if(dataDataChannel!==channel || !(event.data instanceof ArrayBuffer) || event.data.byteLength>524288) return
         window.remoteAssistSession.transfer.sendIncomingChunk(new Uint8Array(event.data));
       };
       // 通道创建时可能已处于 open（或最终不会触发 onopen）：按当前 readyState 初始化就绪态
@@ -644,10 +384,12 @@
       } else {
         setTransferReady(false);
       }
-      window.remoteAssistSession.transfer.onOutgoingChunk((bytes) => {
+      transferUnsubscribe = window.remoteAssistSession.transfer.onOutgoingChunk((bytes) => {
         if (channel.readyState === 'open') {
-          channel.send(bytes);
-          window.remoteAssistSession.transfer.reportBackpressure(channel.bufferedAmount);
+          try {
+            channel.send(bytes)
+            window.remoteAssistSession.transfer.reportBackpressure(channel.bufferedAmount,bytes.byteLength)
+          } catch { channel.close();markClosed() }
         }
       });
     }
@@ -952,7 +694,14 @@
         text += ' ● 受限:' + lastEncodeStats.qualityLimitationReason;
       }
       if (fpsText) text += ' ● ' + fpsText;
+      if (metrics.capturePath) text+=' ● 采集 '+metrics.capturePath
+      if (metrics.width && metrics.height) text+=' '+metrics.width+'×'+metrics.height
+      if (metrics.firstFrameMs != null) text+=' ● 首帧 '+metrics.firstFrameMs+'ms'
+      if (metrics.dropped != null) text+=' ● 近期解码丢帧 '+metrics.dropped
+      if (metrics.captureDropped != null) text+=' ● 采集累计丢帧 '+metrics.captureDropped
+      if (metrics.queuedBytes != null) text+=' ● 文件排队 '+Math.round(metrics.queuedBytes/1024)+' KiB'
       statsBar.innerText = text;
+      statsBar.title = text
       const fsHudStats = document.getElementById('fsHudStats');
       if (fsHudStats) fsHudStats.innerText = text;
       if (!encodeStatsLogged && encodeBits.length) {
@@ -962,60 +711,35 @@
     }
 
     function collectMediaStats(stats) {
-      let videoDelayMs = undefined;
-      let fpsText = '';
-      const codecMap = {};
-      stats.forEach(function (report) {
-        if (report.type === 'codec' && report.mimeType) {
-          codecMap[report.id] = String(report.mimeType).replace(/^video\//i, '');
+      let videoDelayMs, fpsText=''
+      const recent = new Map()
+      stats.forEach(report => {
+        const wanted = isController ? 'inbound-rtp' : 'outbound-rtp'
+        if (report.type!==wanted || (report.kind || report.mediaType)!=='video') return
+        const delta=recentVideoStats(report,previousVideo.get(report.id))
+        recent.set(report.id,report)
+        const fps=delta.fps ?? report.framesPerSecond
+        if (Number.isFinite(fps)) {fpsText=fps+' fps';metrics.encodedFps=fps}
+        if (report.frameWidth) {metrics.width=report.frameWidth;metrics.height=report.frameHeight}
+        if (delta.dropped!==undefined) metrics.dropped=delta.dropped
+        if (isController) videoDelayMs=delta.delayMs
+        else {
+          lastEncodeStats.encodeMs=delta.delayMs
+          lastEncodeStats.encoderImplementation=report.encoderImplementation
+          lastEncodeStats.qualityLimitationReason=report.qualityLimitationReason
         }
-      });
-      stats.forEach(function (report) {
-        if (report.type === 'inbound-rtp' && report.kind === 'video') {
-          if (typeof report.totalProcessingDelay === 'number' && typeof report.framesDecoded === 'number' && report.framesDecoded > 0) {
-            videoDelayMs = Math.round((report.totalProcessingDelay / report.framesDecoded) * 1000);
-          } else if (typeof report.jitterBufferDelay === 'number' && typeof report.jitterBufferEmittedCount === 'number' && report.jitterBufferEmittedCount > 0) {
-            const jbDelayMs = Math.round((report.jitterBufferDelay / report.jitterBufferEmittedCount) * 1000);
-            let decodeMs = 0;
-            if (typeof report.totalDecodeTime === 'number' && typeof report.framesDecoded === 'number' && report.framesDecoded > 0) {
-              decodeMs = Math.round((report.totalDecodeTime / report.framesDecoded) * 1000);
-            }
-            videoDelayMs = jbDelayMs + decodeMs;
-          }
-          if (typeof report.framesPerSecond === 'number') {
-            fpsText = report.framesPerSecond + 'fps';
-          }
-          if (report.codecId && codecMap[report.codecId]) {
-            lastEncodeStats.codec = lastEncodeStats.codec || codecMap[report.codecId];
-          }
-        }
-        if (!isController && report.type === 'outbound-rtp' && (report.kind === 'video' || report.mediaType === 'video')) {
-          if (typeof report.totalEncodeTime === 'number' && typeof report.framesEncoded === 'number' && report.framesEncoded > 0) {
-            lastEncodeStats.encodeMs = Math.round((report.totalEncodeTime / report.framesEncoded) * 1000);
-          }
-          lastEncodeStats.encoderImplementation = report.encoderImplementation || lastEncodeStats.encoderImplementation;
-          lastEncodeStats.qualityLimitationReason = report.qualityLimitationReason || '';
-          if (report.codecId && codecMap[report.codecId]) {
-            lastEncodeStats.codec = codecMap[report.codecId];
-          }
-          if (typeof report.framesPerSecond === 'number') {
-            fpsText = report.framesPerSecond + 'fps';
-          }
-        }
-      });
-      if (!isController && dataChannel && dataChannel.readyState === 'open') {
-        dataChannel.send(JSON.stringify({
-          kind: 'control',
-          action: 'media-stats',
-          encodeMs: lastEncodeStats.encodeMs,
-          codec: lastEncodeStats.codec,
-          encoderImplementation: lastEncodeStats.encoderImplementation,
-          qualityLimitationReason: lastEncodeStats.qualityLimitationReason
-        }));
+        const mime=report.codecId && stats.get(report.codecId)?.mimeType
+        if (mime) lastEncodeStats.codec=mime.split('/').pop().toUpperCase()
+      })
+      previousVideo=recent
+      metrics.queuedBytes=dataDataChannel?.bufferedAmount ?? 0
+      if (!isController && dataChannel?.readyState==='open') {
+        const nativeStats=activeNative?.settings()
+        dataChannel.send(JSON.stringify({kind:'control',action:'media-stats',displayId:config.displayId,
+          ...redactDiagnostics({...nativeStats,...metrics,...lastEncodeStats})}))
       }
-      return { videoDelayMs: videoDelayMs, fpsText: fpsText };
+      return {videoDelayMs,fpsText}
     }
-
     async function checkConnectionMode() {
       if (!pc) return;
       let modeText = null;
@@ -1072,7 +796,9 @@
           }
         }
 
+        Object.assign(metrics,{connectionMode:modeKey,rttMs})
         const media = collectMediaStats(stats);
+        metrics.videoDelayMs = media.videoDelayMs
         videoDelayMs = media.videoDelayMs;
         fpsText = media.fpsText;
 
@@ -1355,57 +1081,28 @@
           console.log('[WebRTC] 控制端 DataChannel 打开');
           notifyConnected();
           // 通道就绪后同步一次当前画质档位与帧率
-          sendQuality(desiredQuality);
-          sendFps(desiredFps);
-          if (permission === 'control') sendRemoteCursorState(localCursorEnabled);
-          // 若 doujiao-data 也已处于 open 状态，确保已向主进程上报 ready 并更新 UI
-          if (dataDataChannel && dataDataChannel.readyState === 'open') {
-            setTransferReady(true);
-            if (window.remoteAssistSession && window.remoteAssistSession.transfer) {
-              window.remoteAssistSession.transfer.notifyReady();
-            }
-          }
+          control.bind(dataChannel)
+          if (permission === 'control') sendRemoteCursorState(localCursorEnabled)
         };
-
-        // 控制端：接收受控端的画质/帧率回执，把「切换中」更新为确定的「已切换」反馈
-        dataChannel.onmessage = (msg) => {
+        dataChannel.onclose=()=>control.close()
+        dataChannel.onmessage = msg => {
           try {
-            const data = JSON.parse(msg.data);
-            if (data && data.kind === 'control' && data.action === 'quality-applied') {
-              const status = document.getElementById('qualityStatus');
-              if (status) status.textContent = '已切换: ' + (QUALITY_LABELS[data.profileId] || data.profileId);
-              if (pendingQuality === data.profileId) pendingQuality = null;
-              return;
+            const data=JSON.parse(msg.data)
+            if (control.receive(data) || data?.kind!=='control') return
+            if (data.action==='cursor-sync' && localCursorEnabled) {
+              const allowed=['none','default','text','pointer','wait','crosshair','ew-resize','ns-resize','nwse-resize','nesw-resize','move','not-allowed','progress']
+              const video=document.getElementById('remoteVideo')
+              if (video && allowed.includes(data.cursor)) video.style.cursor=data.cursor
             }
-            if (data && data.kind === 'control' && data.action === 'fps-applied') {
-              const status = document.getElementById('fpsStatus');
-              if (status) status.textContent = '已切换: ' + data.fps + 'fps';
-              if (pendingFps === data.fps) pendingFps = null;
-              return;
+            if (data.action==='media-stats') {
+              const report=redactDiagnostics(data)
+              Object.assign(metrics,report)
+              Object.assign(lastEncodeStats,report)
             }
-            if (data && data.kind === 'control' && data.action === 'set-remote-cursor') {
-              return;
-            }
-            if (data && data.kind === 'control' && data.action === 'cursor-sync') {
-              const video = document.getElementById('remoteVideo');
-              if (video && localCursorEnabled) {
-                if (data.visible === false) {
-                  video.style.cursor = 'none';
-                } else if (data.shape) {
-                  const hx = typeof data.hotspotX === 'number' ? data.hotspotX : 0;
-                  const hy = typeof data.hotspotY === 'number' ? data.hotspotY : 0;
-                  video.style.cursor = 'url("' + data.shape + '") ' + hx + ' ' + hy + ', auto';
-                } else {
-                  video.style.cursor = 'default';
-                }
-              }
-              return;
-            }
-            if (data && data.kind === 'control' && data.action === 'media-stats') {
-              if (typeof data.encodeMs === 'number') lastEncodeStats.encodeMs = data.encodeMs;
-              if (data.codec) lastEncodeStats.codec = data.codec;
-              if (data.encoderImplementation) lastEncodeStats.encoderImplementation = data.encoderImplementation;
-              if (data.qualityLimitationReason) lastEncodeStats.qualityLimitationReason = data.qualityLimitationReason;
+            if (typeof data.displayId==='string' && /^-?\d{1,15}$/.test(data.displayId)) {
+              remoteDisplayId=data.displayId
+              const badge=document.getElementById('displayBadge')
+              if(badge){badge.hidden=false;badge.textContent='屏幕 '+remoteDisplayId}
             }
           } catch {}
         };
@@ -1436,6 +1133,11 @@
               video.srcObject = event.streams[0];
             } else if (event.track) {
               video.srcObject = new MediaStream([event.track]);
+            }
+            if (metrics.firstFrameMs == null) {
+              const shown = () => { if (metrics.firstFrameMs == null) metrics.firstFrameMs=Math.round(performance.now()-connectStarted) }
+              if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(shown)
+              else video.addEventListener('playing',()=>requestAnimationFrame(shown),{once:true})
             }
             video.play().catch(e => console.warn('[WebRTC] 播放远端视频异常:', e));
             const stats = document.getElementById('statsBar');
@@ -1469,7 +1171,9 @@
             channel.onmessage = (msg) => {
               try {
                 const data = JSON.parse(msg.data);
-                window.remoteAssistSession.sendInput(data);
+                if (permission==='control' && data.type==='pointer-move' && (!data.displayId || data.displayId===config.displayId)) {
+                  window.remoteAssistSession.sendInput(data)
+                }
               } catch {}
             };
             return;
@@ -1480,46 +1184,30 @@
             wireDataChannel(channel);
             return;
           }
-          // 既有 doujiao-input 处理（键鼠 / 画质）保持不变
-          channel.onopen = () => {
-            console.log('[WebRTC] 受控端 DataChannel 打开');
-            notifyConnected();
-          };
-          channel.onmessage = (msg) => {
+          if (channel.label!=='doujiao-input' || !channel.ordered) {channel.close();return}
+          dataChannel=channel
+          const opened=()=>{
+            control.bind(channel)
+            channel.send(JSON.stringify({kind:'control',action:'display',displayId:config.displayId}))
+            notifyConnected()
+          }
+          channel.onopen=opened
+          if (channel.readyState==='open') opened()
+          channel.onclose=()=>{if(dataChannel===channel)control.close()}
+          channel.onmessage=msg=>{
             try {
-              const data = JSON.parse(msg.data);
-              // 控制指令（如画质切换 / 帧率切换）与输入事件分流
-              if (data && data.kind === 'control' && data.action === 'set-quality') {
-                controllerDesiredQuality = data.profileId;
-                applyQuality(data.profileId);
-                return;
+              if (dataChannel!==channel) return
+              const data=JSON.parse(msg.data)
+              if (control.receive(data)) return
+              if (data?.kind==='control') {
+                if (data.action==='set-remote-cursor') applyRemoteCursorHidden(data.hidden)
+                if (data.action==='release-input' && permission==='control') window.remoteAssistSession.releaseInput(data.seq)
+                return
               }
-              if (data && data.kind === 'control' && data.action === 'set-fps') {
-                controllerDesiredFps = Number(data.fps) || 60;
-                applyFps(controllerDesiredFps);
-                return;
-              }
-              if (data && data.kind === 'control' && data.action === 'set-remote-cursor') {
-                applyRemoteCursorHidden(data.hidden);
-                return;
-              }
-              if (data && data.kind === 'control' && data.action === 'cursor-sync') {
-                return;
-              }
-              // 画质回执/帧率回执/编码统计是本端发给控制端的确认消息，受控端必须忽略，切勿当作输入事件转发
-              if (data && data.kind === 'control' && data.action === 'quality-applied') {
-                return;
-              }
-              if (data && data.kind === 'control' && data.action === 'fps-applied') {
-                return;
-              }
-              if (data && data.kind === 'control' && data.action === 'media-stats') {
-                return;
-              }
-              window.remoteAssistSession.sendInput(data);
+              if (permission==='control' && (!data.displayId || data.displayId===config.displayId)) window.remoteAssistSession.sendInput(data)
             } catch {}
-          };
-        };
+          }
+        }
       }
 
       window.remoteAssistSession.onSignal(async (sig) => {
@@ -1648,37 +1336,29 @@
         qualitySelect.addEventListener('change', () => {
           const value = qualitySelect.value;
           // 立即给出「切换中」反馈，并记录待确认档位（受控端回执前一直等待）
-          pendingQuality = value;
-          const status = document.getElementById('qualityStatus');
-          if (status) status.textContent = '切换中...';
-          sendQuality(value);
-          // 6 秒仍未收到 quality-applied：提示超时（若期间又切了别的档位则不覆盖新状态）
-          setTimeout(() => {
-            if (pendingQuality === value) {
-              const el = document.getElementById('qualityStatus');
-              if (el) el.textContent = '切换超时';
-            }
-          }, 6000);
-        });
+          const status=document.getElementById('qualityStatus')
+          if(status) status.textContent='切换中...'
+          desiredQuality=value
+          control.request(desiredQuality,desiredFps)
+        })
       }
-
-      const fpsSelect = document.getElementById('fpsSelect');
-      if (fpsSelect) {
-        fpsSelect.value = String(desiredFps);
-        fpsSelect.addEventListener('change', () => {
-          const value = Number(fpsSelect.value) || 60;
-          pendingFps = value;
-          const status = document.getElementById('fpsStatus');
-          if (status) status.textContent = '切换中...';
-          sendFps(value);
-          setTimeout(() => {
-            if (pendingFps === value) {
-              const el = document.getElementById('fpsStatus');
-              if (el) el.textContent = '切换超时';
-            }
-          }, 6000);
-        });
+      const fpsSelect=document.getElementById('fpsSelect')
+      if(fpsSelect) {
+        fpsSelect.value=String(desiredFps)
+        fpsSelect.addEventListener('change',()=>{
+          const status=document.getElementById('fpsStatus')
+          if(status) status.textContent='切换中...'
+          desiredFps=Number(fpsSelect.value)
+          window.remoteAssistSession.setPreferredFps?.(desiredFps)
+          control.request(desiredQuality,desiredFps)
+        })
       }
+      document.getElementById('exportDiagnostics')?.addEventListener('click',()=>{
+        const blob=new Blob([JSON.stringify(redactDiagnostics({...metrics,...lastEncodeStats}),null,2)],{type:'application/json'})
+        const href=URL.createObjectURL(blob), a=document.createElement('a')
+        a.href=href;a.download='doujiao-remote-diagnostics.json';a.click()
+        setTimeout(()=>URL.revokeObjectURL(href),1000)
+      })
       setupFullscreen();
 
       // 传输/聊天面板：仅查看会话隐藏发送入口；打开接收文件夹保持可用
@@ -1781,16 +1461,17 @@
       video.style.cursor = 'default';
       localCursorEnabled = true;
       if (cursorBtn) {
-        cursorBtn.textContent = '光标: DXGI原生(0ms)';
+        cursorBtn.textContent = '光标: 本地';
         cursorBtn.style.background = '#0284c7';
         cursorBtn.addEventListener('click', () => {
           localCursorEnabled = !localCursorEnabled;
           video.style.cursor = localCursorEnabled ? 'default' : 'none';
-          cursorBtn.textContent = localCursorEnabled ? '光标: DXGI原生(0ms)' : '光标: 隐藏';
+          cursorBtn.textContent = localCursorEnabled ? '光标: 本地' : '光标: 隐藏';
+          sendRemoteCursorState(localCursorEnabled);
           cursorBtn.style.background = localCursorEnabled ? '#0284c7' : '#334155';
           cursorBtn.title = localCursorEnabled
-            ? '当前为 0ms 本地原生光标(动态形状同步)，点击隐藏'
-            : '当前已隐藏光标，点击开启 0ms 本地原生光标';
+            ? '当前为 本地光标(动态形状同步)，点击隐藏'
+            : '当前已隐藏光标，点击开启 本地光标';
         });
       }
 
@@ -1833,26 +1514,22 @@
         return { normX, normY };
       }
 
-      function sendUrgentInput(evt) {
-        const payload = JSON.stringify(evt);
-        if (pointerChannel && pointerChannel.readyState === 'open') {
-          pointerChannel.send(payload);
+      function sendMotion(evt) {
+        interaction()
+        const channel = pointerChannel?.readyState === 'open' ? pointerChannel : dataChannel
+        // An overloaded pointer stream may lose positions. Preserve the latest for the next drain.
+        if (!channel || channel.readyState!=='open') return
+        if (channel.bufferedAmount>16384) {
+          pendingPointerMove={normX:evt.x,normY:evt.y}
+          if (!pointerThrottleTimer) pointerThrottleTimer=setTimeout(()=>{pointerThrottleTimer=null;flushPointerMove()},8)
+          return
         }
-        if (evt.type !== 'pointer-move') {
-          if (dataChannel && dataChannel.readyState === 'open') {
-            dataChannel.send(payload);
-          }
-        } else if (!pointerChannel || pointerChannel.readyState !== 'open') {
-          if (dataChannel && dataChannel.readyState === 'open') {
-            dataChannel.send(payload);
-          }
-        }
+        channel.send(JSON.stringify({...evt,displayId:remoteDisplayId}))
       }
 
       function sendReliableInput(evt) {
-        if (dataChannel && dataChannel.readyState === 'open') {
-          dataChannel.send(JSON.stringify(evt));
-        }
+        interaction()
+        if (dataChannel && dataChannel.readyState==='open') dataChannel.send(JSON.stringify({...evt,displayId:remoteDisplayId}))
       }
 
       function flushPointerMove() {
@@ -1866,7 +1543,7 @@
           x: coords.normX,
           y: coords.normY
         };
-        sendUrgentInput(evt);
+        sendMotion(evt);
       }
 
       function sendPointerMove(coords) {
@@ -1887,7 +1564,7 @@
             x: coords.normX,
             y: coords.normY
           };
-          sendUrgentInput(evt);
+          sendMotion(evt);
         } else {
           // 8ms 内高频移动：保留最新坐标，满 8ms 触发冲刷（最高 125Hz 顺滑传输）
           pendingPointerMove = coords;
@@ -1906,27 +1583,27 @@
         sendPointerMove(coords);
       });
 
-      const sendButton = (button, pressed) => {
-        // 点击前先确保最新移动坐标已被立即冲刷
-        flushPointerMove();
-        const evt = {
-          type: 'pointer-button',
-          seq: seq++,
-          button,
-          pressed
-        };
-        sendUrgentInput(evt);
-      };
-
-      video.addEventListener('mousedown', (e) => {
-        const btn = e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle';
-        sendButton(btn, true);
-      });
-
-      video.addEventListener('mouseup', (e) => {
-        const btn = e.button === 0 ? 'left' : e.button === 2 ? 'right' : 'middle';
-        sendButton(btn, false);
-      });
+      const pressedButtons=new Set()
+      function pointerButton(e,pressed) {
+        const button = ['left','middle','right'][e.button]
+        if(!button || (!pressed && !pressedButtons.has(button))) return
+        const coords = getNormalizedCoords(e)
+        if(!coords) return
+        if(pressed) pressedButtons.add(button)
+        else pressedButtons.delete(button)
+        pendingPointerMove=null
+        sendReliableInput({type:'pointer-button',seq:seq++,button,pressed,x:coords.normX,y:coords.normY})
+      }
+      video.addEventListener('mousedown',e=>pointerButton(e,true))
+      window.addEventListener('mouseup',e=>pointerButton(e,false))
+      function releaseInputs() {
+        clearTimeout(pointerThrottleTimer);pointerThrottleTimer=null;pendingPointerMove=null
+        pressedButtons.clear()
+        sendReliableInput({kind:'control',action:'release-input',seq:seq++})
+      }
+      window.addEventListener('blur',releaseInputs)
+      document.addEventListener('focusin',e=>{if(e.target?.closest?.('input,textarea,select,button,[contenteditable=true]'))releaseInputs()})
+      document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseInputs()})
 
       video.addEventListener('wheel', (e) => {
         e.preventDefault();
@@ -1936,12 +1613,13 @@
           deltaX: e.deltaX,
           deltaY: e.deltaY
         };
-        sendUrgentInput(evt);
+        sendReliableInput(evt);
       }, { passive: false });
 
       video.addEventListener('contextmenu', (e) => e.preventDefault());
 
       window.addEventListener('keydown', (e) => {
+        if (e.target?.closest?.('input,textarea,select,button,[contenteditable=true]') || ['F11','Escape'].includes(e.code)) return
         const evt = {
           type: 'key',
           seq: seq++,
@@ -1957,6 +1635,7 @@
       });
 
       window.addEventListener('keyup', (e) => {
+        if (e.target?.closest?.('input,textarea,select,button,[contenteditable=true]') || ['F11','Escape'].includes(e.code)) return
         const evt = {
           type: 'key',
           seq: seq++,
@@ -1970,7 +1649,7 @@
 
     // 剪贴板同步指示灯：初始文案由主进程注入；应用远端剪贴板时短暂闪烁提示
     function setupClipboardBadge() {
-      const badge = document.getElementById('clipboardBadge');
+      const badge = document.querySelector(isController ? '.controller-ui [data-clipboard]' : '.controlled-ui [data-clipboard]');
       if (!badge) return;
       const baseText = clipboardEnabled ? '剪贴板同步中' : '剪贴板同步关闭';
       const baseColor = '#0ea5e9';
@@ -1992,3 +1671,19 @@
       initWebRTC();
     }
     setupClipboardBadge();
+    function dispose() {
+      if (disposed) return
+      disposed=true
+      control.close()
+      activeNative?.stop()
+      localVideoTrack?.stop()
+      clearTimeout(pointerThrottleTimer)
+      stopStatsPolling()
+      clearDirectFallbackTimer()
+      clearTimeout(offerWaitTimer)
+      transferUnsubscribe?.()
+      pc?.close()
+    }
+    window.addEventListener('pagehide',dispose,{once:true})
+    return {checkConnectionMode,dispose,diagnostics:()=>redactDiagnostics({...metrics,...lastEncodeStats})}
+}

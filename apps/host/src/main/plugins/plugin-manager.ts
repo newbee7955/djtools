@@ -1,5 +1,8 @@
 import { app } from 'electron'
-import { join, resolve, normalize } from 'path'
+import { join, resolve } from 'path'
+import { randomUUID } from 'node:crypto'
+import { resolveChildPath } from '../security/local-path.ts'
+import { commitPackage, validatePackageIdentity } from './package-layout.ts'
 import {
   existsSync,
   mkdirSync,
@@ -7,7 +10,8 @@ import {
   writeFileSync,
   readdirSync,
   rmSync,
-  cpSync
+  renameSync,
+  mkdtempSync
 } from 'fs'
 import extract from 'extract-zip'
 import type { PluginManifest } from '@doujiao/plugin-sdk'
@@ -91,45 +95,9 @@ export class PluginManager {
    * 遵循开发环境优先与生产不可变指针机制，准确根据 manifest.id 匹配
    */
   public getActiveVersionDir(pluginId: string): string | null {
-    // 1. 优先从已安装插件列表中准确匹配 manifest.id
-    const allPlugins = this.listAllPlugins()
-    const match = allPlugins.find((p) => p.id === pluginId)
-    if (match && match.activeVersionPath && existsSync(match.activeVersionPath)) {
-      if (match.enabled === false) return null
-      return match.activeVersionPath
-    }
-
-    // 2. 检查 userData/plugins/<pluginId>/versions/<activeVersion>
-    const state = this.getPluginState(pluginId)
-    if (state && state.enabled !== false && state.activeVersion) {
-      const versionDir = join(this.userDataPluginsDir, pluginId, 'versions', state.activeVersion)
-      if (existsSync(versionDir)) {
-        const distDir = join(versionDir, 'dist')
-        return existsSync(distDir) ? distDir : versionDir
-      }
-    }
-
-    // 3. 兜底容错：检查 userData/plugins/<pluginId>/versions 下的任意版本或 dist
-    const directPluginDir = join(this.userDataPluginsDir, pluginId)
-    if (existsSync(directPluginDir)) {
-      const versionsDir = join(directPluginDir, 'versions')
-      if (existsSync(versionsDir)) {
-        try {
-          const versions = readdirSync(versionsDir).filter((f) => !f.startsWith('.'))
-          if (versions.length > 0) {
-            const latest = versions.sort().reverse()[0]
-            const latestDist = join(versionsDir, latest, 'dist')
-            if (existsSync(latestDist)) return latestDist
-            const latestDir = join(versionsDir, latest)
-            if (existsSync(latestDir)) return latestDir
-          }
-        } catch {}
-      }
-      const distDir = join(directPluginDir, 'dist')
-      if (existsSync(distDir)) return distDir
-    }
-
-    return null
+    validatePackageIdentity(pluginId, '0.0.0')
+    const plugin = this.getPlugin(pluginId)
+    return plugin?.enabled ? plugin.activeVersionPath : null
   }
 
   /**
@@ -151,7 +119,8 @@ export class PluginManager {
    * 读取指定插件的 state.json
    */
   public getPluginState(pluginId: string): PluginState | null {
-    const stateFile = join(this.userDataPluginsDir, pluginId, 'state.json')
+    validatePackageIdentity(pluginId, '0.0.0')
+    const stateFile = resolveChildPath(this.userDataPluginsDir, join(pluginId, 'state.json'))
     if (existsSync(stateFile)) {
       try {
         const raw = readFileSync(stateFile, 'utf-8')
@@ -164,6 +133,7 @@ export class PluginManager {
             state.pluginId = pluginId
           }
         }
+        if (state?.activeVersion) validatePackageIdentity(pluginId, state.activeVersion)
         return state
       } catch (err) {
         console.error(`[PluginManager] 读取 state.json 失败 (${pluginId}):`, err)
@@ -176,12 +146,17 @@ export class PluginManager {
    * 写入或更新插件的 state.json
    */
   public savePluginState(pluginId: string, state: PluginState): void {
-    const pluginDir = join(this.userDataPluginsDir, pluginId)
+    validatePackageIdentity(pluginId, '0.0.0')
+    const pluginDir = resolveChildPath(this.userDataPluginsDir, pluginId)
     if (!existsSync(pluginDir)) {
       mkdirSync(pluginDir, { recursive: true })
     }
     const stateFile = join(pluginDir, 'state.json')
-    writeFileSync(stateFile, JSON.stringify(state, null, 2), 'utf-8')
+    const temp = join(pluginDir, 'state-' + randomUUID() + '.tmp')
+    try {
+      writeFileSync(temp, JSON.stringify(state, null, 2), { encoding: 'utf8', flag: 'wx' })
+      renameSync(temp, stateFile)
+    } finally { rmSync(temp, { force: true }) }
   }
 
   /**
@@ -192,9 +167,7 @@ export class PluginManager {
       throw new Error(`找不到 ZIP 文件: ${zipFilePath}`)
     }
 
-    const stageId = `stage_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-    const targetStageDir = join(this.stagingDir, stageId)
-    mkdirSync(targetStageDir, { recursive: true })
+    const targetStageDir = mkdtempSync(join(this.stagingDir, 'stage-'))
 
     let totalExtractedBytes = 0
     let entryCount = 0
@@ -223,11 +196,8 @@ export class PluginManager {
           }
 
           // 防范 ZipSlip 路径穿越
-          const safeTarget = normalize(targetStageDir)
-          const resolvedEntryPath = normalize(join(targetStageDir, entry.fileName))
-          if (!resolvedEntryPath.startsWith(safeTarget)) {
-            throw new Error(`[Security] 拦截 ZipSlip 路径穿越攻击: "${entry.fileName}"`)
-          }
+          if (((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000) throw new Error('插件包不能含有链接')
+          resolveChildPath(targetStageDir, entry.fileName.replace(/\/$/, ''))
 
           // 禁止任何可执行二进制/脚本模块
           if (PROHIBITED_EXTENSIONS.test(entry.fileName)) {
@@ -258,24 +228,7 @@ export class PluginManager {
       }
 
       const manifest: PluginManifest = JSON.parse(readFileSync(manifestPath, 'utf-8'))
-      if (!manifest.id || !manifest.version) {
-        throw new Error('manifest.json 格式不合法：缺少 id 或 version 字段')
-      }
-
-      // 3. 校验 entrypoints.ui 入口文件
-      const uiEntry = manifest.entrypoints?.ui || 'index.html'
-      const uiEntryPath = join(extractedRoot, uiEntry)
-      if (!existsSync(uiEntryPath)) {
-        throw new Error(`插件清单声明的 UI 入口文件不存在: ${uiEntry}`)
-      }
-
-      // 4. 原子移动到不可变版本目录: userData/plugins/<pluginId>/versions/<version>/
-      const versionTargetDir = join(this.userDataPluginsDir, manifest.id, 'versions', manifest.version)
-      if (existsSync(versionTargetDir)) {
-        rmSync(versionTargetDir, { recursive: true, force: true })
-      }
-      mkdirSync(versionTargetDir, { recursive: true })
-      cpSync(extractedRoot, versionTargetDir, { recursive: true })
+      commitPackage(this.userDataPluginsDir, extractedRoot, manifest)
 
       // 5. 更新不可变状态指针 state.json
       const oldState = this.getPluginState(manifest.id)
@@ -285,11 +238,11 @@ export class PluginManager {
       const newState: PluginState = {
         pluginId: manifest.id,
         activeVersion: manifest.version,
-        previousVersion: oldState?.activeVersion || undefined,
+        previousVersion: oldState?.activeVersion === manifest.version ? oldState.previousVersion : oldState?.activeVersion,
         installedVersions: Array.from(installedVersions),
         installedAt: oldState?.installedAt || Date.now(),
         updatedAt: Date.now(),
-        enabled: true
+        enabled: oldState?.enabled ?? true
       }
       this.savePluginState(manifest.id, newState)
 
@@ -362,7 +315,8 @@ export class PluginManager {
       } catch {}
     }
 
-    const pluginDir = join(this.userDataPluginsDir, pluginId)
+    validatePackageIdentity(pluginId, '0.0.0')
+    const pluginDir = resolveChildPath(this.userDataPluginsDir, pluginId)
     if (existsSync(pluginDir)) {
       try {
         rmSync(pluginDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
@@ -383,7 +337,7 @@ export class PluginManager {
     const result: Map<string, DiscoveredPlugin> = new Map()
 
     // 1. 在开发环境 (!app.isPackaged) 或显式声明 DOUJIAO_DEV_PLUGINS=true 时自动探测源码 plugins/* 目录
-    if (!app.isPackaged || process.env.DOUJIAO_DEV_PLUGINS === 'true') {
+    if (!app.isPackaged) {
       try {
         const devPluginsRoot = this.getDevPluginsRoot()
         if (existsSync(devPluginsRoot)) {
@@ -426,17 +380,19 @@ export class PluginManager {
         for (const dirent of dirs) {
           if (!dirent.isDirectory()) continue
           const pluginId = dirent.name
+          try { validatePackageIdentity(pluginId, '0.0.0') } catch { continue }
           const state = this.getPluginState(pluginId)
           if (!state || !state.activeVersion) continue
 
-          const versionDir = join(this.userDataPluginsDir, pluginId, 'versions', state.activeVersion)
+          const versionDir = resolveChildPath(this.userDataPluginsDir, join(pluginId, 'versions', state.activeVersion))
           const manifestFile = join(versionDir, 'manifest.json')
 
           if (existsSync(manifestFile)) {
             try {
               const raw = readFileSync(manifestFile, 'utf-8')
               const manifest: PluginManifest = JSON.parse(raw.replace(/^\uFEFF/, ''))
-              const distDir = join(versionDir, 'dist')
+              if (manifest.id !== pluginId || manifest.version !== state.activeVersion) continue
+              const distDir = resolveChildPath(versionDir, 'dist')
               const activeVersionPath = existsSync(distDir) ? distDir : versionDir
 
               if (!result.has(manifest.id)) {

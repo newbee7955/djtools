@@ -1,3 +1,4 @@
+import { transferPolicy } from '../session-grant.ts'
 /**
  * 会话级传输管理：队列(并发=1)、分块发送、流控、校验、取消/拒绝、聊天与剪贴板文本
  */
@@ -5,18 +6,19 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { TransferStaging } from './staging.ts'
 import {
   CHUNK_SIZE,
   decodeFrame,
   encodeBinaryFrame,
   encodeJsonFrame,
+  isSafeRelPath,
   sha256Hex,
   type ControlFrame,
   type TransferEntry,
   type TransferMode
 } from './transfer-protocol.ts'
 import {
-  cleanupDir,
   ensureDir,
   estimateFreeBytes,
   PartWriter,
@@ -29,6 +31,9 @@ import type { ClipboardBridge } from './clipboard-bridge.ts'
 
 export interface FrameTransport {
   send(bytes: Uint8Array): void
+  maxMessageSize?(): number
+  isInteracting?(): boolean
+  onBufferChange?(callback: () => void): () => void
   bufferedAmount(): number
   isOpen(): boolean
   onFrame(cb: (bytes: Uint8Array) => void): void
@@ -102,8 +107,8 @@ const ACCEPT_TIMEOUT_MS_DEFAULT = 15000
 // 并留出 JSON 头部/转义余量，避免 encodeJsonFrame 抛 "frame too large" 逃逸到定时器/主进程。
 const MAX_CHAT_BYTES = 4 * 1024
 const MAX_CLIP_TEXT_BYTES = 400 * 1024
-const FLOW_HIGH = 4 * 1024 * 1024
-const FLOW_LOW = 512 * 1024
+const FLOW_HIGH = 512 * 1024
+const FLOW_LOW = 64 * 1024
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
@@ -127,16 +132,17 @@ function isTerminalStatus(status: TransferStatus): boolean {
 }
 
 export class TransferSession {
+  private wakeCapacity: (() => void) | null = null
   private transport: FrameTransport
   private receiveDir: string
-  private stagingDir: string
+  private staging: TransferStaging
   private maxFileBytes: number
   private maxImageBytes: number
   private acceptTimeoutMs: number
 
-  private policy: TransferPolicy = { receiveFiles: true, clipboard: { text: true, image: true, file: true } }
-  /** 对端广播的接收策略；发送剪贴板前据此判断对端是否愿意接收。默认放行以兼容未广播的对端 */
-  private peerPolicy: TransferPolicy = { receiveFiles: true, clipboard: { text: true, image: true, file: true } }
+  private policy = transferPolicy()
+  private outgoingPolicy = transferPolicy()
+  private peerPolicy = transferPolicy()
   private states = new Map<string, TransferState>()
   private outgoingQueue: OutgoingJob[] = []
   private activeOutgoing: OutgoingJob | null = null
@@ -155,7 +161,7 @@ export class TransferSession {
   constructor(options: TransferSessionOptions) {
     this.transport = options.transport
     this.receiveDir = options.receiveDir
-    this.stagingDir = options.stagingDir
+    this.staging = new TransferStaging(options.stagingDir)
     this.maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES_DEFAULT
     this.maxImageBytes = options.maxImageBytes ?? MAX_IMAGE_BYTES_DEFAULT
     this.acceptTimeoutMs = options.acceptTimeoutMs ?? ACCEPT_TIMEOUT_MS_DEFAULT
@@ -163,14 +169,15 @@ export class TransferSession {
   }
 
   public setPolicy(policy: TransferPolicy): void {
-    this.policy = {
-      receiveFiles: Boolean(policy.receiveFiles),
-      clipboard: {
-        text: Boolean(policy.clipboard?.text),
-        image: Boolean(policy.clipboard?.image),
-        file: Boolean(policy.clipboard?.file)
-      }
+    this.policy = transferPolicy(policy)
+    for (const [id, job] of this.incoming) {
+      const mode = job.state.mode
+      if (!(mode === 'send' ? this.policy.receiveFiles : mode === 'clipboard-file' ? this.policy.clipboard.file : this.policy.clipboard.image)) this.cancel(id)
     }
+  }
+
+  public setOutgoingPolicy(policy: TransferPolicy): void {
+    this.outgoingPolicy = transferPolicy(policy)
   }
 
   public getPolicy(): TransferPolicy {
@@ -217,14 +224,14 @@ export class TransferSession {
   }
 
   public sendClipboardText(text: string): void {
-    if (!this.peerPolicy.clipboard.text) return
+    if (this.disposed || !this.outgoingPolicy.clipboard.text || !this.peerPolicy.clipboard.text) return
     const clean = truncateToUtf8Bytes(String(text ?? ''), MAX_CLIP_TEXT_BYTES)
     if (!clean) return
     this.sendTextWithinFrameBudget((t) => ({ t: 'clip-text', text: t }), clean)
   }
 
   public async sendClipboardImage(png: Uint8Array): Promise<string | null> {
-    if (!this.peerPolicy.clipboard.image) return null
+    if (this.disposed || !this.outgoingPolicy.clipboard.image || !this.peerPolicy.clipboard.image) return null
     if (png.length > this.maxImageBytes) return null
     const file: TreeEntry = {
       relPath: `clipboard-${Date.now()}.png`,
@@ -236,7 +243,7 @@ export class TransferSession {
   }
 
   public async sendClipboardFiles(paths: string[]): Promise<string | null> {
-    if (!this.peerPolicy.clipboard.file) return null
+    if (this.disposed || !this.outgoingPolicy.clipboard.file || !this.peerPolicy.clipboard.file) return null
     if (paths.length === 0) return null
     return this.enqueueSend(paths, 'clipboard-file')
   }
@@ -246,6 +253,7 @@ export class TransferSession {
     if (!this.outgoingAllowed && (mode === 'send' || mode === 'clipboard-file')) {
       throw new Error('当前会话为仅查看模式，禁止发送文件')
     }
+    if (this.disposed || (mode === 'send' ? !this.outgoingPolicy.receiveFiles : mode !== 'clipboard-file' || !this.outgoingPolicy.clipboard.file)) throw new Error('本次会话未获准发送文件')
     const scanned = await scanPaths(paths)
     const files = scanned.filter((e) => !e.isDirectory)
     if (files.length === 0) {
@@ -259,6 +267,7 @@ export class TransferSession {
   }
 
   public cancel(transferId: string): void {
+    this.wakeCapacity?.()
     const state = this.states.get(transferId)
     if (!state) return
     this.sendControl({ t: 'transfer-cancel', transferId, reason: 'user-cancelled' })
@@ -282,10 +291,9 @@ export class TransferSession {
   }
 
   public dispose(): void {
+    this.wakeCapacity?.()
     this.disposed = true
-    for (const [id, job] of this.incoming) {
-      void this.abortIncoming(id, job, 'disposed')
-    }
+    const closing = Array.from(this.incoming, ([id, job]) => this.abortIncoming(id, job, 'disposed'))
     this.incoming.clear()
     for (const job of this.outgoingQueue) {
       this.setStatus(job.state, 'cancelled', 'disposed')
@@ -296,7 +304,7 @@ export class TransferSession {
       this.setStatus(this.activeOutgoing.state, 'cancelled', 'disposed')
       this.settleAccept(this.activeOutgoing, false, 'disposed')
     }
-    void cleanupDir(this.stagingDir).catch(() => {})
+    void Promise.allSettled(closing).then(() => this.staging.close()).catch(() => {})
   }
 
   // ---- 内部实现 ----
@@ -316,6 +324,10 @@ export class TransferSession {
       }))
     )
     const totalBytes = entries.reduce((sum, e) => sum + e.size, 0)
+    const offer: ControlFrame = {t:'transfer-offer',transferId,mode,totalBytes,entries}
+    const encodedOffer = encodeJsonFrame(offer)
+    if (encodedOffer.length > (this.transport.maxMessageSize?.() ?? Infinity)) throw new Error('Transfer offer exceeds negotiated SCTP message size')
+    if (this.disposed || !this.transport.isOpen()) throw new Error('传输通道已关闭')
     const state: TransferState = {
       transferId,
       mode,
@@ -331,7 +343,14 @@ export class TransferSession {
     // 必须在 sendControl(offer) 之前建立闸门：loopback/内联对端可能在 offer 处理中同步回 reject
     this.createAcceptGate(job)
     this.outgoingQueue.push(job)
-    this.sendControl({ t: 'transfer-offer', transferId, mode, totalBytes, entries })
+    try {
+      this.transport.send(encodedOffer)
+    } catch (error) {
+      this.outgoingQueue = this.outgoingQueue.filter(queued => queued !== job)
+      this.settleAccept(job,false,'send-failed')
+      this.setStatus(state,'failed','send-failed')
+      throw error
+    }
     void this.pumpQueue()
     return transferId
   }
@@ -415,13 +434,18 @@ export class TransferSession {
   }
 
   private async flowChunks(job: OutgoingJob): Promise<void> {
+    // The JSON frame header includes a locally generated UUID and integer indices.
+    // Reserving 256 bytes keeps the *encoded* message under SCTP's negotiated limit.
+    const mtu = this.transport.maxMessageSize?.() ?? (CHUNK_SIZE + 256)
+    const chunkSize = Math.min(CHUNK_SIZE, mtu - 256)
+    if (chunkSize <= 0) throw new Error('SCTP message size too small')
     for (let entryIndex = 0; entryIndex < job.state.entries.length; entryIndex++) {
       const entry = job.state.entries[entryIndex]
       const source = job.sources[entryIndex]
       let seq = 0
-      for (let offset = 0; offset < entry.size; offset += CHUNK_SIZE) {
+      for (let offset = 0; offset < entry.size; offset += chunkSize) {
         if (!this.canContinueSending(job)) return
-        const length = Math.min(CHUNK_SIZE, entry.size - offset)
+        const length = Math.min(chunkSize, entry.size - offset)
         const chunk = job.inlineBytes
           ? job.inlineBytes.subarray(offset, offset + length)
           : await readChunk(source.absPath, offset, length)
@@ -447,9 +471,16 @@ export class TransferSession {
    * 避免网卡停滞导致 cancel()/dispose() 悬挂。
    */
   private async waitForCapacity(job: OutgoingJob): Promise<void> {
-    if (this.transport.bufferedAmount() <= FLOW_HIGH) return
-    while (this.transport.bufferedAmount() > FLOW_LOW && this.canContinueSending(job)) {
-      await new Promise((r) => setTimeout(r, 10))
+    const high = this.transport.isInteracting?.() ? FLOW_LOW : FLOW_HIGH
+    if (this.transport.bufferedAmount() <= high) return
+    while (this.transport.bufferedAmount() > FLOW_LOW / 2 && this.canContinueSending(job)) {
+      if (!this.transport.onBufferChange) { await new Promise(r => setTimeout(r, 10)); continue }
+      await new Promise<void>(resolve => {
+        const wake = () => { unsubscribe(); this.wakeCapacity = null; resolve() }
+        const unsubscribe = this.transport.onBufferChange!(wake)
+        this.wakeCapacity = wake
+        if (!this.canContinueSending(job) || this.transport.bufferedAmount() <= FLOW_LOW / 2) wake()
+      })
     }
   }
 
@@ -471,8 +502,8 @@ export class TransferSession {
     const codePoints = Array.from(text)
     const fits = (count: number): boolean => {
       try {
-        encodeJsonFrame(buildFrame(codePoints.slice(0, count).join('')))
-        return true
+        const bytes = encodeJsonFrame(buildFrame(codePoints.slice(0, count).join('')))
+        return bytes.length <= (this.transport.maxMessageSize?.() ?? Infinity)
       } catch {
         return false
       }
@@ -499,10 +530,12 @@ export class TransferSession {
       console.warn('[remote-assist] dropped oversized control frame', err)
       return
     }
+    if (bytes.length > (this.transport.maxMessageSize?.() ?? Infinity)) throw new Error('Transfer message exceeds negotiated SCTP size')
     this.transport.send(bytes)
   }
 
   private handleFrame(bytes: Uint8Array): void {
+    if (this.disposed) return
     let decoded
     try {
       decoded = decodeFrame(bytes)
@@ -532,7 +565,11 @@ export class TransferSession {
         }
         break
       case 'transfer-offer':
-        void this.handleOffer(frame)
+        void this.handleOffer(frame).catch(() => {
+          const job = this.incoming.get(frame.transferId)
+          if (job) void this.abortIncoming(frame.transferId, job, 'receive-error')
+          this.sendControl({ t: 'transfer-reject', transferId: frame.transferId, reason: 'receive-error' })
+        })
         break
       case 'transfer-accept': {
         // 对端同意接收：放行该出站任务的 accept 闸门，开始推分块
@@ -590,6 +627,13 @@ export class TransferSession {
   }
 
   private async handleOffer(frame: Extract<ControlFrame, { t: 'transfer-offer' }>): Promise<void> {
+    if (this.disposed || typeof frame.transferId !== 'string' || !frame.transferId || frame.transferId.length > 128 || this.states.has(frame.transferId)) return
+    if (!['send', 'clipboard-file', 'clipboard-image'].includes(frame.mode) || !Array.isArray(frame.entries) ||
+        !frame.entries.length || frame.entries.length > 4096 || frame.entries.some(e => !e || typeof e.relPath !== 'string' ||
+          !isSafeRelPath(e.relPath) || !Number.isSafeInteger(e.size) || e.size < 0 || !/^[0-9a-f]{64}$/i.test(e.sha256))) {
+      this.sendControl({ t: 'transfer-reject', transferId: frame.transferId, reason: 'invalid-offer' })
+      return
+    }
     const state: TransferState = {
       transferId: frame.transferId,
       mode: frame.mode,
@@ -617,14 +661,14 @@ export class TransferSession {
       this.setStatus(state, 'rejected', 'too-large')
       return
     }
-    if (total > this.maxFileBytes) {
+    if (!Number.isSafeInteger(total) || total !== frame.totalBytes || total > this.maxFileBytes) {
       this.sendControl({ t: 'transfer-reject', transferId: frame.transferId, reason: 'too-large' })
       this.setStatus(state, 'rejected', 'too-large')
       return
     }
     const targetRoot = frame.mode === 'send'
       ? this.receiveDir
-      : path.join(this.stagingDir, frame.transferId)
+      : this.staging.allocate()
     const job: IncomingJob = {
       state,
       writers: new Map(),
@@ -639,6 +683,7 @@ export class TransferSession {
     this.incoming.set(frame.transferId, job)
     await ensureDir(targetRoot)
     const free = await estimateFreeBytes(targetRoot)
+    if (this.disposed || this.incoming.get(frame.transferId) !== job) return
     if (free < total * 1.1) {
       this.incoming.delete(frame.transferId)
       await this.cleanupIncoming(job)
@@ -737,7 +782,6 @@ export class TransferSession {
   private async completeIncoming(transferId: string): Promise<void> {
     const job = this.incoming.get(transferId)
     if (!job) return
-    const corruptPaths: string[] = []
     let ok = false
     try {
       // 等待所有已入队的分块写入完成，否则可能用空的 writers 提前收尾
@@ -760,12 +804,7 @@ export class TransferSession {
         }
         const writer = job.writers.get(i)
         if (!writer) throw new Error(`missing writer: ${entry.relPath}`)
-        const finalPath = await writer.finalize()
-        const actual = await sha256File(finalPath)
-        if (actual !== entry.sha256) {
-          corruptPaths.push(finalPath)
-          throw new Error(`checksum mismatch: ${entry.relPath}`)
-        }
+        await writer.finalize(entry.sha256)
       }
       // 完成后的模式特定动作
       if (job.state.mode === 'clipboard-file') {
@@ -786,9 +825,9 @@ export class TransferSession {
       this.incoming.delete(transferId)
       if (!ok) {
         // 失败：删除已定型的坏文件、中止剩余 .part 写入、清理暂存目录
-        await this.cleanupIncoming(job, corruptPaths)
+        await this.cleanupIncoming(job)
       } else if (job.state.mode === 'clipboard-image') {
-        await cleanupDir(job.targetRoot).catch(() => {})
+        await this.staging.release(job.targetRoot).catch(() => {})
       }
     }
   }
@@ -797,16 +836,13 @@ export class TransferSession {
    * 中止写入并清理：仅暂存目录可整目录删除，接收目录可能含用户既有文件，绝不能整目录删除。
    * corruptPaths 为已定型但校验失败的目标文件，需单独删除。
    */
-  private async cleanupIncoming(job: IncomingJob, corruptPaths: string[] = []): Promise<void> {
+  private async cleanupIncoming(job: IncomingJob): Promise<void> {
     await job.writeChain.catch(() => {})
-    for (const p of corruptPaths) {
-      await fs.rm(p, { force: true }).catch(() => {})
-    }
     for (const writer of job.writers.values()) {
       await writer.abort().catch(() => {})
     }
     if (path.resolve(job.targetRoot) !== path.resolve(this.receiveDir)) {
-      await cleanupDir(job.targetRoot).catch(() => {})
+      await this.staging.release(job.targetRoot).catch(() => {})
     }
   }
 

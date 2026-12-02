@@ -5,6 +5,8 @@
 
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
+import { peerMessage, registrationMessage, validChallenge, verifyPeerMessage } from '../../../../../../services/remote-assist-signal/src/wire-auth.ts'
+import { deriveDeviceCodeFromPublicKey, normalizeDeviceCode } from '../../../../../../services/remote-assist-signal/src/identity.ts'
 import {
   parseSignalEnvelope,
   SIGNAL_PROTOCOL_VERSION,
@@ -40,16 +42,14 @@ function isQueueableSignal(type: RemoteAssistSignalType): boolean {
 }
 
 export function normalizeSignalingUrl(rawUrl: string): string {
-  let url = (rawUrl || '').trim()
-  if (!url) return 'wss://signal.doujiao.dev/v1/signal'
-  if (url.startsWith('http://')) {
-    url = 'ws://' + url.slice(7)
-  } else if (url.startsWith('https://')) {
-    url = 'wss://' + url.slice(8)
-  } else if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
-    url = 'ws://' + url
+  const raw = rawUrl.trim() || 'wss://signal.doujiao.dev/v1/signal'
+  const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : 'ws://' + raw)
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash) {
+    throw new Error('无效的信令服务器地址')
   }
-  return url
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  url.protocol = loopback && ['http:', 'ws:'].includes(url.protocol) ? 'ws:' : 'wss:'
+  return url.href
 }
 
 export class SignalingClient {
@@ -74,10 +74,12 @@ export class SignalingClient {
   private static readonly MAX_OUTBOUND_QUEUE = 64
   private turnConfig: { username: string; credential: string; urls: string[] } | null = null
   private emitter = new EventEmitter()
+  private peerKeys = new Map<string, string>()
+  private seen = new Map<string, number>()
 
   constructor(options: SignalingClientOptions = {}) {
     this.signalingUrl = normalizeSignalingUrl(
-      options.signalingUrl || process.env.DOUJIAO_SIGNAL_URL || 'ws://117.72.108.46:8080'
+      options.signalingUrl || process.env.DOUJIAO_SIGNAL_URL || ''
     )
     this.createWebSocketFn = options.createWebSocket
     this.heartbeatIntervalMs = options.heartbeatIntervalMs || 25000
@@ -167,15 +169,12 @@ export class SignalingClient {
     // 避免重连时旧 socket 的 close/error 覆盖新连接状态
     const socket = this.ws
 
+    const authDeadline = setTimeout(() => { if (this.ws === socket) socket.close() }, 15_000)
+    authDeadline.unref?.()
+    let challenged = false
     const onOpen = () => {
       if (this.ws !== socket) return
-      this.reconnectAttempts = 0
       this.lastPongAt = Date.now()
-      this.setStatus('connected')
-      this.startHeartbeat()
-      this.registerDevice()
-      this.flushOutboundQueue()
-      onOpened?.()
     }
 
     const onMessage = (data: any) => {
@@ -185,23 +184,51 @@ export class SignalingClient {
         const raw = typeof data === 'string' ? data : data.toString('utf8')
         parsed = JSON.parse(raw)
         const envelope = parseSignalEnvelope(parsed)
-        if (envelope.type === 'ping') {
-          this.sendSignal('pong', envelope.from)
+        if (envelope.from === 'server') {
+          if (envelope.type === 'challenge' && this.status === 'connecting' && !challenged && validChallenge(envelope.payload?.challenge)) {
+            challenged = true
+            this.registerDevice(envelope.payload.challenge)
+            return
+          }
+          if (!this.identity || normalizeDeviceCode(envelope.to) !== normalizeDeviceCode(this.identity.deviceCode)) return
+          if (envelope.type === 'registered' && challenged && normalizeDeviceCode(envelope.payload?.deviceCode) === normalizeDeviceCode(this.identity.deviceCode)) {
+            clearTimeout(authDeadline)
+            this.lastPongAt = Date.now()
+            const cfg = envelope.payload?.turn
+            this.turnConfig = cfg && typeof cfg.username === 'string' && typeof cfg.credential === 'string' &&
+              Array.isArray(cfg.urls) && cfg.urls.length <= 12 && cfg.urls.every((v: unknown) => typeof v === 'string' && /^turns?:/i.test(v)) ? cfg : null
+            if (this.turnConfig) this.emitter.emit('turn', this.getTurnConfig())
+            if (this.status !== 'connected') {
+              this.reconnectAttempts = 0
+              this.setStatus('connected')
+              this.startHeartbeat()
+              this.flushOutboundQueue()
+              onOpened?.()
+            }
+          } else if (envelope.type === 'pong' && this.status === 'connected') {
+            this.lastPongAt = Date.now()
+          } else if (envelope.type === 'error') {
+            this.emitter.emit('message', envelope)
+          }
           return
         }
-        if (envelope.type === 'pong') {
-          this.lastPongAt = Date.now()
-          return
-        }
-        this.lastPongAt = Date.now()
-        if (envelope.type === 'registered' && envelope.payload?.turn) {
-          this.turnConfig = envelope.payload.turn
-          this.emitter.emit('turn', this.getTurnConfig())
-        }
+        if (this.status !== 'connected' || !this.identity || normalizeDeviceCode(envelope.to) !== normalizeDeviceCode(this.identity.deviceCode) ||
+            !verifyPeerMessage(envelope, parsed.publicKey, envelope.sig)) return
+        const code = normalizeDeviceCode(envelope.from)
+        if (normalizeDeviceCode(deriveDeviceCodeFromPublicKey(parsed.publicKey)) !== code) return
+        const key = this.peerKeys.get(code)
+        if (key && key !== parsed.publicKey) return
+        if (!key && this.peerKeys.size >= 4096) return
+        this.peerKeys.set(code, parsed.publicKey)
+        const now = Date.now()
+        for (const [sig, until] of this.seen) { if (until <= now) this.seen.delete(sig); else break }
+        if (this.seen.has(envelope.sig!) || this.seen.size >= 8192) return
+        this.seen.set(envelope.sig!, now + 120_000)
+        this.lastPongAt = now
         this.emitter.emit('message', envelope)
       } catch (err: any) {
         const errorMsg = err?.message || String(err)
-        console.warn(`[SignalingClient] 丢弃非法或解析失败的信令报文: ${errorMsg}`, parsed ?? data)
+        console.warn(`[SignalingClient] 丢弃非法或解析失败的信令报文: ${errorMsg}`)
       }
     }
 
@@ -211,6 +238,7 @@ export class SignalingClient {
     }
 
     const onClose = () => {
+      clearTimeout(authDeadline)
       if (this.ws !== socket) return
       this.stopHeartbeat()
       this.setStatus('disconnected')
@@ -223,7 +251,7 @@ export class SignalingClient {
 
     const onError = (err: any) => {
       if (this.ws !== socket) return
-      this.emitter.emit('error', err)
+      if (this.emitter.listenerCount('error')) this.emitter.emit('error', err)
       onFailed?.()
     }
 
@@ -241,11 +269,11 @@ export class SignalingClient {
     }
   }
 
-  private registerDevice(): void {
+  private registerDevice(challenge: string): void {
     if (!this.identity) return
 
     const now = Date.now()
-    const signPayload = `${this.identity.deviceCode}:${now}`
+    const signPayload = registrationMessage(this.identity.deviceCode, now, challenge)
     const sig = this.identity.sign(signPayload)
 
     const envelope: RemoteAssistSignalEnvelope = {
@@ -255,13 +283,13 @@ export class SignalingClient {
       timestamp: now,
       sig,
       payload: {
-        rawDeviceId: this.identity.rawDeviceId,
+        challenge,
         publicKey: this.identity.publicKey,
         displayName: this.displayName
       }
     }
 
-    this.send(envelope)
+    this.ws?.send(JSON.stringify(envelope))
   }
 
   private startHeartbeat(): void {
@@ -311,7 +339,7 @@ export class SignalingClient {
     const nowSec = Math.floor(Date.now() / 1000)
     if (expiry - nowSec <= 60) {
       this.turnConfig = null
-      this.registerDevice()
+      this.sendSignal('turn-refresh', 'server')
     }
   }
 
@@ -371,6 +399,10 @@ export class SignalingClient {
     }
 
     try {
+      if (isQueueableSignal(envelope.type)) {
+        if (!this.identity) return
+        envelope = { ...envelope, sig: this.identity.sign(peerMessage(envelope)) }
+      }
       const data = JSON.stringify(envelope)
       this.ws.send(data)
     } catch (err) {
@@ -405,7 +437,7 @@ export class SignalingClient {
         continue
       }
       try {
-        this.ws.send(JSON.stringify(envelope))
+        this.send(envelope)
       } catch {}
     }
   }
@@ -438,6 +470,7 @@ export class SignalingClient {
 
   public disconnect(): void {
     this.manualClosed = true
+    this.turnConfig = null
     this.pendingConnectResolve?.()
     this.connectPromise = null
     this.outboundQueue = []

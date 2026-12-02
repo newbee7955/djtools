@@ -101,10 +101,15 @@ export class RemoteInputHelper {
       this.handleStdoutData(chunk)
     })
 
-    this.child.on('exit', () => {
+    const child = this.child
+    const exited = () => {
+      if (this.child !== child) return
       this.started = false
       this.child = null
-    })
+      this.sessionToken = null
+    }
+    child.on('exit', exited)
+    child.on('error', exited)
 
     // 发送初始握手，绑定本次会话 Token
     this.sendRaw({
@@ -152,6 +157,11 @@ export class RemoteInputHelper {
     })
   }
 
+  public setDisplay(point: {x:number; y:number} | null): void {
+    if (!this.started || !this.sessionToken) return
+    this.sendRaw({type:'select-display',token:this.sessionToken,selected:!!point,px:point?.x,py:point?.y})
+  }
+
   public setCursorHidden(hidden: boolean): void {
     if (!this.started || !this.sessionToken) return
     this.sendRaw({
@@ -189,10 +199,12 @@ export class RemoteInputHelper {
       } catch {}
     }
 
-    if (this.child && typeof this.child.kill === 'function') {
-      try {
-        this.child.kill()
-      } catch {}
+    // EOF lets the helper finish queued releases before it exits.
+    const child = this.child
+    if (child) {
+      const timer = setTimeout(() => { try { child.kill() } catch {} }, 1000)
+      timer.unref()
+      child.once('exit', () => clearTimeout(timer))
     }
 
     this.started = false

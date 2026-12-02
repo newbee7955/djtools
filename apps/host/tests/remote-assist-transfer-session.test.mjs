@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { approvedSession, approvedTransfer } from './transfer-grants-fixture.mjs'
 import { TransferSession } from '../src/main/services/remote-assist/transfer/transfer-session.ts'
 import { ClipboardBridge } from '../src/main/services/remote-assist/transfer/clipboard-bridge.ts'
 import {
@@ -58,8 +59,8 @@ test('sends a file end-to-end and reports completion on both sides', async () =>
   const tb = new LoopbackTransport()
   link(ta, tb)
 
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.stage') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.stage') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.stage') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.stage') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   const senderStates = []
@@ -89,8 +90,8 @@ test('rejects inbound transfer when receiveFiles is false', async () => {
   const ta = new LoopbackTransport()
   const tb = new LoopbackTransport()
   link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: false, clipboard: { text: true, image: true, file: true } })
 
   const states = []
@@ -106,8 +107,8 @@ test('rejects inbound transfer when receiveFiles is false', async () => {
 test('chat and clipboard text are delivered to the peer', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   const chats = []; const clips = []
   b.onChat((t) => chats.push(t)); b.onClipboardText((t) => clips.push(t))
   a.sendChat('hi'); a.sendClipboardText('clip')
@@ -122,8 +123,8 @@ test('view-only gate: outgoing file/chat sends are blocked but clipboard text st
   await fs.writeFile(srcFile, 'should-not-send')
 
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: true, image: true, file: true } })
 
   const chats = []; const clips = []
@@ -163,8 +164,8 @@ test('multi-entry (2 files) transfer lands both files with correct content', asy
   await fs.writeFile(f2, body2)
 
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.stage') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.stage') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.stage') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.stage') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   await sender.enqueueSend([f1, f2])
@@ -180,8 +181,8 @@ test('multi-entry (2 files) transfer lands both files with correct content', asy
 test('enforces inbound caps: oversized chat/clipboard text ignored, oversized image offer rejected', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s'), maxImageBytes: 1024 })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s'), maxImageBytes: 1024 })
   b.setPolicy({ receiveFiles: true, clipboard: { text: true, image: true, file: false } })
   const chats = []; const clips = []
   b.onChat((t) => chats.push(t)); b.onClipboardText((t) => clips.push(t))
@@ -228,13 +229,16 @@ test('cancel mid-transfer stops the receiver, removes .part files and keeps the 
   }
 
   const ta = new BackpressureTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  sender.setOutgoingPolicy({receiveFiles:true,clipboard:{text:false,image:false,file:false}})
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   const transferId = await sender.enqueueSend([srcFile])
   // 接收端已落下一个 .part（首个分块），发送端随后被流控卡住
-  await waitFor(async () => exists(path.join(dirB, 'big.bin.doujiao.part')))
+  const hasStagedPart = async () => (await fs.readdir(dirB,{recursive:true}))
+    .some(name => name.endsWith('.doujiao.part'))
+  await waitFor(hasStagedPart)
   await waitFor(async () => ta.gated)
 
   sender.cancel(transferId)
@@ -242,7 +246,7 @@ test('cancel mid-transfer stops the receiver, removes .part files and keeps the 
   await waitFor(async () => sender.list().some((s) => s.transferId === transferId && s.status === 'cancelled'))
   await waitFor(async () => receiver.list().some((s) => s.transferId === transferId && s.status === 'cancelled'))
 
-  assert.equal(await exists(path.join(dirB, 'big.bin.doujiao.part')), null, 'no leftover .part')
+  assert.equal(await hasStagedPart(), false, 'no leftover .part')
   assert.equal(await exists(path.join(dirB, 'big.bin')), null, 'no finalized file')
   assert.ok(await exists(dirB), 'mode:send receive dir must NOT be deleted')
   await cleanup(srcDir, dirA, dirB)
@@ -254,8 +258,8 @@ test('checksum mismatch removes the corrupt final file and fails the transfer', 
   await fs.writeFile(srcFile, Buffer.alloc(4096, 7))
 
   const ta = new LoopbackTransport({ corruptBinary: true }); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   await sender.enqueueSend([srcFile])
@@ -276,7 +280,7 @@ test('TransferService attaches a session, applies policy and tears down staging'
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
 
   service.setPolicy({ receiveFiles: true, clipboard: { text: true, image: true, file: true } })
-  const session = service.attach(ta, 's_1')
+  const session = service.attach(ta, 's_1', approvedTransfer, approvedTransfer)
   assert.equal(service.getSession(), session)
   assert.equal(service.getSettings().policy.receiveFiles, true)
   assert.ok(service.getSettings().receiveDir.endsWith('recv'))
@@ -298,11 +302,11 @@ test('detach does not wipe the shared stagingRoot and a throwing listener cannot
   await fs.writeFile(path.join(sibling, 'keep.bin'), 'keep')
 
   service.setPolicy({ receiveFiles: true, clipboard: { text: true, image: true, file: true } })
-  service.attach(ta, 's_1')
+  service.attach(ta, 's_1', approvedTransfer, approvedTransfer)
 
   // A throwing event listener must not propagate into the frame handler.
   service.onEvent(() => { throw new Error('listener boom') })
-  const peer = new TransferSession({ transport: tb, receiveDir: path.join(root, 'recv2'), stagingDir: path.join(root, 'stg2') })
+  const peer = approvedSession({ transport: tb, receiveDir: path.join(root, 'recv2'), stagingDir: path.join(root, 'stg2') })
   peer.sendChat('hi')
   await new Promise((r) => setTimeout(r, 20))
 
@@ -327,7 +331,7 @@ test('bridge exposes transfer IPC guarded by the new capabilities', async () => 
 test('C1: receiver aborts when a chunk exceeds the entry declared size (under-declared offer)', async () => {
   const dirB = await tempDir()
   const tb = new LoopbackTransport()
-  const receiver = new TransferSession({
+  const receiver = approvedSession({
     transport: tb,
     receiveDir: dirB,
     stagingDir: path.join(dirB, '.s'),
@@ -364,8 +368,8 @@ test('C1: receiver aborts when a chunk exceeds the entry declared size (under-de
 test('C2: oversized clipboard text is truncated below the frame budget and never throws', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   b.setPolicy({ receiveFiles: false, clipboard: { text: true, image: false, file: false } })
   const clips = []
   b.onClipboardText((t) => clips.push(t))
@@ -400,7 +404,7 @@ test('C2: clipboard watcher never lets an oversized frame error escape the poll 
   })
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
   service.setPolicy({ receiveFiles: true, clipboard: { text: true, image: true, file: true } })
-  service.attach(ta, 's_cap')
+  service.attach(ta, 's_cap', approvedTransfer, approvedTransfer)
 
   fake._text = 'a'.repeat(600 * 1024)
   assert.doesNotThrow(() => bridge.pollOnce(), 'watcher poll must swallow oversized-frame errors')
@@ -417,8 +421,8 @@ test('I3: empty files are created and every entry is verified against its declar
   await fs.writeFile(nonEmpty, 'non-empty-content')
 
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   await sender.enqueueSend([empty, nonEmpty])
@@ -433,8 +437,8 @@ test('I3: empty files are created and every entry is verified against its declar
 test('I4: inbound clip-text is dropped when local receive policy disables text sync', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   b.setPolicy({ receiveFiles: false, clipboard: { text: false, image: false, file: false } })
   const clips = []
   b.onClipboardText((t) => clips.push(t))
@@ -452,8 +456,8 @@ test('I4: inbound clip-text is dropped when local receive policy disables text s
 test('I4: outgoing clip-text is suppressed when the peer broadcasts text=false', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   b.setPolicy({ receiveFiles: false, clipboard: { text: true, image: false, file: false } })
   const clips = []
   b.onClipboardText((t) => clips.push(t))
@@ -480,8 +484,8 @@ test('consecutive leading empty entries do not abort the transfer ([empty, empty
   await fs.writeFile(data, 'payload-after-two-empties')
 
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   const senderStates = []
@@ -514,8 +518,8 @@ test('consecutive interior empty entries do not abort the transfer ([data, empty
   await fs.writeFile(d2, 'second-payload-is-longer')
 
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   const senderStates = []
@@ -540,7 +544,7 @@ test('consecutive interior empty entries do not abort the transfer ([data, empty
 test('backwards or out-of-range entry jumps are still sequence errors', async () => {
   const dirB = await tempDir()
   const tb = new LoopbackTransport()
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   const transferId = 'tr_bad_jump'
@@ -583,10 +587,10 @@ test('TransferService emits clipboard-applied only when the clipboard write succ
   })
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
   service.setPolicy({ receiveFiles: false, clipboard: { text: true, image: true, file: true } })
-  service.attach(ta, 's_clip_fail')
+  service.attach(ta, 's_clip_fail', approvedTransfer, approvedTransfer)
   service.onEvent((e) => events.push(e))
 
-  const peer = new TransferSession({ transport: tb, receiveDir: path.join(root, 'recv2'), stagingDir: path.join(root, 'stg2') })
+  const peer = approvedSession({ transport: tb, receiveDir: path.join(root, 'recv2'), stagingDir: path.join(root, 'stg2') })
   peer.sendClipboardText('hello')
   await new Promise((r) => setTimeout(r, 30))
   assert.equal(
@@ -606,9 +610,9 @@ test('TransferService emits clipboard-applied only when the clipboard write succ
   })
   const ta2 = new LoopbackTransport(); const tb2 = new LoopbackTransport(); link(ta2, tb2)
   service2.setPolicy({ receiveFiles: false, clipboard: { text: true, image: true, file: true } })
-  service2.attach(ta2, 's_clip_ok')
+  service2.attach(ta2, 's_clip_ok', approvedTransfer, approvedTransfer)
   service2.onEvent((e) => okEvents.push(e))
-  const peer2 = new TransferSession({ transport: tb2, receiveDir: path.join(root, 'recv4'), stagingDir: path.join(root, 'stg4') })
+  const peer2 = approvedSession({ transport: tb2, receiveDir: path.join(root, 'recv4'), stagingDir: path.join(root, 'stg4') })
   peer2.sendClipboardText('world')
   await new Promise((r) => setTimeout(r, 30))
   assert.equal(okEvents.filter((e) => e.type === 'clipboard-applied' && e.kind === 'text').length, 1)
@@ -620,8 +624,8 @@ test('TransferService emits clipboard-applied only when the clipboard write succ
 test('I5: cancel cannot overwrite an already-terminal transfer status', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   b.setPolicy({ receiveFiles: false, clipboard: { text: true, image: false, file: false } })
 
   const state = { transferId: 'tr_terminal', status: 'done' }
@@ -655,8 +659,8 @@ test('B1: sender uploads 0 bytes until the peer accepts, then completes', async 
   const ta = new LoopbackTransport()
   const tb = new DelayedAcceptTransport(200)
   link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const receiver = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const receiver = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   receiver.setPolicy({ receiveFiles: true, clipboard: { text: false, image: false, file: false } })
 
   await sender.enqueueSend([srcFile])
@@ -683,7 +687,7 @@ test('B2: a peer that rejects before accepting receives no binary chunks and end
   const ta = new LoopbackTransport()
   const tb = new LoopbackTransport()
   link(ta, tb)
-  const sender = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const sender = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
 
   // 脚本化对端：收到 offer 后延迟 40ms 回 transfer-reject，从不 accept
   tb.onFrame((bytes) => {
@@ -716,7 +720,7 @@ test('B3: a peer that never answers accept-times-out and fails instead of hangin
   const ta = new LoopbackTransport()
   const tb = new LoopbackTransport() // 静默对端：不回任何帧
   link(ta, tb)
-  const sender = new TransferSession({
+  const sender = approvedSession({
     transport: ta,
     receiveDir: dirA,
     stagingDir: path.join(dirA, '.s'),
@@ -741,8 +745,8 @@ test('B3: a peer that never answers accept-times-out and fails instead of hangin
 test('C3: escape-inflated clipboard text is truncated to fit the frame budget instead of being dropped', async () => {
   const dirA = await tempDir(); const dirB = await tempDir()
   const ta = new LoopbackTransport(); const tb = new LoopbackTransport(); link(ta, tb)
-  const a = new TransferSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
-  const b = new TransferSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
+  const a = approvedSession({ transport: ta, receiveDir: dirA, stagingDir: path.join(dirA, '.s') })
+  const b = approvedSession({ transport: tb, receiveDir: dirB, stagingDir: path.join(dirB, '.s') })
   b.setPolicy({ receiveFiles: false, clipboard: { text: true, image: false, file: false } })
   const clips = []
   b.onClipboardText((t) => clips.push(t))
@@ -767,4 +771,59 @@ test('C3: escape-inflated clipboard text is truncated to fit the frame budget in
   assert.equal(clips[1], short, 'short text must be delivered unchanged')
 
   await cleanup(dirA, dirB)
+})
+
+test('file chunks respect the SCTP message size including their transfer headers', async () => {
+  const temp = await tempDir()
+  const ta = new LoopbackTransport(), tb = new LoopbackTransport()
+  ta.maxMessageSize = () => 4096
+  link(ta,tb)
+  const a = approvedSession({transport:ta,receiveDir:temp,stagingDir:path.join(temp,'a')})
+  a.setOutgoingPolicy({receiveFiles:true,clipboard:{text:false,image:false,file:false}})
+  const b = approvedSession({transport:tb,receiveDir:path.join(temp,'dest'),stagingDir:path.join(temp,'b')})
+  try {
+    b.setPolicy({receiveFiles:true,clipboard:{text:false,image:false,file:false}})
+    const file=path.join(temp,'sample.bin')
+    await fs.writeFile(file,Buffer.alloc(15000,22))
+    await a.enqueueSend([file])
+    await waitFor(()=>a.list().some(x=>x.status==='done'))
+    const chunks=ta.frames.filter(f=>f[0]===2)
+    assert.ok(chunks.length>=4)
+    assert.ok(chunks.every(f=>f.length<=4096))
+  } finally { a.dispose(); b.dispose(); await cleanup(temp) }
+})
+
+test('oversized offers are rejected before entering the outgoing queue',async()=>{
+  const t=new LoopbackTransport(), dir=await tempDir()
+  t.maxMessageSize=()=>100
+  const a=approvedSession({transport:t,receiveDir:dir,stagingDir:path.join(dir,'s')})
+  a.setOutgoingPolicy({receiveFiles:true,clipboard:{text:false,image:false,file:false}})
+  try {
+    const file=path.join(dir,'sample')
+    await fs.writeFile(file,'sample')
+    await assert.rejects(a.enqueueSend([file]),/SCTP|message size/)
+    assert.equal(a.list().length,0)
+  } finally {a.dispose();await cleanup(dir)}
+})
+
+test('a low-water notification resumes a blocked transfer, including during interaction',async()=>{
+  const ta=new LoopbackTransport(),tb=new LoopbackTransport(),dir=await tempDir()
+  let pending=160*1024, listener, waits=0
+  ta.isInteracting=()=>true
+  ta.bufferedAmount=()=>pending
+  ta.onBufferChange=cb=>{listener=cb;waits++;return()=>{listener=undefined}}
+  link(ta,tb)
+  const a=approvedSession({transport:ta,receiveDir:dir,stagingDir:path.join(dir,'s')})
+  a.setOutgoingPolicy({receiveFiles:true,clipboard:{text:false,image:false,file:false}})
+  const b=approvedSession({transport:tb,receiveDir:path.join(dir,'dest'),stagingDir:path.join(dir,'r')})
+  try {
+    b.setPolicy({receiveFiles:true,clipboard:{text:false,image:false,file:false}})
+    const file=path.join(dir,'sample');await fs.writeFile(file,'hello')
+    await a.enqueueSend([file])
+    await waitFor(()=>Boolean(listener))
+    assert.equal(ta.frames.filter(x=>x[0]===2).length,0)
+    pending=0;listener()
+    await waitFor(()=>a.list().some(s=>s.status==='done'))
+    assert.equal(waits,1)
+  } finally {a.dispose();b.dispose();await cleanup(dir)}
 })

@@ -1,22 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { MockWebSocket, peer, other, viewGrant } from './remote-signaling-fixture.mjs'
+import { createHmac } from 'node:crypto'
 import { SignalingClient } from '../src/main/services/remote-assist/signaling-client.ts'
 import { RemoteAssistService } from '../src/main/services/remote-assist/remote-assist-service.ts'
 import { DeviceIdentityStore } from '../src/main/services/remote-assist/device-identity-store.ts'
-
-class MockWebSocket extends EventEmitter {
-  constructor(url) {
-    super()
-    this.url = url
-    this.readyState = 1
-    this.sentMessages = []
-    process.nextTick(() => this.emit('open'))
-  }
-  send(data) { this.sentMessages.push(JSON.parse(data)) }
-  close() { this.readyState = 3; this.emit('close') }
-  simulateServerMessage(msg) { this.emit('message', Buffer.from(JSON.stringify(msg))) }
-}
 
 class MemoryStore {
   constructor() { this.storage = new Map() }
@@ -67,7 +55,7 @@ test('incoming session-request with a non device-code "from" is rejected', async
 
   getWs().simulateServerMessage(envelope({
     type: 'session-request',
-    from: '<img src=x onerror=alert(1)>',
+    from: 'invalid-device-code',
     to: '111 222 333',
     payload: {
       sessionId: 's_malicious',
@@ -90,20 +78,20 @@ test('incoming session-request permission is coerced into the view/control white
 
   getWs().simulateServerMessage(envelope({
     type: 'session-request',
-    from: '999 888 777',
+    from: peer.deviceCode,
     to: '111 222 333',
     payload: {
       sessionId: 's_perm',
       fromDisplayName: 'Peer',
-      permission: "'; require('child_process').exec('calc') //",
+      permission: 'unsupported',
       nonce: 'n2',
       timestamp: Date.now()
     }
   }))
 
   assert.ok(incoming)
-  assert.equal(incoming.permission, 'control')
-  assert.equal(service.getState().permission, 'control')
+  assert.equal(incoming.permission, 'view')
+  assert.equal(service.getState().permission, 'view')
 })
 
 test('a new session-request is ignored while another session is active', async () => {
@@ -115,7 +103,7 @@ test('a new session-request is ignored while another session is active', async (
 
   getWs().simulateServerMessage(envelope({
     type: 'session-request',
-    from: '222 222 222',
+    from: other.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_second', fromDisplayName: 'Peer', permission: 'control', nonce: 'n3', timestamp: Date.now() }
   }))
@@ -131,7 +119,7 @@ test('offer/answer/ice-candidate from a non-peer device are dropped', async () =
     role: 'controller',
     sessionId: 's_abc',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   const seen = []
@@ -140,7 +128,7 @@ test('offer/answer/ice-candidate from a non-peer device are dropped', async () =
   // 攻击者设备发来的 offer：来源不匹配，必须丢弃
   getWs().simulateServerMessage(envelope({
     type: 'offer',
-    from: '666 666 666',
+    from: other.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_abc', sdp: { type: 'offer', sdp: 'malicious' } }
   }))
@@ -149,17 +137,17 @@ test('offer/answer/ice-candidate from a non-peer device are dropped', async () =
   // 会话对端发来的 offer：正常透传
   getWs().simulateServerMessage(envelope({
     type: 'offer',
-    from: '999 888 777',
+    from: peer.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_abc', sdp: { type: 'offer', sdp: 'legit' } }
   }))
   assert.equal(seen.length, 1)
-  assert.equal(seen[0].from, '999 888 777')
+  assert.equal(seen[0].from, peer.deviceCode)
 
   // 对端来源正确但 sessionId 不匹配：同样丢弃
   getWs().simulateServerMessage(envelope({
     type: 'offer',
-    from: '999 888 777',
+    from: peer.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_other', sdp: { type: 'offer', sdp: 'stale' } }
   }))
@@ -173,12 +161,12 @@ test('disconnect and session-response from a non-peer device are ignored', async
     role: 'controlled',
     sessionId: 's_live',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   getWs().simulateServerMessage(envelope({
     type: 'disconnect',
-    from: '666 666 666',
+    from: other.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_live', reason: 'attack' }
   }))
@@ -187,7 +175,7 @@ test('disconnect and session-response from a non-peer device are ignored', async
   service.testSetState({ phase: 'requesting', role: 'controller' })
   getWs().simulateServerMessage(envelope({
     type: 'session-response',
-    from: '666 666 666',
+    from: other.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_live', accepted: true }
   }))
@@ -203,7 +191,7 @@ test('remote input is rate limited to a bounded number of events per second', as
     role: 'controlled',
     sessionId: 's_rate',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   // 离散事件（按键）仍受 200/s 限流
@@ -214,7 +202,7 @@ test('remote input is rate limited to a bounded number of events per second', as
   assert.equal(sent, RemoteAssistService.MAX_INPUT_EVENTS_PER_SECOND)
 })
 
-test('pointer-move events bypass rate limiter (already rAF-coalesced on controller)', async () => {
+test('pointer motion bursts retain the latest position per session', async () => {
   let sent = 0
   const { service } = await boot({ inputHelper: { send: () => { sent++ }, start: async () => {}, stop: async () => {}, releaseAll: async () => {} } })
 
@@ -223,15 +211,15 @@ test('pointer-move events bypass rate limiter (already rAF-coalesced on controll
     role: 'controlled',
     sessionId: 's_ptr',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   for (let i = 0; i < 500; i++) {
     service.handleRemoteInput({ type: 'pointer-move', sessionId: 's_ptr', seq: i, x: 0.5, y: 0.5 })
   }
 
-  // pointer-move 不受限流，全部通过
-  assert.equal(sent, 500)
+  await new Promise(r=>setTimeout(r,20))
+  assert.equal(sent, 1)
 })
 
 test('SignalingClient: heartbeat watchdog forces a reconnect when the server goes silent', async () => {
@@ -247,6 +235,7 @@ test('SignalingClient: heartbeat watchdog forces a reconnect when the server goe
     livenessTimeoutMs: 80
   })
 
+  client.setIdentity(peer, 'Test')
   let disconnects = 0
   client.onStatus((s) => { if (s === 'disconnected') disconnects++ })
 
@@ -295,7 +284,8 @@ test('SignalingClient: re-registers to refresh TURN credentials before they expi
   assert.ok(client.getTurnConfig())
 
   await new Promise((r) => setTimeout(r, 120))
-  assert.ok(registers() >= 2, 'should re-register to renew TURN credentials')
+  assert.equal(registers(), 1)
+  assert.ok(ws.sentMessages.some(m => m.type === 'turn-refresh'))
 
   client.disconnect()
 })
@@ -343,7 +333,7 @@ test('SignalingClient: queues handshake signals while offline and flushes on rec
   first.close()
   assert.equal(client.getStatus(), 'disconnected')
 
-  client.sendSignal('offer', '999 888 777', { sessionId: 's_q', sdp: { type: 'offer', sdp: 'x' } })
+  client.sendSignal('offer', peer.deviceCode, { sessionId: 's_q', sdp: { type: 'offer', sdp: 'x' } })
 
   // 重连后应补发缓存的 offer
   await client.connect()
@@ -367,11 +357,11 @@ test('RemoteAssistService: aborts a stuck handshake with a timeout instead of ha
   // 走真实 setState 路径：受控端收到请求并授权 -> 进入 connecting 并启动握手超时
   getWs().simulateServerMessage(envelope({
     type: 'session-request',
-    from: '999 888 777',
+    from: peer.deviceCode,
     to: '111 222 333',
     payload: { sessionId: 's_stuck', fromDisplayName: 'Peer', permission: 'view', nonce: 'n_stuck', timestamp: Date.now() }
   }))
-  const approved = await service.respondToSession(service.getPendingRequest().requestId, 'view')
+  const approved = await service.respondToSession(service.getPendingRequest().requestId, 'view', viewGrant)
   assert.equal(approved, true)
   assert.equal(service.getState().phase, 'connecting')
 
@@ -398,7 +388,7 @@ test('duplicate pointer-button seq from dual-channel send is injected only once'
     role: 'controlled',
     sessionId: 's_dup',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   const button = { type: 'pointer-button', sessionId: 's_dup', seq: 7, button: 'left', pressed: true }
@@ -410,7 +400,7 @@ test('duplicate pointer-button seq from dual-channel send is injected only once'
   assert.equal(sent[0].type, 'pointer-button')
 })
 
-test('duplicate wheel seq is injected only once, while pointer-move repeats are kept', async () => {
+test('duplicate wheel and motion sequences apply just once', async () => {
   const sent = []
   const { service } = await boot({
     inputHelper: {
@@ -426,7 +416,7 @@ test('duplicate wheel seq is injected only once, while pointer-move repeats are 
     role: 'controlled',
     sessionId: 's_dup2',
     permission: 'control',
-    peerDeviceCode: '999 888 777'
+    peerDeviceCode: peer.deviceCode
   })
 
   const wheel = { type: 'wheel', sessionId: 's_dup2', seq: 4, deltaX: 0, deltaY: 120 }
@@ -436,5 +426,35 @@ test('duplicate wheel seq is injected only once, while pointer-move repeats are 
   service.handleRemoteInput({ type: 'pointer-move', sessionId: 's_dup2', seq: 5, x: 0.2, y: 0.3 })
 
   assert.equal(sent.filter((e) => e.type === 'wheel').length, 1)
-  assert.equal(sent.filter((e) => e.type === 'pointer-move').length, 2)
+  await new Promise(r=>setTimeout(r,20))
+  assert.equal(sent.filter((e) => e.type === 'pointer-move').length, 1)
+})
+
+test('a locally cancelled session stops pending and newly arriving input before native teardown completes',async()=>{
+  const inputs=[]
+  let unlock
+  const {service}=createHarness({inputHelper:{
+    send:event=>inputs.push(event),releaseAll:()=>new Promise(r=>{unlock=r}),stop:async()=>{} }})
+  service.testSetState({phase:'connected',role:'controlled',sessionId:'s_stop',permission:'control',peerDeviceCode:peer.deviceCode})
+  const move={type:'pointer-move',sessionId:'s_stop',seq:1,x:.4,y:.5}
+  service.handleRemoteInput(move)
+  const stopped=service.disconnect('user-cancelled')
+  service.handleRemoteInput({...move,type:'pointer-button',seq:2,button:'left',pressed:true})
+  await new Promise(r=>setTimeout(r,20))
+  try { assert.equal(inputs.length,0) } finally {unlock();await stopped}
+})
+
+test('stale sessions and moves are dropped; a held button releases even over the input rate cap',async()=>{
+  const sent=[]
+  const {service}=createHarness({inputHelper:{send:e=>sent.push(e)}})
+  service.testSetState({phase:'connected',role:'controlled',sessionId:'s_active',permission:'control'})
+  const down={type:'pointer-button',sessionId:'s_active',seq:2,button:'left',pressed:true,x:.2,y:.3}
+  service.handleRemoteInput({...down,sessionId:'s_old'})
+  service.handleRemoteInput(down)
+  for(let seq=3;seq<300;seq++) service.handleRemoteInput({type:'wheel',sessionId:'s_active',seq,deltaX:0,deltaY:1})
+  service.handleRemoteInput({...down,seq:300,pressed:false})
+  service.handleRemoteInput({type:'pointer-move',sessionId:'s_active',seq:299,x:.9,y:.9})
+  await new Promise(r=>setTimeout(r,12))
+  assert.deepEqual(sent.filter(e=>e.type==='pointer-button').map(e=>e.pressed),[true,false])
+  assert.equal(sent.some(e=>e.type==='pointer-move'),false)
 })

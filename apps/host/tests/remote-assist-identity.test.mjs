@@ -84,7 +84,7 @@ test('DeviceIdentityStore: generates and persists stable identity encrypted with
   assert.equal(id1.publicKey, id2.publicKey)
 })
 
-test('DeviceIdentityStore: initializes persistent safetyCode and supports manual refresh', async () => {
+test('DeviceIdentityStore: initializes an ephemeral safetyCode and supports manual refresh', async () => {
   const kv = new MemoryStore()
   const store = new DeviceIdentityStore({ kvStore: kv })
 
@@ -113,7 +113,7 @@ test('DeviceIdentityStore: no-arg instantiation maintains stable safetyCode acro
   assert.equal(code1, code2)
 })
 
-test('DeviceIdentityStore: preserves safetyCode and signalingUrl when identity is regenerated', async () => {
+test('DeviceIdentityStore: purges legacy safetyCode and preserves signalingUrl when identity is regenerated', async () => {
   const kv = new MemoryStore()
   // 预置一份身份字段残缺但含配置的旧数据，触发重新生成身份
   kv.set('remote_assist_device_identity_v1', {
@@ -128,11 +128,11 @@ test('DeviceIdentityStore: preserves safetyCode and signalingUrl when identity i
   const store = new DeviceIdentityStore({ kvStore: kv })
   const identity = await store.getOrCreate()
   assert.ok(identity.deviceCode)
-  assert.equal(store.getSafetyCode(), '654321')
+  assert.equal(kv.get('remote_assist_device_identity_v1').safetyCode, undefined)
   assert.equal(store.getSignalingUrl(), 'ws://custom.example:9000')
 })
 
-test('DeviceIdentityStore: round-trips identity when safeStorage is unavailable', async () => {
+test('DeviceIdentityStore: uses an ephemeral identity when safeStorage is unavailable', async () => {
   const kv = new MemoryStore()
   const store1 = new DeviceIdentityStore({ kvStore: kv })
   const id1 = await store1.getOrCreate()
@@ -140,7 +140,7 @@ test('DeviceIdentityStore: round-trips identity when safeStorage is unavailable'
   const store2 = new DeviceIdentityStore({ kvStore: kv })
   const id2 = await store2.getOrCreate()
 
-  assert.equal(id1.deviceCode, id2.deviceCode)
-  assert.equal(id1.publicKey, id2.publicKey)
+  assert.notEqual(id1.publicKey, id2.publicKey)
+  assert.equal(kv.has('remote_assist_device_identity_v1'), false)
 })
 

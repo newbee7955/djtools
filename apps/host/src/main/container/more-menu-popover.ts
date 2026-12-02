@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type IpcMainEvent } from 'electron'
+import { join } from 'node:path'
 
 export interface PopoverPluginItem {
   id: string
@@ -23,6 +24,7 @@ export class MoreMenuPopoverManager {
   private hideTimeout: NodeJS.Timeout | null = null
   private isVisible = false
   private ipcRegistered = false
+  private shownPlugins = new Map<string, PopoverPluginItem>()
 
   public static getInstance(): MoreMenuPopoverManager {
     if (!MoreMenuPopoverManager.instance) {
@@ -53,8 +55,10 @@ export class MoreMenuPopoverManager {
       hasShadow: false,
       show: false,
       webPreferences: {
-        contextIsolation: false,
-        nodeIntegration: true
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        preload: join(__dirname, '../preload/moreMenu.cjs')
       }
     })
 
@@ -63,6 +67,7 @@ export class MoreMenuPopoverManager {
       <html>
       <head>
         <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'">
         <style>
           * { box-sizing: border-box; margin: 0; padding: 0; }
           html, body {
@@ -240,6 +245,8 @@ export class MoreMenuPopoverManager {
             cursor: pointer;
             transition: opacity 0.15s;
           }
+          .empty { font-size: 11px; text-align: center; padding: 20px; color: #94a3b8; }
+          .footer-link { border: 0; background: transparent; }
           .footer-link:hover { text-decoration: underline; opacity: 0.85; }
         </style>
       </head>
@@ -255,103 +262,15 @@ export class MoreMenuPopoverManager {
           </div>
           <div class="list" id="list"></div>
           <div class="footer">
-            <a href="javascript:void(0)" class="footer-link" onclick="ipcRenderer.send('popover:action', { action: 'select', pluginId: 'market' })">浏览插件市场 →</a>
+            <button id="market" class="footer-link">浏览插件市场 →</button>
           </div>
         </div>
-        <script>
-          const { ipcRenderer } = require('electron');
-
-          document.body.addEventListener('mouseenter', () => {
-            ipcRenderer.send('popover:mouse-enter');
-          });
-          document.body.addEventListener('mouseleave', () => {
-            ipcRenderer.send('popover:mouse-leave');
-          });
-
-          function getEmoji(plugin) {
-            if (plugin.icon && !plugin.icon.includes('/')) return plugin.icon;
-            const id = plugin.id || '';
-            if (id.includes('douyin')) return '🎵';
-            if (id.includes('bilibili')) return '📺';
-            if (id.includes('markdown')) return '📝';
-            if (id.includes('notepad')) return '🗒️';
-            if (id.includes('clipboard')) return '📋';
-            if (id.includes('browser')) return '🌐';
-            if (id.includes('samba')) return '🗄️';
-            if (id.includes('dev-toys') || id.includes('devtoys')) return '🛠️';
-            if (id.includes('ocr')) return '🔍';
-            if (id.includes('media-converter') || id.includes('convert')) return '🎬';
-            if (id.includes('album') || id.includes('photo')) return '📸';
-            if (id.includes('image-editor')) return '🎨';
-            return '🧩';
-          }
-
-          ipcRenderer.on('popover:render', (_, data) => {
-            const { plugins, activeTab, theme } = data;
-            const card = document.getElementById('card');
-            card.className = 'card theme-' + (theme || 'dark');
-
-            document.getElementById('count').textContent = plugins ? plugins.length : 0;
-            const listEl = document.getElementById('list');
-            listEl.innerHTML = '';
-
-            if (!plugins || plugins.length === 0) {
-              listEl.innerHTML = '<div style="font-size: 11px; text-align: center; padding: 20px 0; color: #94a3b8;">暂无未置顶插件</div>';
-              return;
-            }
-
-            plugins.forEach(p => {
-              const item = document.createElement('div');
-              const isActive = activeTab === p.id;
-              const isDisabled = p.enabled === false;
-              item.className = 'item' + (isActive ? ' active' : '') + (isDisabled ? ' disabled' : '');
-
-              item.onclick = () => {
-                ipcRenderer.send('popover:action', { action: 'select', pluginId: p.id });
-              };
-
-              const emoji = getEmoji(p);
-              item.innerHTML = \`
-                <div class="item-info">
-                  <span class="item-emoji">\${emoji}</span>
-                  <span class="item-name">\${p.name}</span>
-                  \${isDisabled ? '<span class="tag tag-disabled">已禁用</span>' : ''}
-                  \${p.isDev ? '<span class="tag tag-dev">开发</span>' : ''}
-                </div>
-                <div class="actions">
-                  <button class="action-btn" title="\${isDisabled ? '启用插件' : '禁用插件'}">\${isDisabled ? '▶️' : '⏸️'}</button>
-                  <button class="action-btn pin" title="置顶到主侧边栏">📌</button>
-                  \${!p.isDev ? '<button class="action-btn uninstall" title="卸载插件">🗑️</button>' : ''}
-                </div>
-              \`;
-
-              const btns = item.querySelectorAll('.action-btn');
-              // toggle enable button
-              btns[0].onclick = (e) => {
-                e.stopPropagation();
-                ipcRenderer.send('popover:action', { action: 'toggle', pluginId: p.id, enabled: isDisabled });
-              };
-              // pin button
-              btns[1].onclick = (e) => {
-                e.stopPropagation();
-                ipcRenderer.send('popover:action', { action: 'pin', pluginId: p.id });
-              };
-              // uninstall button
-              if (btns[2]) {
-                btns[2].onclick = (e) => {
-                  e.stopPropagation();
-                  ipcRenderer.send('popover:action', { action: 'uninstall', pluginId: p.id, name: p.name });
-                };
-              }
-
-              listEl.appendChild(item);
-            });
-          });
-        </script>
       </body>
       </html>
     `
 
+    this.popoverWin.webContents.on('will-navigate', event => event.preventDefault())
+    this.popoverWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     this.popoverWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
 
     this.mainWindow.on('move', () => this.hide())
@@ -364,15 +283,25 @@ export class MoreMenuPopoverManager {
     if (this.ipcRegistered) return
     this.ipcRegistered = true
 
-    ipcMain.on('popover:mouse-enter', () => {
+    const isMenu = (event: IpcMainEvent) => {
+      const wc = this.popoverWin?.webContents
+      return Boolean(wc && !wc.isDestroyed() && event.sender === wc && event.senderFrame === wc.mainFrame)
+    }
+    ipcMain.on('popover:mouse-enter', event => {
+      if (!isMenu(event)) return
       this.cancelHide()
     })
 
-    ipcMain.on('popover:mouse-leave', () => {
+    ipcMain.on('popover:mouse-leave', event => {
+      if (!isMenu(event)) return
       this.scheduleHide(220)
     })
 
-    ipcMain.on('popover:action', (_, data) => {
+    ipcMain.on('popover:action', (event, data) => {
+      if (!isMenu(event) || !data || !['select', 'toggle', 'pin', 'uninstall'].includes(data.action)) return
+      const plugin = this.shownPlugins.get(data.pluginId)
+      if (!plugin && !(data.action === 'select' && data.pluginId === 'market')) return
+      if (data.action === 'uninstall' && plugin?.isDev) return
       if (!this.mainWindow || this.mainWindow.isDestroyed()) return
       if (data.action === 'select') {
         this.hide()
@@ -392,6 +321,7 @@ export class MoreMenuPopoverManager {
     this.cancelHide()
 
     const { top, left, plugins, activeTab, theme } = params
+    this.shownPlugins = new Map(plugins.map(p => [p.id, p]))
     const mainBounds = this.mainWindow.getBounds()
     const screenX = mainBounds.x + left
     const popoverHeight = Math.min(380, Math.max(140, 80 + plugins.length * 42))

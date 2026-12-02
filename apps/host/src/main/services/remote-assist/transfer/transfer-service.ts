@@ -3,6 +3,7 @@
  */
 
 import path from 'node:path'
+import { transferPolicy } from '../session-grant.ts'
 import { ensureDir } from './transfer-fs.ts'
 import { ClipboardBridge } from './clipboard-bridge.ts'
 import { TransferSession, type FrameTransport, type TransferPolicy, type TransferState } from './transfer-session.ts'
@@ -48,7 +49,10 @@ function resolveStagingRoot(): string {
 export class TransferService {
   private receiveDir: string
   private stagingRoot: string
-  private policy: TransferPolicy = { receiveFiles: true, clipboard: { text: true, image: true, file: true } }
+  private policy = transferPolicy()
+  private incomingGrant = transferPolicy()
+  private outgoingGrant = transferPolicy()
+  private sessionId = ''
   private clipboard: ClipboardBridge
   private session: TransferSession | null = null
   private listeners = new Set<(e: TransferEvent) => void>()
@@ -83,14 +87,7 @@ export class TransferService {
   }
 
   public setPolicy(policy: TransferPolicy): void {
-    this.policy = {
-      receiveFiles: Boolean(policy.receiveFiles),
-      clipboard: {
-        text: Boolean(policy.clipboard?.text),
-        image: Boolean(policy.clipboard?.image),
-        file: Boolean(policy.clipboard?.file)
-      }
-    }
+    this.policy = transferPolicy(policy, this.incomingGrant)
     this.session?.setPolicy(this.policy)
     this.session?.broadcastPolicy()
   }
@@ -109,14 +106,20 @@ export class TransferService {
     return this.session ? this.session.isOutgoingAllowed() : this.outgoingAllowed
   }
 
-  public attach(transport: FrameTransport, sessionId: string): TransferSession {
+  public attach(transport: FrameTransport, sessionId: string, approvedIncoming?: TransferPolicy, approvedOutgoing?: TransferPolicy): TransferSession {
+    const reconnect = this.sessionId === sessionId
     this.detach()
+    this.sessionId = sessionId
+    this.incomingGrant = transferPolicy(approvedIncoming)
+    this.outgoingGrant = transferPolicy(approvedOutgoing)
+    this.policy = reconnect ? transferPolicy(this.policy, this.incomingGrant) : transferPolicy(this.incomingGrant)
     const session = new TransferSession({
       transport,
       receiveDir: this.receiveDir,
-      stagingDir: path.join(this.stagingRoot, sessionId),
+      stagingDir: this.stagingRoot,
       clipboard: this.clipboard
     })
+    session.setOutgoingPolicy(this.outgoingGrant)
     session.setPolicy(this.policy)
     // 重新 attach 时继承当前外发闸门（仅查看会话必须保持禁止发送）
     session.setOutgoingAllowed(this.outgoingAllowed)
@@ -134,17 +137,13 @@ export class TransferService {
       if (this.clipboard.writeImage(png)) this.emit({ type: 'clipboard-applied', kind: 'image' })
     })
     this.session = session
-    this.startClipboardWatcher(session)
+    if (Object.values(this.outgoingGrant.clipboard).some(Boolean)) this.startClipboardWatcher(session)
     return session
   }
 
   public detach(): void {
     this.clipboard.stop()
     if (this.session) {
-      // TransferSession.dispose() cleans exactly this session's own staging dir
-      // (path.join(stagingRoot, sessionId)). Do NOT recursively delete the whole
-      // stagingRoot here: on a fast re-attach that in-flight delete could race the
-      // new session's staging files and silently lose inbound data.
       this.session.dispose()
       this.session = null
     }
@@ -176,7 +175,7 @@ export class TransferService {
     this.clipboard.start((snap) => {
       // 轮询回调运行在 setInterval 内：任何异常都必须就地吞掉，绝不能逃逸成未捕获异常
       try {
-        const policy = this.policy
+        const policy = this.outgoingGrant
         if (snap.kind === 'text' && policy.clipboard.text && snap.text) {
           session.sendClipboardText(snap.text)
         } else if (snap.kind === 'image' && policy.clipboard.image && snap.png) {
@@ -191,7 +190,7 @@ export class TransferService {
       } catch (err) {
         console.warn('[remote-assist] clipboard watcher failed', err)
       }
-    })
+    }, this.outgoingGrant.clipboard)
   }
 
   private emit(event: TransferEvent): void {

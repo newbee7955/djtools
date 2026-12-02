@@ -3,7 +3,7 @@
  */
 
 import fs from 'node:fs/promises'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { constants, createReadStream, createWriteStream } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { isSafeRelPath, resolveWithinRoot } from './transfer-protocol.ts'
@@ -118,8 +118,8 @@ export class PartWriter {
 
   private constructor(targetPath: string) {
     this.targetPath = targetPath
-    this.partPath = `${targetPath}.doujiao.part`
-    this.stream = createWriteStream(this.partPath)
+    this.partPath = path.join(path.dirname(targetPath), crypto.randomUUID() + '.doujiao.part')
+    this.stream = createWriteStream(this.partPath, { flags: 'wx' })
   }
 
   static async open(targetDir: string, relPath: string): Promise<PartWriter> {
@@ -199,7 +199,7 @@ export class PartWriter {
     })
   }
 
-  async finalize(): Promise<string> {
+  async finalize(expectedDigest?: string): Promise<string> {
     if (this.streamError) throw this.streamError
     await new Promise<void>((resolve, reject) => {
       let settled = false
@@ -227,7 +227,16 @@ export class PartWriter {
     })
     if (this.streamError) throw this.streamError
     this.finished = true
-    await fs.rename(this.partPath, this.targetPath)
+    if (expectedDigest && await sha256File(this.partPath) !== expectedDigest) throw new Error('checksum mismatch')
+    // Link publishes a verified file atomically and refuses to replace another receive or an existing document.
+    try {
+      await fs.link(this.partPath, this.targetPath)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOTSUP' && code !== 'EPERM' && code !== 'ENOSYS') throw err
+      await fs.copyFile(this.partPath, this.targetPath, constants.COPYFILE_EXCL)
+    }
+    await fs.unlink(this.partPath)
     return this.targetPath
   }
 

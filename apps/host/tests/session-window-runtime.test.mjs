@@ -2,20 +2,24 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
+import { build } from 'esbuild'
+import { fileURLToPath } from 'node:url'
 
 const read = (relativeUrl) => readFile(new URL(relativeUrl, import.meta.url), 'utf8')
 
 test('session window embedded script executes without ReferenceError in simulated WebRTC lifecycle', async () => {
-  const runtime = await read('../src/main/container/remote-assist-session-runtime.js')
+  const bundled = await build({entryPoints:[fileURLToPath(new URL('../src/renderer/remote-assist/session.js',import.meta.url))],
+    bundle:true,format:'iife',globalName:'Ra',write:false})
+  const runtime = bundled.outputFiles[0].text
 
   for (const isCtrl of [true, false]) {
-    const script = 'window.__RA_SESSION__ = ' + JSON.stringify({
+    const script = runtime + '\nconst live = Ra.startSession(' + JSON.stringify({
       isController: isCtrl,
       permission: 'control',
       clipboardEnabled: true,
       iceMode: 'auto',
       iceServers: []
-    }) + ';\n' + runtime
+    }) + ');'
 
     const signalCallbacks = []
     const mockElement = {
@@ -81,6 +85,7 @@ test('session window embedded script executes without ReferenceError in simulate
         addEventListener: () => {},
         removeEventListener: () => {},
         remoteAssistSession: {
+          armDisplayCapture: async()=>true,
           onSignal: (cb) => { signalCallbacks.push(cb) },
           sendSignal: () => {},
           sendInput: () => {},
@@ -188,7 +193,7 @@ test('session window embedded script executes without ReferenceError in simulate
         reports.set('r', { candidateType: 'host' })
         reports.set('c', { type: 'codec', mimeType: 'video/H264', id: 'c' })
         reports.set('in', {
-          type: 'inbound-rtp',
+          type: isCtrl ? 'inbound-rtp' : 'outbound-rtp',
           kind: 'video',
           framesDecoded: 10,
           totalProcessingDelay: 0.12,
@@ -196,7 +201,7 @@ test('session window embedded script executes without ReferenceError in simulate
           codecId: 'c'
         })
         instancePC.getStats = async () => reports
-        const check = vm.runInContext('typeof checkConnectionMode === "function" ? checkConnectionMode : null', context)
+        const check = vm.runInContext('live.checkConnectionMode', context)
         assert.equal(typeof check, 'function')
         await check()
         assert.match(mockElement.innerText, /P2P/)

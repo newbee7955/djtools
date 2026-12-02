@@ -4,6 +4,7 @@
  */
 
 import crypto from 'node:crypto'
+import { registrationMessage, validChallenge, verifyProof } from './wire-auth.ts'
 
 /** 注册报文允许的最大时钟偏移 */
 export const MAX_REGISTER_CLOCK_SKEW_MS = 5 * 60 * 1000
@@ -30,32 +31,6 @@ export function deriveDeviceCodeFromPublicKey(publicKeyBase64: string): string {
   return `${raw.slice(0, 3)} ${raw.slice(3, 6)} ${raw.slice(6, 9)}`
 }
 
-/**
- * 校验注册签名: Ed25519 签名内容为 `${deviceCode}:${timestamp}`
- */
-export function verifyRegisterSignature(params: {
-  deviceCode: string
-  publicKeyBase64: string
-  timestamp: number
-  sigBase64: string
-}): boolean {
-  const { deviceCode, publicKeyBase64, timestamp, sigBase64 } = params
-  if (!deviceCode || !publicKeyBase64 || !sigBase64 || !Number.isFinite(timestamp)) {
-    return false
-  }
-  try {
-    const key = crypto.createPublicKey({
-      key: Buffer.from(publicKeyBase64, 'base64'),
-      format: 'der',
-      type: 'spki'
-    })
-    const payload = Buffer.from(`${deviceCode}:${timestamp}`, 'utf8')
-    return crypto.verify(null, payload, key, Buffer.from(sigBase64, 'base64'))
-  } catch {
-    return false
-  }
-}
-
 export interface RegisterIdentity {
   deviceCode: string
   publicKey?: string
@@ -67,7 +42,7 @@ export interface RegisterIdentity {
 /**
  * 完整校验注册报文: 设备代码格式 + 签名有效性 + 公钥派生的设备代码与声明一致
  */
-export function verifyRegisterIdentity(identity: RegisterIdentity): { ok: boolean; reason?: string } {
+export function verifyRegisterIdentity(identity: RegisterIdentity, challenge: string): { ok: boolean; reason?: string } {
   const { deviceCode, publicKey, sig, timestamp } = identity
 
   if (!isValidDeviceCode(deviceCode)) {
@@ -85,7 +60,7 @@ export function verifyRegisterIdentity(identity: RegisterIdentity): { ok: boolea
   if (Math.abs(Date.now() - timestamp) > MAX_REGISTER_CLOCK_SKEW_MS) {
     return { ok: false, reason: 'STALE_TIMESTAMP' }
   }
-  if (!verifyRegisterSignature({ deviceCode, publicKeyBase64: publicKey, timestamp, sigBase64: sig })) {
+  if (!validChallenge(challenge) || !verifyProof(registrationMessage(deviceCode, timestamp, challenge), publicKey, sig)) {
     return { ok: false, reason: 'BAD_SIGNATURE' }
   }
 

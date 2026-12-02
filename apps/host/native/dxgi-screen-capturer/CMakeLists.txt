@@ -14,7 +14,5 @@ target_link_libraries(doujiao-dxgi-capturer PRIVATE
     d3d11 
     dxgi 
     user32 
-    gdi32 
-    ws2_32 
-    advapi32
+    d3dcompiler
 )

@@ -423,13 +423,11 @@ const sdk: DoujiaoSDK = {
     setPreferredFps: (fps: number) => ipcRenderer.invoke('plugin:remote-assist:set-preferred-fps', fps),
     requestSession: (targetDeviceCode: string, permission: RemoteAssistPermission, safetyCode?: string) =>
       ipcRenderer.invoke('plugin:remote-assist:request-session', targetDeviceCode, permission, safetyCode),
-    respondToSession: (requestId: string, decision: 'view' | 'control' | 'deny') =>
-      ipcRenderer.invoke('plugin:remote-assist:respond-to-session', requestId, decision),
     disconnect: (sessionId: string) =>
       ipcRenderer.invoke('plugin:remote-assist:disconnect', sessionId),
     transfer: {
       getSettings: () => ipcRenderer.invoke('plugin:remote-assist:transfer:get-settings'),
-      setReceiveDir: (dir: string) => ipcRenderer.invoke('plugin:remote-assist:transfer:set-receive-dir', dir),
+      setReceiveDir: () => ipcRenderer.invoke('plugin:remote-assist:transfer:set-receive-dir'),
       setPolicy: (policy: any) => ipcRenderer.invoke('plugin:remote-assist:transfer:set-policy', policy),
       sendPaths: (paths: string[]) => ipcRenderer.invoke('plugin:remote-assist:transfer:send-paths', paths),
       chooseAndSend: () => ipcRenderer.invoke('plugin:remote-assist:transfer:choose-and-send'),

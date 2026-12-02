@@ -1,4 +1,5 @@
-import { app, BrowserWindow, globalShortcut, Notification } from 'electron'
+import { requestRemoteConsent, cancelRemoteConsent } from './container/remote-consent'
+import { app, BrowserWindow, globalShortcut } from 'electron'
 import { join } from 'path'
 import { execSync } from 'child_process'
 import log from 'electron-log'
@@ -179,47 +180,34 @@ app.whenReady().then(async () => {
 
   RemoteAssistService.getInstance().onEvent((event) => {
     if (event.type === 'incoming-request') {
-      const trayManager = AppTrayManager.getInstance()
-
-      // 1. 弹出系统原生通知
-      try {
-        if (Notification.isSupported()) {
-          const notif = new Notification({
-            title: '收到远程协助请求',
-            body: `${event.fromDisplayName || '远端设备'} (${event.fromDeviceCode}) 请求控制您的电脑`,
-            icon: trayManager.getTrayIconPath()
-          })
-          notif.on('click', () => {
-            trayManager.showWindow()
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('host:navigate', 'remote-assist')
-            }
-          })
-          notif.show()
-        }
-      } catch (err) {
-        console.error('[RemoteAssist] 弹出系统通知失败:', err)
-      }
-
-      // 2. 唤醒并置前主窗口，并自动跳转到 remote-assist 插件页面显示授权确认弹窗
-      trayManager.showWindow()
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('host:navigate', 'remote-assist')
-      }
+      AppTrayManager.getInstance().showWindow()
+      void requestRemoteConsent(mainWindow, {
+        peer: event.fromDisplayName + ' (' + event.fromDeviceCode + ')',
+        permission: event.permission, shareDisplay: true, paired: event.safetyCodeMatched === true
+      }).then(grant => RemoteAssistService.getInstance().respondToSession(event.requestId, grant?.permission ?? 'deny', grant ?? undefined))
+        .catch(() => RemoteAssistService.getInstance().respondToSession(event.requestId, 'deny'))
     }
 
     if (event.type === 'session-state') {
       const status = event.status
+      if (status.phase === 'idle') cancelRemoteConsent()
       const isActive = status.phase === 'connecting' || status.phase === 'connected'
       AppTrayManager.getInstance().updateRemoteAssistState(isActive)
 
       if (isActive && !activeSessionWindow) {
+        const grant = RemoteAssistService.getInstance().getSessionGrant(status.sessionId)
+        if (!grant || (status.role === 'controlled' && !grant.approvedDisplayId)) {
+          void RemoteAssistService.getInstance().disconnect('consent-required')
+          return
+        }
         activeSessionWindow = new RemoteAssistSessionWindow({
           role: status.role,
           sessionId: status.sessionId,
           permission: status.permission,
           peerDeviceCode: status.peerDeviceCode,
-          safetyCode: status.safetyCode,
+          approvedDisplayId: grant.approvedDisplayId,
+          transferPolicy: grant.incoming,
+          outgoingTransferPolicy: grant.outgoing,
           iceServers: RemoteAssistService.getInstance().getIceServers(),
           service: RemoteAssistService.getInstance(),
           onDestroy: () => {

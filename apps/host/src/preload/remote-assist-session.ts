@@ -16,7 +16,7 @@ ipcRenderer.on('remote-assist:session:signal', (_: any, envelope: any) => {
       console.error('[RemoteAssistSession] 信令回调执行错误:', err)
     }
   } else {
-    signalQueue.push(envelope)
+    if (signalQueue.length < 256) signalQueue.push(envelope)
   }
 })
 
@@ -84,9 +84,11 @@ const sessionApi = {
     ipcRenderer.send('remote-assist:session:set-preferred-fps', fps)
   },
 
-  getDxgiPort: (): Promise<number | null> => {
-    return ipcRenderer.invoke('remote-assist:session:get-dxgi-port')
-  },
+  armDisplayCapture: ():Promise<boolean> => ipcRenderer.invoke('remote-assist:session:arm-display'),
+  readDxgiFrame: (profile: {width:number; height:number; fps:number}) =>
+    ipcRenderer.invoke('remote-assist:session:dxgi-frame', profile),
+  stopDxgi: () => ipcRenderer.send('remote-assist:session:stop-dxgi'),
+  releaseInput: (seq:number) => ipcRenderer.send('remote-assist:session:release-input',seq),
 
   transfer: {
     // 主进程 -> 渲染进程：把要发送到对端的帧交给 DataChannel
@@ -98,9 +100,10 @@ const sessionApi = {
     // 渲染进程 -> 主进程：DataChannel 收到的帧回传
     sendIncomingChunk: (bytes: Uint8Array) => ipcRenderer.send('remote-assist:transfer:incoming-chunk', bytes),
     // 通道就绪/关闭与背压上报
-    notifyReady: () => ipcRenderer.send('remote-assist:transfer:ready'),
+    notifyReady: (maxSize:number) => ipcRenderer.send('remote-assist:transfer:ready',maxSize),
     notifyClosed: () => ipcRenderer.send('remote-assist:transfer:closed'),
-    reportBackpressure: (bufferedAmount: number) => ipcRenderer.send('remote-assist:transfer:backpressure', bufferedAmount),
+    reportBackpressure: (bufferedAmount:number, accepted = 0) => ipcRenderer.send('remote-assist:transfer:backpressure',bufferedAmount,accepted),
+    markInteraction: () => ipcRenderer.send('remote-assist:transfer:interaction'),
     // UI 事件
     onState: (cb: (state: any) => void) => {
       const handler = (_: any, state: any) => cb(state)

@@ -70,6 +70,7 @@ function resolveNativeImage(injected?: NativeImageLike): NativeImageLike | null 
 export class ClipboardBridge {
   private clipboard: ClipboardLike | null
   private nativeImage: NativeImageLike | null
+  private kinds = { text: true, image: true, file: true }
   private pollIntervalMs: number
   private timer: any = null
   private lastHash: string | null = null
@@ -82,7 +83,8 @@ export class ClipboardBridge {
     this.pollIntervalMs = options.pollIntervalMs ?? 700
   }
 
-  public start(onChange: (snap: ClipboardSnapshot) => void): void {
+  public start(onChange: (snap: ClipboardSnapshot) => void, kinds = { text: true, image: true, file: true }): void {
+    this.kinds = kinds
     // 先复位（stop 会清空 onChange），再注册回调并记录基线，否则回调会被 stop 清掉
     this.stop()
     this.onChange = onChange
@@ -123,18 +125,18 @@ export class ClipboardBridge {
   public read(): ClipboardSnapshot | null {
     if (!this.clipboard) return null
     try {
-      const files = decodeFileNameW(this.clipboard.readBuffer(FILENAME_W))
+      const files = this.kinds.file ? decodeFileNameW(this.clipboard.readBuffer(FILENAME_W)) : []
       if (files.length > 0) {
         return { kind: 'files', files, hash: crypto.createHash('sha256').update(files.join('|')).digest('hex') }
       }
-      const image = this.clipboard.readImage()
+      const image = this.kinds.image ? this.clipboard.readImage() : undefined
       if (image && !image.isEmpty()) {
         const png = image.toPNG()
         if (png.length > 0) {
           return { kind: 'image', png: new Uint8Array(png), hash: crypto.createHash('sha256').update(png).digest('hex') }
         }
       }
-      const text = this.clipboard.readText()
+      const text = this.kinds.text ? this.clipboard.readText() : undefined
       if (text) {
         return { kind: 'text', text, hash: this.hashText(text) }
       }

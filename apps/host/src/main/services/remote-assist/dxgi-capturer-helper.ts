@@ -1,201 +1,105 @@
-/**
- * Windows 原生 DXGI 屏幕采集辅助进程宿主包装器 (DXGI Capturer Helper)
- * 通过管道与 doujiao-dxgi-capturer.exe 进行生命周期管理与端口协商
- */
-
-import { spawn, type ChildProcess } from 'node:child_process'
-import path from 'node:path'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EventEmitter } from 'node:events'
 
-const __currentDir = typeof __dirname !== 'undefined'
-  ? __dirname
-  : path.dirname(fileURLToPath(import.meta.url))
-
-export interface DxgiCapturerOptions {
-  helperPath?: string
-  spawnHelper?: () => any
-}
-
-export interface DxgiStartOptions {
-  fps?: number
-  displayIndex?: number
-}
+const directory = typeof __dirname === 'string' ? __dirname : path.dirname(fileURLToPath(import.meta.url))
+const MAGIC = 0x32474a44
+const HEADER = 32
+export interface CaptureProfile {width:number; height:number; fps:number}
+export interface NativeFrame {width:number; height:number; dropped:number; cursor:number; timestamp:number; pixels:Uint8Array}
+interface Pending {resolve:(frame: NativeFrame)=>void; reject:(error:Error)=>void; timer:ReturnType<typeof setTimeout>}
 
 export class DxgiCapturerHelper {
-  private helperPath: string
-  private spawnHelper?: () => any
-  private child: ChildProcess | null = null
-  private started = false
-  private port: number | null = null
-  private emitter = new EventEmitter()
-  private stdoutBuffer = ''
+  private child: ChildProcessWithoutNullStreams | null = null
+  private token = ''
+  private pending: Pending | null = null
+  private header = Buffer.alloc(HEADER)
+  private headerBytes = 0
+  private pixels: Buffer | null = null
+  private pixelBytes = 0
+  private readonly helperPath: string
+  private readonly spawnHelper?: () => ChildProcessWithoutNullStreams
 
-  constructor(options: DxgiCapturerOptions = {}) {
+  constructor(options: {helperPath?:string; spawnHelper?:()=>ChildProcessWithoutNullStreams} = {}) {
     this.spawnHelper = options.spawnHelper
-    this.helperPath = options.helperPath || this.resolveDefaultHelperPath()
+    const name = 'doujiao-dxgi-capturer.exe'
+    const candidates = [process.resourcesPath && path.join(process.resourcesPath,'bin',name),
+      path.resolve(directory,'../../native/dxgi-screen-capturer/bin',name),
+      path.resolve(process.cwd(),'apps/host/native/dxgi-screen-capturer/bin',name),
+      path.resolve(process.cwd(),'native/dxgi-screen-capturer/bin',name)]
+    this.helperPath = options.helperPath || candidates.find(p=>p && fs.existsSync(p)) || name
   }
 
-  private resolveDefaultHelperPath(): string {
-    const candidates = [
-      // Production packaged path
-      typeof process !== 'undefined' && (process as any).resourcesPath
-        ? path.join((process as any).resourcesPath, 'bin', 'doujiao-dxgi-capturer.exe')
-        : '',
-      // From out/main or dist directory
-      path.resolve(__currentDir, '../../native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe'),
-      // From src/main/services/remote-assist
-      path.resolve(__currentDir, '../../../native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe'),
-      // Relative from repo root cwd
-      path.resolve(process.cwd(), 'apps/host/native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe'),
-      // Relative from apps/host cwd
-      path.resolve(process.cwd(), 'native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe')
-    ].filter(Boolean)
-
-    for (const p of candidates) {
-      if (fs.existsSync(p)) {
-        return p
-      }
-    }
-    return candidates[0] || 'doujiao-dxgi-capturer.exe'
+  async start(point: {x:number;y:number}): Promise<void> {
+    if (this.child) throw new Error('capture already started')
+    if (!Number.isInteger(point?.x) || !Number.isInteger(point?.y)) throw new Error('display selection required')
+    const child = this.spawnHelper ? this.spawnHelper() : spawn(this.helperPath,[],{stdio:'pipe',windowsHide:true})
+    this.child = child
+    this.token = randomBytes(32).toString('hex')
+    child.stdout.on('data',(chunk:Buffer)=>{ if (this.child === child) this.onData(chunk) })
+    const failed = () => { if (this.child === child) void this.stop() }
+    child.on('error',failed)
+    child.on('exit',failed)
+    child.stdin.on('error',failed)
+    child.stderr.resume()
+    await this.command('HELLO ' + this.token + ' ' + point.x + ' ' + point.y, true)
   }
 
-  public isStarted(): boolean {
-    return this.started && this.child !== null && this.port !== null
+  async readFrame(profile:CaptureProfile): Promise<NativeFrame> {
+    const {width,height,fps} = profile
+    if (![width,height].every(n=>Number.isInteger(n) && n >= 0 && n <= 8192) ||
+        ![15,30,60].includes(fps)) throw new Error('invalid capture profile')
+    return this.command(['FRAME',this.token,width,height,fps].join(' '),false)
   }
 
-  public getPort(): number | null {
-    return this.port
-  }
-
-  public async start(options: DxgiStartOptions = {}): Promise<number | null> {
-    if (this.started) {
-      await this.stop()
-    }
-
-    const fps = options.fps && options.fps > 0 ? options.fps : 60
-    const displayIndex = options.displayIndex !== undefined ? options.displayIndex : 0
-
-    if (this.spawnHelper) {
-      this.child = this.spawnHelper()
-    } else {
-      if (!fs.existsSync(this.helperPath)) {
-        console.warn(`[DxgiCapturerHelper] 原生采集器未找到: ${this.helperPath}，将回退至浏览器采集`)
-        return null
-      }
-      this.child = spawn(this.helperPath, [
-        '--port', '0',
-        '--fps', String(fps),
-        '--display', String(displayIndex)
-      ], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true
-      })
-    }
-
-    if (!this.child) {
-      console.warn('[DxgiCapturerHelper] 创建原生采集进程失败')
-      return null
-    }
-
-    this.started = true
-
-    if (typeof this.child.stdin?.on === 'function') {
-      this.child.stdin.on('error', () => {
-        // Ignore EPIPE
-      })
-    }
-
-    return new Promise<number | null>((resolve) => {
-      let resolved = false
-      const timeoutTimer = setTimeout(() => {
-        if (!resolved) {
-          resolved = true
-          console.warn('[DxgiCapturerHelper] 等待采集器端口协商超时 (3000ms)，回退至浏览器采集')
-          resolve(null)
-        }
-      }, 3000)
-
-      this.child?.stdout?.on('data', (chunk: Buffer) => {
-        this.stdoutBuffer += chunk.toString('utf8')
-        const lines = this.stdoutBuffer.split('\n')
-        this.stdoutBuffer = lines.pop() || ''
-
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed) continue
-
-          try {
-            const msg = JSON.parse(trimmed)
-            if (msg.type === 'ready' && typeof msg.port === 'number') {
-              this.port = msg.port
-              this.emitter.emit('ready', this.port)
-              if (!resolved) {
-                resolved = true
-                clearTimeout(timeoutTimer)
-                console.info(`[DxgiCapturerHelper] 原生 DXGI 采集器已就绪，端口: ${this.port}`)
-                resolve(this.port)
-              }
-            } else if (msg.type === 'client-connected') {
-              this.emitter.emit('client-connected')
-            } else if (msg.type === 'client-disconnected') {
-              this.emitter.emit('client-disconnected')
-            }
-          } catch {
-            // Non-json log from helper
-          }
-        }
-      })
-
-      this.child?.stderr?.on('data', (chunk: Buffer) => {
-        console.warn(`[DxgiCapturerHelper stderr] ${chunk.toString('utf8').trim()}`)
-      })
-
-      this.child?.on('exit', (code, signal) => {
-        this.started = false
-        this.port = null
-        this.child = null
-        this.emitter.emit('exit', { code, signal })
-        if (!resolved) {
-          resolved = true
-          clearTimeout(timeoutTimer)
-          console.warn(`[DxgiCapturerHelper] 采集器提前退出 (code: ${code}, signal: ${signal})`)
-          resolve(null)
-        }
-      })
-
-      this.child?.on('error', (err) => {
-        console.error('[DxgiCapturerHelper] 采集进程错误:', err)
-        if (!resolved) {
-          resolved = true
-          clearTimeout(timeoutTimer)
-          resolve(null)
-        }
-      })
+  private command(line:string, hello:boolean):Promise<NativeFrame> {
+    if (!this.child) return Promise.reject(new Error('capture stopped'))
+    if (this.pending) return Promise.reject(new Error('capture frame in flight'))
+    this.headerBytes = this.pixelBytes = 0
+    this.pixels = null
+    return new Promise((resolve,reject)=>{
+      const timer = setTimeout(()=>void this.stop(),hello ? 2200 : 2000)
+      this.pending = {resolve,reject,timer}
+      this.child!.stdin.write(line+'\n')
     })
   }
 
-  public async stop(): Promise<void> {
-    if (!this.child) {
-      this.started = false
-      this.port = null
-      return
+  private onData(chunk:Buffer): void {
+    if (!this.pending) return
+    let offset = 0
+    if (this.headerBytes < HEADER) {
+      const count = Math.min(HEADER-this.headerBytes,chunk.length)
+      chunk.copy(this.header,this.headerBytes,0,count)
+      this.headerBytes += count
+      offset += count
+      if (this.headerBytes < HEADER) return
+      const width = this.header.readUInt32LE(8), height = this.header.readUInt32LE(12)
+      if (this.header.readUInt32LE(0) !== MAGIC || width > 8192 || height > 8192 || width*height > 16777216 ||
+          (width === 0) !== (height === 0)) { void this.stop(); return }
+      this.pixels = Buffer.allocUnsafeSlow(width*height*4)
     }
+    const pixels = this.pixels!
+    if (chunk.length-offset > pixels.length-this.pixelBytes) { void this.stop(); return }
+    this.pixelBytes += chunk.copy(pixels,this.pixelBytes,offset)
+    if (this.pixelBytes !== pixels.length) return
+    const pending = this.pending
+    clearTimeout(pending.timer)
+    this.pending = null
+    this.pixels = null
+    if (this.header.readUInt32LE(4) > 2) {pending.reject(new Error('native capture interrupted'));void this.stop();return}
+    pending.resolve({width:this.header.readUInt32LE(8),height:this.header.readUInt32LE(12),
+      dropped:this.header.readUInt32LE(16),cursor:this.header.readUInt32LE(20),
+      timestamp:Number(this.header.readBigUInt64LE(24)),pixels})
+  }
 
-    try {
-      if (this.child.stdin && !this.child.stdin.destroyed) {
-        this.child.stdin.end()
-      }
-    } catch {}
-
-    const childRef = this.child
+  async stop():Promise<void> {
+    const child = this.child
     this.child = null
-    this.started = false
-    this.port = null
-
-    try {
-      childRef.kill('SIGTERM')
-    } catch {}
+    this.token = ''
+    if (this.pending) {clearTimeout(this.pending.timer);this.pending.reject(new Error('native capture stopped'));this.pending=null}
+    this.pixels = null
+    if (child) {child.stdin.end();child.kill()}
   }
 }

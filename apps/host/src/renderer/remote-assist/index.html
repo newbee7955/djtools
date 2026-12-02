@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>豆角远程协助会话</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    .titlebar {
+      height: 40px;
+      background: #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      font-size: 13px;
+      border-bottom: 1px solid #334155;
+    }
+    .badge {
+      background: #3b82f6;
+      color: white;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .btn-disconnect {
+      background: #ef4444;
+      color: white;
+      border: none;
+      padding: 4px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .btn-disconnect:hover { background: #dc2626; }
+    .viewport {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      background: #000;
+      overflow: hidden;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      cursor: default;
+    }
+    .quality-select {
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    /* 全屏时悬浮条：顶部居中（Top Center），默认完全隐藏在屏幕顶外，鼠标滑到屏幕顶部时丝滑滑出 */
+    .fs-hud { display: none; }
+    body.fs-active .fs-hud {
+      display: flex;
+      align-items: center;
+      position: fixed;
+      top: 0;
+      left: 50%;
+      transform: translate(-50%, -100%);
+      z-index: 10000;
+      gap: 10px;
+      padding: 6px 14px 8px;
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-top: none;
+      border-radius: 0 0 10px 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+    }
+    body.fs-active .fs-hud.visible {
+      transform: translate(-50%, 0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .fs-hud button {
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #f8fafc;
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 12px;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+    }
+    .fs-hud button:hover {
+      background: rgba(51, 65, 85, 0.95);
+    }
+    /* 聊天消息单行滚动提示 */
+    .chat-panel {
+      border-bottom: 1px solid #334155;
+    }
+    #chatLog {
+      color: #cbd5e1;
+      font-family: monospace;
+    }
+    /* 传输面板状态微调 */
+    #transferStatus {
+      font-family: monospace;
+      padding: 2px 6px;
+      background: rgba(15, 23, 42, 0.6);
+      border-radius: 4px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .stats {
+      font-size: 11px;
+      color: #94a3b8;
+      pointer-events: none !important;
+      user-select: none;
+    }
+    /* 真·全屏：隐藏所有页内标题栏/面板，只保留远端画面 */
+    body.fs-active .titlebar, body.fs-active .transfer-panel, body.fs-active .chat-panel { display: none !important; }
+    /* 无全屏权限时的降级方案：把视口铺满整个窗口 */
+    body.pseudo-fs .viewport { position: fixed; inset: 0; z-index: 9999; background: #000; }
+  body:not([data-role]) { visibility:hidden }
+    body[data-role="controlled"] .controller-ui, body[data-role="controller"] .controlled-ui,
+    body[data-permission="view"] .transfer-panel, body[data-permission="view"] .chat-panel { display:none !important }
+    .controller-ui, .controlled-ui {display:contents}
+    body[data-permission="control"] video {cursor:none}
+  </style>
+</head>
+<body>
+  <section class="controller-ui">
+  <div class="titlebar">
+    <div style="display: flex; align-items: center; gap: 8px; flex: 1; overflow: hidden;">
+      <span>正在协助伙伴: <strong><span id="peerCode"></span></strong></span>
+      <span class="badge" id="permissionBadge"></span>
+      <span class="badge" id="displayBadge" hidden></span>
+      <span class="badge" id="connModeBadge" style="background: #3b82f6;">连接中...</span>
+      <span class="badge" data-clipboard style="background: #0ea5e9;">剪贴板同步关闭</span>
+      <span class="stats" id="statsBar" style="margin-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">WebRTC 握手中...</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+      <label for="qualitySelect" style="font-size: 12px; color: #94a3b8;">画质</label>
+      <select id="qualitySelect" class="quality-select" title="选择传给本机的画面分辨率">
+        <option value="native">原始</option>
+        <option value="1080p" selected>高清 1080p</option>
+        <option value="720p">流畅 720p</option>
+        <option value="540p">省流 540p</option>
+      </select>
+      <span id="qualityStatus" style="font-size:12px;color:#94a3b8;min-width:72px;"></span>
+      <label for="fpsSelect" style="font-size: 12px; color: #94a3b8;">帧率</label>
+      <select id="fpsSelect" class="quality-select" title="选择画面传输帧率">
+        <option value="60">60 FPS</option>
+        <option value="30">30 FPS</option>
+        <option value="15">15 FPS</option>
+      </select>
+      <span id="fpsStatus" style="font-size:12px;color:#94a3b8;min-width:60px;"></span>
+      <button class="btn-disconnect" id="cursorModeBtn" style="background: #334155;" title="切换光标模式：仅远端光标(默认无重影) 或 开启本地即时光标">光标: 仅远端</button>
+      <button class="btn-disconnect" id="exportDiagnostics" style="background:#334155">导出诊断</button>
+      <button class="btn-disconnect" id="fullscreenBtn" style="background: #334155;" title="全屏显示 (F11)">全屏</button>
+      <button class="btn-disconnect" id="disconnectBtn">断开连接</button>
+    </div>
+  </div>
+  <div class="transfer-panel" id="transferPanel" style="display:flex;gap:8px;align-items:center;padding:6px 12px;background:#1e293b;border-bottom:1px solid #334155;">
+    <button class="btn-disconnect" id="sendFilesBtn" style="background:#334155;">发送文件</button>
+    <span id="transferStatus" style="font-size:12px;color:#94a3b8;">就绪</span>
+    <button class="btn-disconnect" id="openFolderBtn" style="background:#334155;">打开接收文件夹</button>
+  </div>
+  <div class="chat-panel" id="chatPanel" style="display:flex;gap:6px;align-items:center;height:32px;padding:0 12px;background:#0f172a;border-bottom:1px solid #334155;">
+    <div id="chatLog" style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;"></div>
+    <input id="chatInput" placeholder="输入消息后回车" style="width:220px;background:#020617;color:#f8fafc;border:1px solid #334155;border-radius:4px;padding:3px 6px;font-size:12px;" />
+  </div>
+  <div class="fs-hud" id="fsHud">
+    <span class="stats" id="fsHudStats" style="margin-right: 6px;"></span>
+    <button id="fsHudExit">退出全屏 (Esc)</button>
+    <button id="fsHudDisconnect" style="background: rgba(153, 27, 27, 0.9);">断开连接</button>
+  </div>
+  <div class="viewport" id="viewport">
+    <video id="remoteVideo" autoplay playsinline muted></video>
+  </div>
+  </section><section class="controlled-ui">
+  <div style="padding: 20px; text-align: center;">
+    <h3>远程协助受控运行中</h3>
+    <p style="margin-top: 10px; color: #94a3b8;">此窗口在后台负责 WebRTC 桌面捕获与传输</p>
+    <p style="margin-top: 12px;"><span class="badge" data-clipboard style="background: #0ea5e9;">剪贴板同步关闭</span></p>
+  </div>
+  </section>
+
+  <script type="module" src="./entry.js"></script>
+</body>
+</html>

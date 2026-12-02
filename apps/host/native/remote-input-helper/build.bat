@@ -22,7 +22,6 @@ echo [Build] Initializing MSVC environment via %VCVARS%...
 call "%VCVARS%"
 
 cd /d "%~dp0"
-taskkill /F /IM doujiao-remote-input.exe >nul 2>&1
 if not exist "bin" mkdir "bin"
 
 echo [Build] Compiling doujiao-remote-input.exe...

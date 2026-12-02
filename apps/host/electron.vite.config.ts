@@ -30,6 +30,8 @@ export default defineConfig({
         input: {
           index: resolve('src/preload/index.ts'),
           plugin: resolve('src/preload/plugin.ts'),
+          moreMenu: resolve('src/preload/more-menu.ts'),
+          remoteConsent: resolve('src/preload/remote-consent.ts'),
           screenshot: resolve('src/preload/screenshot.ts'),
           recordingOverlay: resolve('src/preload/recording-overlay.ts'),
           remoteAssistSession: resolve('src/preload/remote-assist-session.ts')
@@ -53,7 +55,8 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          index: resolve('src/renderer/index.html')
+          index: resolve('src/renderer/index.html'),
+          remoteAssist: resolve('src/renderer/remote-assist/index.html')
         }
       }
     }

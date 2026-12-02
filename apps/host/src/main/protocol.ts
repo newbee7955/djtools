@@ -1,5 +1,5 @@
-import { protocol, net, app } from 'electron'
-import { join, normalize, resolve } from 'path'
+import { protocol, net } from 'electron'
+import { resolveChildPath } from './security/local-path.ts'
 import { pathToFileURL } from 'url'
 import { existsSync } from 'fs'
 import { PluginManager } from './plugins/plugin-manager'
@@ -42,24 +42,8 @@ export function registerPluginProtocol(): void {
       }
 
       // 定位插件根目录：通过 PluginManager 获取（支持开发环境与不可变版本指针）
-      let baseDir = PluginManager.getInstance().getActiveVersionDir(pluginId)
+      const baseDir = PluginManager.getInstance().getActiveVersionDir(pluginId)
 
-      if (!baseDir) {
-        // 兜底检查：在开发源码 plugins/ 目录定位
-        const devCandidates = [
-          resolve(app.getAppPath(), '../../plugins', pluginId, 'dist'),
-          resolve(app.getAppPath(), '../plugins', pluginId, 'dist'),
-          resolve(app.getAppPath(), 'plugins', pluginId, 'dist'),
-          resolve(process.cwd(), 'plugins', pluginId, 'dist'),
-          resolve(__dirname, '../../../../plugins', pluginId, 'dist')
-        ]
-        for (const p of devCandidates) {
-          if (existsSync(p)) {
-            baseDir = p
-            break
-          }
-        }
-      }
 
       if (!baseDir) {
         console.error(`[PluginProtocol] 找不到插件根目录: ${pluginId}`)
@@ -67,11 +51,8 @@ export function registerPluginProtocol(): void {
       }
 
       // 防范 ZipSlip 和路径逃逸
-      const resolvedPath = normalize(join(baseDir, pathname))
-      if (!resolvedPath.startsWith(normalize(baseDir))) {
-        console.warn(`[PluginProtocol] 拦截越权路径访问: ${pathname}`)
-        return new Response('Access Denied', { status: 403 })
-      }
+      let resolvedPath: string
+      try { resolvedPath = resolveChildPath(baseDir, pathname) } catch { return new Response('Access denied', { status: 403 }) }
 
       if (!existsSync(resolvedPath)) {
         return new Response('File Not Found', { status: 404 })

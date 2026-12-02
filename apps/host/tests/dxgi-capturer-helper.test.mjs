@@ -1,91 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EventEmitter } from 'node:events'
+import { spawn, spawnSync } from 'node:child_process'
 import { DxgiCapturerHelper } from '../src/main/services/remote-assist/dxgi-capturer-helper.ts'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-
-function createFakeDxgiChild(portToEmit = 54321) {
-  const emitter = new EventEmitter()
-  let stdinClosed = false
-
-  const child = {
-    stdin: {
-      write() { return true },
-      end() {
-        stdinClosed = true
-        emitter.emit('stdin-end')
-      }
-    },
-    stdout: new EventEmitter(),
-    stderr: new EventEmitter(),
-    kill() {
-      emitter.emit('exit', 0, null)
-    },
-    on: emitter.on.bind(emitter),
-    once: emitter.once.bind(emitter),
-    removeListener: emitter.removeListener.bind(emitter),
-    get isStdinClosed() {
-      return stdinClosed
-    }
-  }
-
-  // Simulate helper startup and outputting ready port
-  setTimeout(() => {
-    child.stdout.emit('data', Buffer.from(`{"type":"ready","port":${portToEmit}}\n`))
-  }, 10)
-
-  return child
-}
-
-test('DxgiCapturerHelper: successfully negotiates port and manages lifecycle', async () => {
-  const fakeChild = createFakeDxgiChild(49152)
-  const helper = new DxgiCapturerHelper({
-    spawnHelper: () => fakeChild
-  })
-
-  const port = await helper.start({ fps: 60 })
-  assert.equal(port, 49152)
-  assert.equal(helper.isStarted(), true)
-  assert.equal(helper.getPort(), 49152)
-
-  await helper.stop()
-  assert.equal(helper.isStarted(), false)
-  assert.equal(helper.getPort(), null)
-  assert.equal(fakeChild.isStdinClosed, true)
+const binary = fileURLToPath(new URL('../native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe',import.meta.url))
+const display = {x:-1000,y:500}
+test('packaged helper self-tests authentication, resizing and pointer-only updates without opening DXGI', () => {
+  const r = spawnSync(binary,['--self-test'],{encoding:'utf8'})
+  assert.equal(r.status,0,r.stderr)
+  assert.match(r.stdout,/private-pipe.*1280x720.*30fps/)
 })
-
-test('DxgiCapturerHelper: returns null gracefully when binary does not exist', async () => {
-  const helper = new DxgiCapturerHelper({
-    helperPath: 'C:\\non_existent_dir\\doujiao-dxgi-capturer.exe'
-  })
-
-  const port = await helper.start()
-  assert.equal(port, null)
-  assert.equal(helper.isStarted(), false)
+test('synthetic frames use the production private pipe, limit in-flight work, and change dimensions', async () => {
+  const helper = new DxgiCapturerHelper({spawnHelper:()=>spawn(binary,['--synthetic'],{stdio:'pipe',windowsHide:true})})
+  assert.equal(typeof helper.readFrame,'function')
+  try {
+    await helper.start(display)
+    const pending = helper.readFrame({width:1280,height:720,fps:30})
+    await assert.rejects(helper.readFrame({width:1280,height:720,fps:30}),/in.flight/)
+    const f = await pending
+    assert.equal(f.width,1280);assert.equal(f.height,720);assert.equal(f.pixels.byteLength,1280*720*4)
+    const next = await helper.readFrame({width:640,height:360,fps:15})
+    assert.equal(next.pixels.byteLength,640*360*4);assert.ok(next.timestamp > f.timestamp)
+  } finally { await helper.stop() }
 })
-
-test('DxgiCapturerHelper: successfully spawns real native binary and handshakes', async () => {
-  const realBinPath = path.resolve(__dirname, '../native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe')
-  if (!fs.existsSync(realBinPath)) {
-    console.log('[Test Skip] Real dxgi capturer binary not built at:', realBinPath)
-    return
-  }
-
-  const helper = new DxgiCapturerHelper({
-    helperPath: realBinPath
-  })
-
-  const port = await helper.start({ fps: 60 })
-  assert.equal(typeof port, 'number')
-  assert.ok(port > 0 && port < 65536)
-  assert.equal(helper.isStarted(), true)
-  assert.equal(helper.getPort(), port)
-
-  await helper.stop()
-  assert.equal(helper.isStarted(), false)
-  assert.equal(helper.getPort(), null)
+test('missing native helper results in a capture failure that the browser path can recover from',async()=>{
+  const helper=new DxgiCapturerHelper({helperPath:path.join(path.dirname(binary),'absent.exe')})
+  assert.equal(typeof helper.readFrame,'function')
+  await assert.rejects(helper.start(display))
 })

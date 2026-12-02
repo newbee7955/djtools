@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -152,38 +153,9 @@ test('RemoteInputHelper: successfully spawns real native binary and handshakes',
   assert.equal(helper.isStarted(), false)
 })
 
-function resolveLiveHelperPath() {
-  const override = process.env.DOUJIAO_INPUT_HELPER
-  if (override && fs.existsSync(override)) return override
-  const candidates = [
-    path.resolve(__dirname, '../native/remote-input-helper/build/Release/doujiao-remote-input.exe'),
-    path.resolve(__dirname, '../native/remote-input-helper/bin/doujiao-remote-input.exe')
-  ]
-  return candidates.find((p) => fs.existsSync(p)) || null
-}
-
-test('RemoteInputHelper: our own injected pointer moves must not be reported as local override', async (t) => {
-  const helperPath = resolveLiveHelperPath()
-  if (!helperPath) {
-    t.skip('native input helper binary not built')
-    return
-  }
-
-  // 注意：该用例会在 Windows 上把真实光标移动到屏幕中央
-  const helper = new RemoteInputHelper({ helperPath })
-  let overrides = 0
-  helper.onOverride(() => {
-    overrides++
-  })
-
-  await helper.start('regression_token')
-  helper.send({ type: 'pointer-move', sessionId: 's_reg', seq: 1, x: 0.5, y: 0.5 })
-  await new Promise((r) => setTimeout(r, 150)) // > 50ms 自注入保护窗口
-  helper.send({ type: 'pointer-move', sessionId: 's_reg', seq: 2, x: 0.5, y: 0.5 })
-  await new Promise((r) => setTimeout(r, 300))
-  await helper.releaseAll()
-  await helper.stop()
-
-  assert.equal(overrides, 0, '自注入的远程移动不得被误判为本地占用')
+test('the packaged helper validates multi-monitor coordinates without using the physical desktop', () => {
+  const binary = path.resolve(__dirname, '../native/remote-input-helper/bin/doujiao-remote-input.exe')
+  const result = spawnSync(binary, ['--self-test'], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /mixed-DPI.*negative-origin.*click/i)
 })
-

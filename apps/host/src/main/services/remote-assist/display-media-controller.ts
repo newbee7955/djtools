@@ -1,98 +1,44 @@
-/**
- * 远程协助受控端屏幕流捕获授权控制器 (Display Media Controller)
- * 严格限制 getDisplayMedia 请求范围，仅允许捕获用户在会话审批中明确选定的屏幕
- */
+import { desktopCapturer, session, type WebContents } from 'electron'
+import { approvedSource, BrowserCapturePermit } from './display-grant.ts'
 
-import { session, desktopCapturer } from 'electron'
+type Grant = {id?:string; permit:BrowserCapturePermit}
 
 export class DisplayMediaController {
-  private approvedSourceId: string | null = null
-  private partitionName = 'persist:remote-assist'
+  private grants = new Map<WebContents, Grant>()
 
-  constructor(partitionName: string = 'persist:remote-assist') {
-    this.partitionName = partitionName
-    this.setupHandler()
-  }
-
-  public setApprovedSourceId(sourceId: string | null): void {
-    this.approvedSourceId = sourceId
-  }
-
-  private setupHandler(): void {
-    const targetSession = session.fromPartition(this.partitionName)
-    if (!targetSession) {
-      return
-    }
-
-    if (typeof targetSession.setPermissionRequestHandler === 'function') {
-      targetSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-        const perm = permission as string
-        if (perm === 'display-capture' || perm === 'media' || perm === 'fullscreen') {
-          callback(true)
-          return
-        }
-        callback(false)
-      })
-    }
-
-    if (typeof targetSession.setPermissionCheckHandler === 'function') {
-      targetSession.setPermissionCheckHandler((_webContents, permission) => {
-        const perm = permission as string
-        return perm === 'display-capture' || perm === 'media' || perm === 'fullscreen'
-      })
-    }
-
-    if (typeof targetSession.setDisplayMediaRequestHandler !== 'function') {
-      return
-    }
-
-    targetSession.setDisplayMediaRequestHandler(async (request, callback) => {
-      let callbackDone = false
-      const safeCallback = (result: any) => {
-        if (callbackDone) return
-        callbackDone = true
-        try {
-          callback(result)
-        } catch (err) {
-          console.error('[DisplayMediaController] 回调授权结果异常:', err)
-        }
-      }
-
+  constructor(partitionName: string) {
+    const ses = session.fromPartition(partitionName)
+    ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+      const grant = this.grants.get(contents)
+      if (!grant || !details.isMainFrame || contents.mainFrame.url !== details.requestingUrl) return callback(false)
+      callback(permission === 'fullscreen' || (!!grant.id && grant.permit.permission(permission,details as Electron.MediaAccessPermissionRequest)))
+    })
+    ses.setPermissionCheckHandler((contents, permission, _origin, details) => {
+      if (!contents || !this.grants.has(contents)) return false
+      const grant = this.grants.get(contents)!
+      const kind = String(permission)
+      return kind === 'fullscreen' || (!!grant.id && grant.permit.active() &&
+        (kind==='display-capture' || (kind==='media' && details.mediaType==='unknown')))
+    })
+    ses.setDisplayMediaRequestHandler(async (request, callback) => {
+      const owner = [...this.grants.keys()].find(w => !w.isDestroyed() && w.mainFrame === request.frame)
+      const grant = owner && this.grants.get(owner)
+      if (!owner || !grant?.id || !grant.permit.take() || !request.videoRequested || request.audioRequested) return callback({})
       try {
-        const req = request as any
-        const isVideoRequested = req.videoRequested !== undefined
-          ? Boolean(req.videoRequested)
-          : (req.video !== undefined ? Boolean(req.video) : true)
-
-        if (!isVideoRequested) {
-          safeCallback({})
-          return
-        }
-
-        const sources = await desktopCapturer.getSources({ types: ['screen'] })
-        let selectedSource = sources.find((s) => s.id === this.approvedSourceId)
-
-        if (!selectedSource && sources.length > 0) {
-          // Default to primary display if specific ID not found
-          selectedSource = sources[0]
-        }
-
-        if (selectedSource) {
-          console.info(`[DisplayMediaController] 自动授权屏幕捕获: ${selectedSource.name} (${selectedSource.id})`)
-          // V1 强制禁用远程音频录制与同步传输
-          safeCallback({ video: selectedSource })
-        } else {
-          console.warn('[DisplayMediaController] 未找到可用屏幕捕获源')
-          safeCallback({})
-        }
-      } catch (err) {
-        console.error('[DisplayMediaController] 捕获源授权异常:', err)
-        safeCallback({})
-      }
+        const sources = await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:0,height:0},fetchWindowIcons:false})
+        const source = approvedSource(sources,grant.id)
+        callback(source && !owner.isDestroyed() && this.grants.get(owner)===grant && owner.mainFrame===request.frame ? {video:source} : {})
+      } catch { callback({}) }
     })
   }
-
-  public reset(): void {
-    this.approvedSourceId = null
+  arm(contents:WebContents):boolean {
+    const grant=this.grants.get(contents)
+    if (!grant?.id) return false
+    grant.permit.arm()
+    return true
+  }
+  register(contents:WebContents, displayId?:string):()=>void {
+    this.grants.set(contents,{id:displayId,permit:new BrowserCapturePermit()})
+    return () => this.grants.delete(contents)
   }
 }

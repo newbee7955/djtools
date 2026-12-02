@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { InputSeqDedupe } from '../src/main/services/remote-assist/input-seq-dedupe.ts'
 
 test('pointer-button and wheel duplicates are skipped, later seqs are kept', () => {
-  const dedupe = new InputSeqDedupe(4)
+  const dedupe = new InputSeqDedupe()
   assert.equal(dedupe.isDuplicate('pointer-button', 1), false)
   assert.equal(dedupe.isDuplicate('pointer-button', 1), true)
   assert.equal(dedupe.isDuplicate('wheel', 2), false)
@@ -11,20 +11,20 @@ test('pointer-button and wheel duplicates are skipped, later seqs are kept', () 
   assert.equal(dedupe.isDuplicate('pointer-button', 3), false)
 })
 
-test('pointer-move and key events are never treated as duplicates', () => {
+test('move and reliable input watermarks each reject repeated sequences', () => {
   const dedupe = new InputSeqDedupe()
   assert.equal(dedupe.isDuplicate('pointer-move', 9), false)
-  assert.equal(dedupe.isDuplicate('pointer-move', 9), false)
+  assert.equal(dedupe.isDuplicate('pointer-move', 9), true)
   assert.equal(dedupe.isDuplicate('key', 10), false)
-  assert.equal(dedupe.isDuplicate('key', 10), false)
+  assert.equal(dedupe.isDuplicate('key', 10), true)
 })
 
-test('oldest seqs fall out of the window and can be accepted again', () => {
-  const dedupe = new InputSeqDedupe(2)
+test('old reliable sequences never reapply within the same session', () => {
+  const dedupe = new InputSeqDedupe()
   assert.equal(dedupe.isDuplicate('pointer-button', 1), false)
   assert.equal(dedupe.isDuplicate('pointer-button', 2), false)
   assert.equal(dedupe.isDuplicate('pointer-button', 3), false)
-  assert.equal(dedupe.isDuplicate('pointer-button', 1), false)
+  assert.equal(dedupe.isDuplicate('pointer-button', 1), true)
 })
 
 test('reset clears remembered seqs', () => {

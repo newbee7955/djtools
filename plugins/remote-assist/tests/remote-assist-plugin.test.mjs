@@ -19,7 +19,7 @@ test('remote-assist UI exposes device identity, request pairing, and consent wor
 
   assert.match(app, /getDeviceInfo/)
   assert.match(app, /requestSession/)
-  assert.match(app, /respondToSession/)
+  assert.doesNotMatch(app, /respondToSession/)
   assert.match(app, /disconnect/)
   assert.match(app, /onEvent/)
   assert.match(app, /允许协助/)

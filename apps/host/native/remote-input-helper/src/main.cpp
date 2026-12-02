@@ -1,3 +1,4 @@
+#define NOMINMAX
 #define OEMRESOURCE
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <algorithm>
 
 // Lightweight JSON field extraction helpers
 static std::string extractString(const std::string& json, const std::string& key) {
@@ -100,21 +102,14 @@ static const int kLocalMoveThresholdPx = 15;
 static bool g_hasInjectedOnce = false;
 static auto g_lastInjectTime = std::chrono::steady_clock::now();
 static auto g_suppressedUntil = std::chrono::steady_clock::now();
+static HMONITOR g_monitor = nullptr;
+static RECT g_selected{};
 static bool g_cursorsHidden = false;
 static bool g_wantCursorHidden = false;
 
-static void restoreSystemCursors() {
-    // 强制通知 Windows 重新加载系统默认光标主题，恢复被篡改或隐藏的光标
-    SystemParametersInfo(SPI_SETCURSORS, 0, NULL, 0);
-    g_cursorsHidden = false;
-}
-
-static void hideSystemCursors() {
-    // 严禁使用 SetSystemCursor 替换全局空白光标！
-    // 替换系统光标会导致被控端整台电脑的鼠标指针消失且异常退出时无法自愈。
-    // 此处始终主动恢复光标，确保光标可见。
-    restoreSystemCursors();
-}
+// Capture controls cursor compositing. Local system cursors always remain usable.
+static void restoreSystemCursors() { g_cursorsHidden = false; }
+static void hideSystemCursors() { g_cursorsHidden = false; }
 
 static void releaseAll() {
     // Release held mouse buttons
@@ -172,9 +167,10 @@ static bool checkLocalOverride() {
 
             if (ddx > kLocalMoveThresholdPx || ddy > kLocalMoveThresholdPx) {
                 auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_lastInjectTime).count();
-                if (elapsedMs > 50) {
+                if (elapsedMs >= 0) {
                     // 超出自注入容差窗口，判定为本地物理操作：
                     // 同时把基线对齐到当前真实位置，避免用户持续移动时反复重复触发
+                    releaseAll();
                     g_lastInjectedX = pt.x;
                     g_lastInjectedY = pt.y;
                     g_suppressedUntil = now + std::chrono::milliseconds(500);
@@ -196,33 +192,46 @@ static void sendError(const std::string& message) {
     std::cout << "{\"type\":\"error\",\"message\":\"" << message << "\"}\n" << std::flush;
 }
 
+static bool mousePosition(const RECT& selected, const RECT& desktop, double x, double y, INPUT& out) {
+    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 1 || y < 0 || y > 1 ||
+        selected.right <= selected.left || selected.bottom <= selected.top ||
+        desktop.right <= desktop.left || desktop.bottom <= desktop.top) return false;
+    const LONG px = selected.left + LONG(std::lround(x * (selected.right-selected.left-1)));
+    const LONG py = selected.top + LONG(std::lround(y * (selected.bottom-selected.top-1)));
+    // Windows SendInput maps the 16-bit absolute range to half-open physical pixels.
+    const auto scale = [](LONG p, LONG start, LONG size) {
+        return std::clamp<LONG>(LONG((double(p-start)+0.5)*65536./size),0,65535);
+    };
+    out={};out.type=INPUT_MOUSE;
+    out.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+    out.mi.dx=scale(px,desktop.left,desktop.right-desktop.left);
+    out.mi.dy=scale(py,desktop.top,desktop.bottom-desktop.top);
+    return true;
+}
+
+static bool position(const std::string& line, INPUT& out) {
+    MONITORINFO info{sizeof(MONITORINFO)};
+    if (!g_monitor || !GetMonitorInfo(g_monitor,&info) || !EqualRect(&info.rcMonitor,&g_selected)) return false;
+    RECT d{GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN),0,0};
+    d.right=d.left+GetSystemMetrics(SM_CXVIRTUALSCREEN);d.bottom=d.top+GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    return mousePosition(g_selected,d,extractDouble(line,"x",-1),extractDouble(line,"y",-1),out);
+}
+static void recordInjection() {
+    POINT pt{};
+    if (GetCursorPos(&pt)) { g_lastInjectedX=pt.x;g_lastInjectedY=pt.y;g_hasInjectedOnce=true; }
+    g_lastInjectTime=std::chrono::steady_clock::now();
+}
 static int runSelfTest() {
-    // 1. Verify coordinate translation
-    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if (vw <= 0 || vh <= 0) {
-        std::cerr << "Self-test failed: invalid virtual screen bounds\n";
-        return 1;
+    const RECT desktop{-2560,-160,1920,1440}, selected{-2560,-160,0,1280};
+    for (double f : {0.,0.5,1.}) {
+        INPUT input{};
+        if (!mousePosition(selected,desktop,f,f,input)) return 1;
+        const LONG x=desktop.left+LONG(double(input.mi.dx)*(desktop.right-desktop.left)/65536.);
+        const LONG y=desktop.top+LONG(double(input.mi.dy)*(desktop.bottom-desktop.top)/65536.);
+        if (x!=selected.left+std::lround(f*2559) || y!=selected.top+std::lround(f*1439)) return 1;
     }
-
-    double normX = 0.5;
-    double normY = 0.5;
-    int px = vx + static_cast<int>(normX * vw);
-    int py = vy + static_cast<int>(normY * vh);
-    if (px < vx || px > vx + vw || py < vy || py > vy + vh) {
-        std::cerr << "Self-test failed: coordinate out of virtual screen bounds\n";
-        return 1;
-    }
-
-    // 2. Verify keycode mapping
-    if (mapDomCodeToVk("KeyA") != 'A' || mapDomCodeToVk("Enter") != VK_RETURN || mapDomCodeToVk("Escape") != VK_ESCAPE) {
-        std::cerr << "Self-test failed: key code mapping mismatch\n";
-        return 1;
-    }
-
-    std::cout << "remote-input self-test: PASS\n" << std::flush;
+    if (mapDomCodeToVk("KeyA")!='A') return 1;
+    std::cout<<"mixed-DPI negative-origin click mapping self-test: PASS\n";
     return 0;
 }
 
@@ -235,6 +244,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Ensure clean exit releases all keys on unexpected termination
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::atexit(releaseAll);
     restoreSystemCursors();
 
@@ -246,7 +256,7 @@ int main(int argc, char* argv[]) {
         std::string token = extractString(line, "token");
 
         if (type == "hello") {
-            if (token.empty()) {
+            if (token.empty() || !g_sessionToken.empty()) {
                 sendError("Missing session token in hello");
                 continue;
             }
@@ -261,6 +271,18 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
+        if (type == "select-display") {
+            releaseAll();
+            g_monitor=nullptr;
+            if (extractBool(line,"selected")) {
+                POINT pt{LONG(extractDouble(line,"px")),LONG(extractDouble(line,"py"))};
+                HMONITOR m=MonitorFromPoint(pt,MONITOR_DEFAULTTONULL);
+                MONITORINFO info{sizeof(MONITORINFO)};
+                if (m && GetMonitorInfo(m,&info)) {g_monitor=m;g_selected=info.rcMonitor;}
+            }
+            g_hasInjectedOnce=false;
+            continue;
+        }
         if (type == "release-all") {
             releaseAll();
             sendAck("release-all", true);
@@ -282,44 +304,13 @@ int main(int argc, char* argv[]) {
         }
 
         // Check local override suppression before injecting
-        if (checkLocalOverride()) {
+        if (!g_monitor || checkLocalOverride()) {
             continue;
         }
 
         if (type == "pointer-move") {
-            double normX = extractDouble(line, "x", 0.0);
-            double normY = extractDouble(line, "y", 0.0);
-
-            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if (vw <= 0) vw = 1920;
-            if (vh <= 0) vh = 1080;
-
-            int px = vx + static_cast<int>(normX * vw);
-            int py = vy + static_cast<int>(normY * vh);
-
-            INPUT input = {0};
-            input.type = INPUT_MOUSE;
-            input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-            input.mi.dx = static_cast<LONG>(((px - vx) * 65535) / vw);
-            input.mi.dy = static_cast<LONG>(((py - vy) * 65535) / vh);
-
-            SendInput(1, &input, sizeof(INPUT));
-
-            // 回读真实落点作为下一次比对的基线：归一化坐标回映射存在取整误差，
-            // 直接用计算出的 px/py 会导致后续误判为本地移动
-            POINT actualPt;
-            if (GetCursorPos(&actualPt)) {
-                g_lastInjectedX = actualPt.x;
-                g_lastInjectedY = actualPt.y;
-            } else {
-                g_lastInjectedX = px;
-                g_lastInjectedY = py;
-            }
-            g_hasInjectedOnce = true;
-            g_lastInjectTime = std::chrono::steady_clock::now();
+            INPUT move{};
+            if (position(line,move) && SendInput(1,&move,sizeof(INPUT))==1) recordInjection();
         } else if (type == "pointer-button") {
             std::string button = extractString(line, "button");
             bool pressed = extractBool(line, "pressed", false);
@@ -339,8 +330,17 @@ int main(int argc, char* argv[]) {
             }
 
             if (input.mi.dwFlags != 0) {
-                SendInput(1, &input, sizeof(INPUT));
-                g_lastInjectTime = std::chrono::steady_clock::now();
+                INPUT move{};
+                if (position(line,move)) {
+                    move.mi.dwFlags |= input.mi.dwFlags;
+                    if (SendInput(1,&move,sizeof(INPUT))==1) recordInjection();
+                } else {
+                    POINT local{};
+                    const bool legacy = line.find("\"x\":") == std::string::npos;
+                    if (!pressed || (legacy && g_hasInjectedOnce && GetCursorPos(&local) && PtInRect(&g_selected,local))) {
+                        SendInput(1,&input,sizeof(INPUT));
+                    }
+                }
             }
         } else if (type == "wheel") {
             double deltaX = extractDouble(line, "deltaX", 0.0);

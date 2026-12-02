@@ -1,3 +1,4 @@
+import { peerMessage, registrationMessage } from '../src/wire-auth.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -119,7 +120,7 @@ function createTestClient(identity, serverPort, options = {}) {
     return new Promise((resolve, reject) => {
       const query = options.token ? `?token=${options.token}` : ''
       ws = new globalThis.WebSocket(`ws://127.0.0.1:${serverPort}${query}`)
-      ws.onopen = () => {
+      const register = (challenge) => {
         const timestamp = Date.now()
         const from = options.spoofFrom || identity.deviceCode
         ws.send(JSON.stringify({
@@ -127,7 +128,7 @@ function createTestClient(identity, serverPort, options = {}) {
           type: 'register',
           from,
           timestamp,
-          sig: options.registerSig !== undefined ? options.registerSig : identity.sign(`${from}:${timestamp}`),
+          sig: options.registerSig !== undefined ? options.registerSig : identity.sign(registrationMessage(from, timestamp, challenge)),
           payload: {
             displayName: `Device ${from}`,
             publicKey: options.spoofPublicKey || identity.publicKeyBase64
@@ -138,6 +139,7 @@ function createTestClient(identity, serverPort, options = {}) {
       ws.onerror = reject
       ws.onmessage = (event) => {
         const msg = JSON.parse(event.data)
+        if (msg.type === 'challenge') { register(msg.payload.challenge); return }
         if (messageResolvers.length > 0) {
           messageResolvers.shift()(msg)
         } else {
@@ -148,12 +150,13 @@ function createTestClient(identity, serverPort, options = {}) {
   }
 
   const send = (envelope) => {
-    ws.send(JSON.stringify({
+    const message = {
       v: 1,
       timestamp: Date.now(),
       from: options.spoofFrom || identity.deviceCode,
       ...envelope
-    }))
+    }
+    ws.send(JSON.stringify({...message, sig: identity.sign(peerMessage(message))}))
   }
 
   const waitForNextMessage = () => {

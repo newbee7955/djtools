@@ -26,7 +26,8 @@ import {
   DeviceIdentityStore,
   type DeviceIdentity
 } from './device-identity-store.ts'
-import { SignalingClient } from './signaling-client.ts'
+import { transferPolicy, type SessionGrant } from './session-grant.ts'
+import { SignalingClient, normalizeSignalingUrl } from './signaling-client.ts'
 import { RemoteInputHelper } from './remote-input-helper.ts'
 import { InputSeqDedupe } from './input-seq-dedupe.ts'
 import {
@@ -73,11 +74,18 @@ export class RemoteAssistService {
     peerDeviceCode: ''
   }
 
+  private initializePromise?: Promise<void>
+  private sessionGrant?: SessionGrant
+  private approving = false
   private pendingRequest: PendingIncomingRequest | null = null
 
   private inputWindowStartedAt = 0
   private inputWindowCount = 0
+  private revokedInputSession = ''
   private inputSeqDedupe = new InputSeqDedupe()
+  private pendingMove?: Extract<RemoteAssistInputEvent,{type:'pointer-move'}>
+  private moveTimer?: ReturnType<typeof setTimeout>
+  private heldInputs = new Set<string>()
   private localOverrideSubscribed = false
   private handshakeTimer: any = null
   private handshakeTimeoutMs: number
@@ -124,13 +132,19 @@ export class RemoteAssistService {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? RemoteAssistService.DEFAULT_HANDSHAKE_TIMEOUT_MS
   }
 
-  public async initialize(): Promise<void> {
+  public initialize(): Promise<void> {
+    return this.initializePromise ??= this.initializeOnce().catch(error => { this.initializePromise = undefined; throw error })
+  }
+
+  private async initializeOnce(): Promise<void> {
     this.identity = await this.identityStore.getOrCreate()
     this.signalingClient.setIdentity(this.identity, this.displayName)
 
     if (this.inputHelper && !this.localOverrideSubscribed && typeof this.inputHelper.onOverride === 'function') {
       this.localOverrideSubscribed = true
       this.inputHelper.onOverride(() => {
+        this.clearPendingInput()
+        if (this.state.role === 'controlled' && this.state.phase === 'connected') void this.disconnect('local-override')
         this.emitter.emit('event', {
           type: 'local-override',
           at: Date.now()
@@ -139,9 +153,7 @@ export class RemoteAssistService {
     }
 
     const storedUrl = this.identityStore.getSignalingUrl()
-    if (storedUrl) {
-      await this.signalingClient.setSignalingUrl(storedUrl)
-    }
+
 
     this.signalingClient.onStatus((status) => {
       this.emitter.emit('event', {
@@ -160,7 +172,7 @@ export class RemoteAssistService {
     })
 
     // 自动连接公网信令网关
-    void this.signalingClient.connect().catch((err) => {
+    void (storedUrl ? this.signalingClient.setSignalingUrl(storedUrl) : this.signalingClient.connect()).catch((err) => {
       console.warn('[RemoteAssistService] 初始连接信令服务失败，将自动重试:', err)
     })
   }
@@ -177,8 +189,7 @@ export class RemoteAssistService {
       rawDeviceId: this.identity?.rawDeviceId || '',
       displayName: this.displayName,
       signalingStatus: this.signalingClient.getStatus(),
-      signalingUrl: this.signalingClient.getSignalingUrl(),
-      safetyCode: this.identityStore.getSafetyCode(),
+      signalingUrl: this.signalingClient.getSignalingUrl().split('?')[0],
       preferredFps: this.getPreferredFps()
     }
   }
@@ -197,9 +208,16 @@ export class RemoteAssistService {
   }
 
   public async setSignalingUrl(url: string): Promise<boolean> {
-    this.identityStore.setSignalingUrl(url)
-    await this.signalingClient.setSignalingUrl(url)
+    if (this.state.phase !== 'idle') throw new Error('请先结束当前会话')
+    const normalized = normalizeSignalingUrl(url)
+    await this.signalingClient.setSignalingUrl(normalized)
+    this.identityStore.setSignalingUrl(normalized)
     return true
+  }
+
+  public getSessionGrant(sessionId: string): SessionGrant | undefined {
+    if (sessionId !== this.state.sessionId || !this.sessionGrant) return undefined
+    return structuredClone(this.sessionGrant)
   }
 
   public getState(): RemoteAssistSessionStatus {
@@ -405,12 +423,14 @@ export class RemoteAssistService {
   public async requestSession(
     targetDeviceCode: string,
     permission: RemoteAssistPermission,
-    targetSafetyCode?: string
+    targetSafetyCode?: string,
+    grant?: SessionGrant
   ): Promise<RemoteAssistSessionStatus> {
-    if (this.state.phase !== 'idle') {
-      console.warn(`[RemoteAssistService] 发起新会话前重置既有未结束会话 (${this.state.phase}) -> idle`)
-      await this.disconnect('new-request-override')
-    }
+    await this.initialize()
+    if (this.state.phase !== 'idle') throw new Error('已有远控会话或请求正在进行')
+    if (!isValidDeviceCode(targetDeviceCode) || normalizeDeviceCode(targetDeviceCode) === normalizeDeviceCode(this.identity?.deviceCode || '')) throw new Error('无效的对端设备代码')
+    if (targetSafetyCode && !/^\d{6}$/.test(targetSafetyCode)) throw new Error('配对码应为六位数字')
+    this.sessionGrant = grant ?? { permission, incoming: transferPolicy(), outgoing: transferPolicy() }
     this.signalingClient.clearOutboundQueue()
     const formattedTarget = formatDeviceCode(targetDeviceCode)
     const sessionId = `s_${crypto.randomUUID()}`
@@ -425,7 +445,6 @@ export class RemoteAssistService {
       role: 'controller',
       permission: requestedPermission,
       peerDeviceCode: formattedTarget,
-      safetyCode: cleanSafetyCode || undefined,
       startedAt: now
     })
 
@@ -433,7 +452,7 @@ export class RemoteAssistService {
       sessionId,
       fromDisplayName: this.displayName,
       permission: requestedPermission,
-      safetyCode: cleanSafetyCode || undefined,
+      pairingProof: cleanSafetyCode ? this.pairingProof(cleanSafetyCode, this.identity!.deviceCode, formattedTarget, sessionId, nonce) : undefined,
       nonce,
       timestamp: now
     })
@@ -443,56 +462,43 @@ export class RemoteAssistService {
     return this.getState()
   }
 
-  public async respondToSession(requestId: string, decision: 'view' | 'control' | 'deny'): Promise<boolean> {
-    if (!this.pendingRequest || this.pendingRequest.requestId !== requestId) {
-      return false
-    }
+  private pairingProof(code: string, from: string, to: string, sessionId: string, nonce: string): string {
+    return crypto.createHmac('sha256', code).update(JSON.stringify(['pair-v2', normalizeDeviceCode(from), normalizeDeviceCode(to), sessionId, nonce])).digest('hex')
+  }
 
-    this.clearConsentTimeout()
-    this.signalingClient.clearOutboundQueue()
-    const { sessionId, fromDeviceCode } = this.pendingRequest
-
-    if (decision === 'deny') {
-      this.signalingClient.sendSignal('session-response', fromDeviceCode, {
-        sessionId,
-        accepted: false
-      })
+  public async respondToSession(requestId: string, decision: 'view' | 'control' | 'deny', grant?: SessionGrant): Promise<boolean> {
+    const pending = this.pendingRequest
+    if (!pending || pending.requestId !== requestId || this.state.phase !== 'awaiting-consent' || this.approving) return false
+    const { sessionId, fromDeviceCode } = pending
+    const deny = () => {
+      this.clearConsentTimeout()
+      this.signalingClient.sendSignal('session-response', fromDeviceCode, { sessionId, accepted: false })
       this.pendingRequest = null
-      this.setState('idle', {
-        sessionId: '',
-        peerDeviceCode: ''
-      })
-      return true
+      this.setState('idle', { sessionId: '', peerDeviceCode: '' })
     }
-
-    // 接受会话请求 (view 或 control)，决策值收敛到白名单
-    const grantedPermission = normalizePermission(decision)
-    const sessionToken = crypto.randomBytes(32).toString('hex')
-    if (grantedPermission === 'control' && this.inputHelper) {
-      try {
-        await this.inputHelper.start(sessionToken)
-      } catch (err) {
-        console.error('[RemoteAssistService] 启动原生输入助手失败:', err)
+    if (decision === 'deny' || !grant?.approvedDisplayId) { deny(); return decision === 'deny' }
+    if (pending.safetyCodeMatched && !this.identityStore.consumeSafetyCode(pending.safetyCode)) { deny(); return false }
+    const permission = pending.permission === 'control' && decision === 'control' && grant.permission === 'control' ? 'control' : 'view'
+    this.approving = true
+    try {
+      if (permission === 'control') {
+        if (!this.inputHelper) throw new Error('当前平台无法提供键鼠控制')
+        await this.inputHelper.start(crypto.randomBytes(32).toString('hex'))
       }
-    }
-
-    this.setState('connecting', {
-      sessionId,
-      role: 'controlled',
-      permission: grantedPermission,
-      peerDeviceCode: fromDeviceCode,
-      safetyCode: this.pendingRequest.safetyCode
-    })
-
-    this.signalingClient.sendSignal('session-response', fromDeviceCode, {
-      sessionId,
-      accepted: true,
-      permission: grantedPermission,
-      safetyCode: this.pendingRequest.safetyCode
-    })
-
-    this.pendingRequest = null
-    return true
+      if (this.pendingRequest !== pending || this.state.phase !== 'awaiting-consent') {
+        if (permission === 'control') await this.inputHelper?.stop()
+        return false
+      }
+      this.clearConsentTimeout()
+      this.sessionGrant = { ...grant, permission }
+      this.pendingRequest = null
+      this.setState('connecting', { sessionId, role: 'controlled', permission, peerDeviceCode: fromDeviceCode })
+      this.signalingClient.sendSignal('session-response', fromDeviceCode, { sessionId, accepted: true, permission })
+      return true
+    } catch {
+      if (this.pendingRequest === pending) deny()
+      return false
+    } finally { this.approving = false }
   }
 
   public handleRemoteInput(rawEvent: unknown): void {
@@ -506,19 +512,54 @@ export class RemoteAssistService {
 
     const event: RemoteAssistInputEvent = parseInputEvent(rawEvent)
 
-    // pointer-move 已在控制端通过 rAF 合并到 ~60Hz，无需再限流（限流会导致间歇性丢坐标卡顿）
-    if (event.type !== 'pointer-move' && !this.allowInputEvent()) {
+    if (event.sessionId === this.revokedInputSession || event.sessionId !== this.state.sessionId || this.inputSeqDedupe.isDuplicate(event.type,event.seq)) return
+    if (event.type === 'pointer-move') {
+      this.pendingMove = event
+      if (!this.moveTimer) this.moveTimer = setTimeout(() => {
+        const move = this.pendingMove
+        this.moveTimer = undefined
+        this.pendingMove = undefined
+        if (move && this.state.phase === 'connected' && this.state.sessionId === move.sessionId) this.inputHelper?.send(move)
+      }, 8)
       return
     }
-
-    // 点击/滚轮双通道发送：同一 seq 只注入一次（必须在限流通过之后记账，避免快通道被限流后备份也被丢掉）
-    if (this.inputSeqDedupe.isDuplicate(event.type, event.seq)) {
-      return
+    const key = event.type === 'key' ? event.code : event.type === 'pointer-button' ? event.button : undefined
+    const releasing = key && 'pressed' in event && !event.pressed && this.heldInputs.has(key)
+    if (!releasing && !this.allowInputEvent()) return
+    if (event.type === 'pointer-button') {
+      // Compatibility with senders predating positioned clicks. A newer pending
+      // motion can arrive before an ordered button; preserve it for its own tick.
+      if (this.pendingMove && this.pendingMove.seq <= event.seq) {
+        if (event.x === undefined) {event.x=this.pendingMove.x;event.y=this.pendingMove.y}
+        this.pendingMove = undefined
+      }
     }
-
-    if (this.inputHelper) {
-      this.inputHelper.send(event)
+    if (key && 'pressed' in event) {
+      if (event.pressed) this.heldInputs.add(key)
+      else this.heldInputs.delete(key)
     }
+    this.inputHelper?.send(event)
+  }
+
+  public setInputDisplay(point:{x:number;y:number} | null):void {
+    if (point) this.revokedInputSession = ''
+    else this.revokedInputSession = this.state.sessionId
+    this.inputHelper?.setDisplay?.(point)
+    if (!point) this.clearPendingInput()
+  }
+
+  public releaseRemoteInput(seq:number):void {
+    if (this.state.phase !== 'connected' || this.state.role !== 'controlled' || this.state.permission !== 'control' ||
+        !Number.isSafeInteger(seq) || seq<0 || this.inputSeqDedupe.isDuplicate('pointer-button',seq)) return
+    this.clearPendingInput()
+    void this.inputHelper?.releaseAll()
+  }
+
+  private clearPendingInput():void {
+    clearTimeout(this.moveTimer)
+    this.moveTimer = undefined
+    this.pendingMove = undefined
+    this.heldInputs.clear()
   }
 
   public setRemoteCursorHidden(hidden: boolean): void {
@@ -564,6 +605,8 @@ export class RemoteAssistService {
 
   public async disconnect(reason: string = 'user-initiated'): Promise<boolean> {
     const { peerDeviceCode, sessionId } = this.state
+    this.revokedInputSession = sessionId
+    this.clearPendingInput()
     this.clearHandshakeTimeout()
     this.clearConsentTimeout()
     this.clearRequestTimeout()
@@ -584,9 +627,13 @@ export class RemoteAssistService {
       await this.inputHelper.releaseAll()
       await this.inputHelper.stop()
     }
+    this.clearPendingInput()
     this.inputSeqDedupe.reset()
+    this.inputWindowCount = 0
+    this.inputWindowStartedAt = 0
 
     this.pendingRequest = null
+    this.sessionGrant = undefined
     this.setState('idle', {
       sessionId: '',
       peerDeviceCode: '',
@@ -609,26 +656,12 @@ export class RemoteAssistService {
   private handleIncomingSignal(envelope: RemoteAssistSignalEnvelope): void {
     switch (envelope.type) {
       case 'session-request': {
-        // 如果当前处于 awaiting-consent 状态：
-        // 允许来自相同对端的新请求（例如对端重新点击发起请求，覆盖刷新），来自其他设备的请求一律拒绝
-        if (this.state.phase === 'awaiting-consent') {
-          const isSamePeer = Boolean(this.state.peerDeviceCode && normalizeDeviceCode(envelope.from) === normalizeDeviceCode(this.state.peerDeviceCode))
-          if (isSamePeer) {
-            console.log(`[RemoteAssistService] 收到来自相同对端 ${envelope.from} 的新协助请求，覆盖既有待确认状态`)
-            this.clearConsentTimeout()
-          } else {
-            console.warn(`[Security] 已处于待确认状态且来自其他设备 (${envelope.from} !== ${this.state.peerDeviceCode})，忽略请求`)
-            return
-          }
-        } else if (this.state.phase !== 'idle') {
-          console.warn(`[Security] 已处于会话状态 (${this.state.phase})，忽略新的协助请求`)
-          return
-        }
-
+        if (this.state.phase !== 'idle' || this.approving) return
         const payload = envelope.payload || {}
-        const { sessionId, fromDisplayName, nonce, timestamp, safetyCode: providedSafetyCode } = payload
-        if (!sessionId || !nonce) return
-
+        const { sessionId, nonce, timestamp } = payload
+        if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(sessionId) ||
+            typeof nonce !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(nonce)) return
+        const fromDisplayName = typeof payload.fromDisplayName === 'string' ? payload.fromDisplayName.replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 80) : '远端设备'
         // 来源设备代码必须为合法 9 位数字，杜绝将任意字符串当作设备标识透传
         if (!isValidDeviceCode(envelope.from)) {
           console.warn('[Security] 拒绝来源非法的协助请求:', envelope.from)
@@ -638,12 +671,14 @@ export class RemoteAssistService {
         const permission = normalizePermission(payload.permission)
 
         const localSafetyCode = this.identityStore.getSafetyCode()
-        const cleanProvided = typeof providedSafetyCode === 'string' && providedSafetyCode.trim().length > 0
-          ? providedSafetyCode.trim().replace(/\s+/g, '')
-          : undefined
-        const cleanLocal = localSafetyCode.trim().replace(/\s+/g, '')
-        const safetyCodeMatched = cleanProvided !== undefined ? cleanProvided === cleanLocal : undefined
-
+        const withCode = payload.pairingProof !== undefined || payload.safetyCode !== undefined
+        const expected = this.pairingProof(localSafetyCode, envelope.from, this.identity!.deviceCode, sessionId, nonce)
+        const safetyCodeMatched = withCode ? typeof payload.pairingProof === 'string' && /^[a-f0-9]{64}$/.test(payload.pairingProof) &&
+          crypto.timingSafeEqual(Buffer.from(payload.pairingProof), Buffer.from(expected)) : undefined
+        if (withCode && !safetyCodeMatched) {
+          this.signalingClient.sendSignal('session-response', envelope.from, { sessionId, accepted: false })
+          return
+        }
         const requestId = `req_${crypto.randomUUID()}`
 
         this.pendingRequest = {
@@ -653,7 +688,6 @@ export class RemoteAssistService {
           fromDisplayName: fromDisplayName || 'Remote Device',
           permission,
           safetyCode: localSafetyCode,
-          providedSafetyCode: cleanProvided,
           safetyCodeMatched,
           nonce,
           timestamp
@@ -664,8 +698,7 @@ export class RemoteAssistService {
           role: 'controlled',
           permission,
           peerDeviceCode: envelope.from,
-          peerDisplayName: fromDisplayName,
-          safetyCode: localSafetyCode
+          peerDisplayName: fromDisplayName
         })
 
         this.startConsentTimeout()
@@ -676,15 +709,12 @@ export class RemoteAssistService {
           fromDeviceCode: envelope.from,
           fromDisplayName: fromDisplayName || 'Remote Device',
           permission,
-          safetyCode: localSafetyCode,
-          providedSafetyCode: cleanProvided,
           safetyCodeMatched
         } as RemoteAssistEvent)
         break
       }
 
       case 'session-response': {
-        this.clearRequestTimeout()
         if (this.state.role !== 'controller' || this.state.phase !== 'requesting') {
           return
         }
@@ -693,9 +723,10 @@ export class RemoteAssistService {
           return
         }
         const payload = envelope.payload || {}
-        if (payload.accepted) {
+        this.clearRequestTimeout()
+        if (payload.accepted === true) {
           this.setState('connecting', {
-            permission: normalizePermission(payload.permission),
+            permission: this.state.permission === 'control' ? normalizePermission(payload.permission) : 'view',
             safetyCode: undefined
           })
         } else {

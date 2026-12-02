@@ -701,7 +701,7 @@ export type RemoteAssistPermission = 'view' | 'control';
 
 export type RemoteAssistInputEvent =
   | { type: 'pointer-move'; sessionId: string; seq: number; x: number; y: number }
-  | { type: 'pointer-button'; sessionId: string; seq: number; button: 'left' | 'middle' | 'right'; pressed: boolean }
+  | { type: 'pointer-button'; sessionId: string; seq: number; x?: number; y?: number; button: 'left' | 'middle' | 'right'; pressed: boolean }
   | { type: 'wheel'; sessionId: string; seq: number; deltaX: number; deltaY: number }
   | { type: 'key'; sessionId: string; seq: number; code: string; pressed: boolean; modifiers: string[] };
 
@@ -749,7 +749,7 @@ export interface RemoteAssistSessionStatus {
 
 export type RemoteAssistEvent =
   | { type: 'signaling-status'; status: 'connected' | 'connecting' | 'disconnected' }
-  | { type: 'incoming-request'; requestId: string; fromDeviceCode: string; fromDisplayName: string; permission: RemoteAssistPermission; safetyCode: string; providedSafetyCode?: string; safetyCodeMatched?: boolean }
+  | { type: 'incoming-request'; requestId: string; fromDeviceCode: string; fromDisplayName: string; permission: RemoteAssistPermission; safetyCode?: string; providedSafetyCode?: string; safetyCodeMatched?: boolean }
   | { type: 'session-state'; status: RemoteAssistSessionStatus }
   | { type: 'local-override'; at: number }
   | { type: 'session-ended'; sessionId: string; reason: string }
@@ -763,11 +763,10 @@ export interface RemoteAssistApi {
   refreshSafetyCode?(): Promise<string>;
   setPreferredFps?(fps: number): Promise<boolean>;
   requestSession(targetDeviceCode: string, permission: RemoteAssistPermission, safetyCode?: string): Promise<RemoteAssistSessionStatus>;
-  respondToSession(requestId: string, decision: 'view' | 'control' | 'deny'): Promise<boolean>;
   disconnect(sessionId: string): Promise<boolean>;
   transfer?: {
     getSettings(): Promise<{ receiveDir: string; policy: { receiveFiles: boolean; clipboard: { text: boolean; image: boolean; file: boolean } } }>;
-    setReceiveDir(dir: string): Promise<boolean>;
+    setReceiveDir(dir?: string): Promise<boolean>;
     setPolicy(policy: { receiveFiles: boolean; clipboard: { text: boolean; image: boolean; file: boolean } }): Promise<boolean>;
     sendPaths(paths: string[]): Promise<string>;
     chooseAndSend(): Promise<string | null>;

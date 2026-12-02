@@ -8,8 +8,10 @@ import crypto from 'node:crypto'
 import { SessionRegistry } from './session-registry.ts'
 import { generateTurnCredentials } from './turn-credentials.ts'
 import { normalizeDeviceCode, verifyRegisterIdentity } from './identity.ts'
+import { PEER_SIGNALS, verifyPeerMessage } from './wire-auth.ts'
 
 export interface SignalServerOptions {
+  bindHost?: string
   port?: number
   turnSecret?: string
   turnHost?: string
@@ -285,6 +287,8 @@ export class WebSocketConnection {
 }
 
 export class SignalServer {
+  private bindHost: string
+  private challenges = new WeakMap<WebSocketConnection, { nonce: string; expiresAt: number }>()
   private server: http.Server
   private registry = new SessionRegistry()
   private port: number
@@ -294,6 +298,7 @@ export class SignalServer {
   private activeConnections = new Set<WebSocketConnection>()
 
   constructor(options: SignalServerOptions = {}) {
+    this.bindHost = options.bindHost || '127.0.0.1'
     this.port = options.port !== undefined ? options.port : 8080
     this.turnSecret = options.turnSecret || process.env.TURN_SECRET
     this.turnHost = options.turnHost || process.env.TURN_HOST || 'turn.doujiao.dev'
@@ -358,32 +363,42 @@ export class SignalServer {
 
       const conn = new WebSocketConnection(socket)
       this.activeConnections.add(conn)
+      const challenge = crypto.randomBytes(32).toString('hex')
+      this.challenges.set(conn, { nonce: challenge, expiresAt: Date.now() + 15_000 })
+      const deadline = setTimeout(() => conn.close(), 15_000)
+      deadline.unref()
+      conn.send({ v: 1, type: 'challenge', from: 'server', timestamp: Date.now(), payload: { challenge } })
 
       conn.onClose(() => {
+        clearTimeout(deadline)
         this.activeConnections.delete(conn)
         this.registry.unregisterBySocket(conn)
       })
 
       conn.onMessage((msg) => {
         this.handleMessage(conn, msg)
+        if (this.registry.getBySocket(conn)) clearTimeout(deadline)
       })
     })
   }
 
   private handleMessage(sender: WebSocketConnection, msg: any): void {
-    if (!msg || typeof msg !== 'object') return
+    if (!msg || msg.v !== 1 || typeof msg.from !== 'string') return
 
     const { type, from, to } = msg
 
     if (type === 'register' && from) {
       // 强制校验 Ed25519 签名 + 公钥派生设备代码，杜绝设备码冒充
+      const challenge = this.challenges.get(sender)
+      this.challenges.delete(sender)
+      if (!challenge || challenge.expiresAt < Date.now() || this.registry.getBySocket(sender)) { sender.close(); return }
       const verdict = verifyRegisterIdentity({
         deviceCode: from,
         publicKey: msg.payload?.publicKey,
         sig: msg.sig,
         timestamp: msg.timestamp,
         displayName: msg.payload?.displayName
-      })
+      }, challenge.nonce)
 
       if (!verdict.ok) {
         console.warn(`[SignalServer] 拒绝无效注册 (${verdict.reason}): ${from}`)
@@ -402,7 +417,10 @@ export class SignalServer {
         return
       }
 
-      this.registry.register(from, sender, msg.payload?.displayName, msg.payload?.publicKey)
+      const existing = this.registry.get(from)
+      if (existing && existing.publicKey !== msg.payload.publicKey) { sender.close(); return }
+      if (existing) existing.socket.close()
+      this.registry.register(from, sender, String(msg.payload?.displayName || '').slice(0, 80), msg.payload.publicKey)
 
       let turnCreds = undefined
       if (this.turnSecret) {
@@ -453,7 +471,13 @@ export class SignalServer {
       return
     }
 
-    if (typeof to !== 'string' || !to) return
+    if (type === 'turn-refresh') {
+      sender.send({ v: 1, type: 'registered', from: 'server', to: from, timestamp: Date.now(),
+        payload: { deviceCode: from, turn: this.turnSecret ? generateTurnCredentials(from, this.turnSecret, this.turnHost) : undefined } })
+      return
+    }
+    if (!PEER_SIGNALS.has(type) || typeof to !== 'string' || !/^\d{9}$/.test(normalizeDeviceCode(to)) ||
+        !verifyPeerMessage(msg, boundDevice.publicKey, msg.sig)) return
 
     const destination = this.registry.get(to)
     if (!destination) {
@@ -473,12 +497,12 @@ export class SignalServer {
     }
 
     // 转发信令到目标设备
-    destination.socket.send(msg)
+    destination.socket.send({ v: 1, type, from, to, timestamp: msg.timestamp, payload: msg.payload, sig: msg.sig, publicKey: boundDevice.publicKey })
   }
 
   public start(): Promise<number> {
     return new Promise((resolve) => {
-      this.server.listen(this.port, '0.0.0.0', () => {
+      this.server.listen(this.port, this.bindHost, () => {
         const addr = this.server.address() as any
         const actualPort = addr ? addr.port : this.port
         resolve(actualPort)
@@ -509,7 +533,7 @@ export class SignalServer {
 // 独立进程启动支持
 if (process.argv[1] && (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js'))) {
   const port = Number(process.env.PORT || 8080)
-  const server = new SignalServer({ port })
+  const server = new SignalServer({ port, bindHost: process.env.SIGNAL_BIND_HOST })
   server.start().then((p) => {
     console.log(`[SignalServer] 豆角远程协助信令服务已启动，监听端口: ${p}`)
   })
