@@ -15,8 +15,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 55803,
-    "sha256": "3fbe1e0b8da03db09b9c685a054ca89186d4f750854e7e0cd688f87d4bd0491f"
+    "size": 55869,
+    "sha256": "0d56bb47fb7b267d8ef8af183e7206e030703ee92b434b3df7e93fa89da50675"
   },
   {
     "id": "lan-transfer",
@@ -34,8 +34,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 58387,
-    "sha256": "01f6cf0ccc7e0162644b7a5205852b0d4cab0c7a52f9eb16bdeec61189f17d03"
+    "size": 58365,
+    "sha256": "76a19c58087ee775edba14d03fe7346977192222b27f8058840194b287a31504"
   },
   {
     "id": "object-storage",
@@ -60,8 +60,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 70047,
-    "sha256": "7597254b2b46b67a6498885c742654e367c41fc230363cdd6c1d92f50d92d250"
+    "size": 70226,
+    "sha256": "af6d05cdeebde8b3c4c7eaf1de0066ae362ec6d78f4055998285df1232953372"
   },
   {
     "id": "remote-assist",
@@ -88,8 +88,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 55131,
-    "sha256": "5b8eb2c39ae3b18392468116ab7724c93b7039b5b2a0208465b1f7481d1f0b57"
+    "size": 55177,
+    "sha256": "a2e78916feab3b194b6e5e795d6353751aaaf4d131e38d81499e12a121db9611"
   },
   {
     "id": "screen-pin",
@@ -114,8 +114,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 61117,
-    "sha256": "fcf25211f29b1b73c44a3ba67516475e4f73c98d70a4f22972cfb79a4e9d244a"
+    "size": 61018,
+    "sha256": "a80b5b038eb32657a0ded8677f7a5c7f1a2f1226201d6200013c5c4ec975590c"
   },
   {
     "id": "time-album",
@@ -137,8 +137,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 432884,
-    "sha256": "b31171097c3d1cfba3f6856e9eb2d7af6e8ca4544f7ea2fa251989d52d4f253a"
+    "size": 433300,
+    "sha256": "b6b12d6e0ddfc89e05c174916226585b7de6a5a2716d714e9235b811a780ade8"
   },
   {
     "id": "video-downloader",
@@ -188,7 +188,7 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 64242,
-    "sha256": "da11875e4c1e7fe308c6c8085680e018211717992cd50d3cca6456c230f715f3"
+    "size": 63992,
+    "sha256": "c2a68e6438e2d4a1454b1a80c8278c372dd2714b146e75a0b165d6d65cc015dc"
   }
 ]
