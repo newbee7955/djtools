@@ -1,8 +1,12 @@
 import { app, net } from 'electron'
-import { join, resolve } from 'path'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, createWriteStream } from 'fs'
-import { spawn } from 'child_process'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import semver from 'semver'
+import { verifyUpdateManifest, type UpdateManifest, type UpdateRuntime } from './app-update-manifest.ts'
+import { requestUpdate } from './app-update-transport.ts'
+import { VerifiedUpdatePackage } from './app-update-package.ts'
 
 export interface AppUpdateInfo {
   hasUpdate: boolean
@@ -14,7 +18,6 @@ export interface AppUpdateInfo {
   fallbackUrls?: string[]
   size?: number
 }
-
 export interface AppUpdateProgress {
   percent: number
   transferred: number
@@ -23,7 +26,6 @@ export interface AppUpdateProgress {
   status: 'downloading' | 'completed' | 'failed'
   error?: string
 }
-
 export interface AppUpdateConfig {
   autoCheck: boolean
 }
@@ -33,301 +35,190 @@ const GITHUB_VERSION_ENDPOINTS = [
   'https://cdn.jsdelivr.net/gh/newbee7955/djtools@main/registry/app-version.json',
   'https://ghproxy.net/https://raw.githubusercontent.com/newbee7955/djtools/main/registry/app-version.json'
 ]
+const MAX_MANIFEST_BYTES = 64 * 1024
+
+async function readManifest(response: Response): Promise<unknown> {
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > MAX_MANIFEST_BYTES) {
+    await response.body?.cancel()
+    throw new Error('无法读取更新清单')
+  }
+  const reader = response.body.getReader(),
+    chunks: Buffer[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_MANIFEST_BYTES) throw new Error('更新清单过大')
+      chunks.push(Buffer.from(value))
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
 
 export class AppUpdateService {
-  private static instance: AppUpdateService
-  private configFile: string
-  private updateDir: string
-  private downloadedInstallerPath: string | null = null
+  private static instance?: AppUpdateService
+  private readonly configFile: string
+  private readonly packages: VerifiedUpdatePackage
+  private readonly runtime: UpdateRuntime
+  private readonly recovering: Promise<void>
+  private offeredSignature?: string
   private config: AppUpdateConfig = { autoCheck: true }
 
   private constructor() {
     const userData = app.getPath('userData')
-    const tempDir = app.getPath('temp')
-    this.configFile = join(userData, 'app-update-config.json')
-    this.updateDir = join(tempDir, 'doujiao-updates')
-    if (!existsSync(this.updateDir)) {
-      mkdirSync(this.updateDir, { recursive: true })
-    }
-    this.loadConfig()
-  }
-
-  public static getInstance(): AppUpdateService {
-    if (!AppUpdateService.instance) {
-      AppUpdateService.instance = new AppUpdateService()
-    }
-    return AppUpdateService.instance
-  }
-
-  private loadConfig(): void {
-    try {
-      if (existsSync(this.configFile)) {
-        this.config = JSON.parse(readFileSync(this.configFile, 'utf-8'))
-      }
-    } catch {
-      this.config = { autoCheck: true }
+    this.configFile = path.join(userData, 'app-update-config.json')
+    this.runtime = { currentVersion: app.getVersion(), platform: process.platform, arch: process.arch }
+    this.packages = new VerifiedUpdatePackage(
+      app.getPath('temp'),
+      this.runtime,
+      (url) => requestUpdate(net, url, this.runtime.currentVersion, 10 * 60 * 1000),
+      path.join(userData, 'update-receipts')
+    )
+    this.recovering = this.packages.recover().catch(() => {})
+    if (existsSync(this.configFile)) {
+      try {
+        this.config.autoCheck = JSON.parse(readFileSync(this.configFile, 'utf8')).autoCheck !== false
+      } catch {}
     }
   }
-
-  public getConfig(): AppUpdateConfig {
+  static getInstance(): AppUpdateService {
+    return (this.instance ??= new AppUpdateService())
+  }
+  getConfig(): AppUpdateConfig {
     return { ...this.config }
   }
-
-  public setConfig(cfg: Partial<AppUpdateConfig>): AppUpdateConfig {
-    this.config = { ...this.config, ...cfg }
+  setConfig(cfg: Partial<AppUpdateConfig>): AppUpdateConfig {
+    if (typeof cfg?.autoCheck === 'boolean') this.config = { autoCheck: cfg.autoCheck }
     try {
-      writeFileSync(this.configFile, JSON.stringify(this.config, null, 2), 'utf-8')
-    } catch (err) {
-      console.error('[AppUpdateService] 保存更新配置失败:', err)
+      writeFileSync(this.configFile, JSON.stringify(this.config, null, 2), 'utf8')
+    } catch (e) {
+      console.warn('[AppUpdateService] 保存更新设置失败', e)
     }
     return this.getConfig()
   }
 
-  /**
-   * 检查主程序是否有最新版本
-   */
-  public async checkForUpdates(): Promise<AppUpdateInfo> {
-    const currentVersion = app.getVersion() || '0.2.1'
-    let remoteData: any = null
-
-    // 1. 尝试远端多 CDN 源
+  private async manifest(): Promise<UpdateManifest | null> {
+    // Unsigned, malformed or incompatible responses never mask a valid fallback.
     for (const url of GITHUB_VERSION_ENDPOINTS) {
       try {
-        console.log(`[AppUpdateService] 正在获取主程序版本信息: ${url}`)
-        const resp = await net.fetch(url, {
-          headers: { 'User-Agent': `Doujiao-Host/${currentVersion}` },
-          signal: AbortSignal.timeout(10000)
-        })
-        if (resp.ok) {
-          remoteData = await resp.json()
-          if (remoteData && remoteData.version) {
-            console.log(`[AppUpdateService] 成功拉取版本信息: v${remoteData.version}`)
-            break
-          }
+        const response = await requestUpdate(net, url, this.runtime.currentVersion, 10000)
+        return verifyUpdateManifest(await readManifest(response), this.runtime)
+      } catch {
+        /* Try the next signed source. */
+      }
+    }
+    const paths = [
+      path.join(process.resourcesPath, 'registry/app-version.json'),
+      path.resolve(app.getAppPath(), 'registry/app-version.json')
+    ]
+    if (!app.isPackaged) paths.push(path.resolve(app.getAppPath(), '../../registry/app-version.json'))
+    for (const file of paths) {
+      try {
+        const stat = await fs.stat(file)
+        if (stat.isFile() && stat.size <= MAX_MANIFEST_BYTES) {
+          return verifyUpdateManifest(JSON.parse(await fs.readFile(file, 'utf8')), this.runtime)
         }
-      } catch (err: any) {
-        console.warn(`[AppUpdateService] 源拉取失败 (${url}):`, err?.message)
-      }
+      } catch {}
     }
-
-    // 2. 本地包内兜底
-    if (!remoteData) {
-      const localCandidates = [
-        resolve(process.resourcesPath || '', 'registry/app-version.json'),
-        resolve(process.cwd(), 'registry/app-version.json'),
-        resolve(app.getAppPath(), '../../registry/app-version.json'),
-        resolve(app.getAppPath(), 'registry/app-version.json')
-      ]
-      for (const loc of localCandidates) {
-        if (existsSync(loc)) {
-          try {
-            remoteData = JSON.parse(readFileSync(loc, 'utf-8'))
-            break
-          } catch {}
-        }
-      }
-    }
-
-    if (!remoteData || !remoteData.version) {
-      return {
-        hasUpdate: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        changelog: '无法连接到更新服务器，请检查网络设置。',
-        releaseDate: '',
-        downloadUrl: ''
-      }
-    }
-
-    const latestVersion = remoteData.version
-    const hasUpdate = semver.gt(latestVersion, currentVersion)
-
+    return null
+  }
+  async checkForUpdates(): Promise<AppUpdateInfo> {
+    const m = await this.manifest()
+    if (!m) throw new Error('未获得有效的已签名更新清单')
+    const currentVersion = this.runtime.currentVersion
+    const hasUpdate = semver.gt(m.version, currentVersion)
+    this.offeredSignature = m.signature
     return {
       hasUpdate,
       currentVersion,
-      latestVersion,
-      changelog: remoteData.changelog || '最新优化与缺陷修复',
-      releaseDate: remoteData.releaseDate || '',
-      downloadUrl: remoteData.downloadUrl || '',
-      fallbackUrls: remoteData.fallbackUrls || [],
-      size: remoteData.size || 0
+      latestVersion: m.version,
+      releaseDate: m.releaseDate,
+      changelog: m.changelog,
+      downloadUrl: m.downloadUrl,
+      fallbackUrls: m.fallbackUrls,
+      size: m.size
     }
   }
-
-  /**
-   * 下载安装包并实时报告进度
-   */
-  public async downloadUpdate(
-    onProgress: (progress: AppUpdateProgress) => void
+  async downloadUpdate(
+    onProgress: (p: AppUpdateProgress) => void
   ): Promise<{ success: boolean; installerPath?: string; error?: string }> {
-    const updateInfo = await this.checkForUpdates()
-    if (!updateInfo.hasUpdate && !updateInfo.downloadUrl) {
-      return { success: false, error: '当前已是最新版本，无需下载' }
-    }
-
-    const candidateUrls = [
-      updateInfo.downloadUrl,
-      ...(updateInfo.fallbackUrls || [])
-    ].filter(Boolean)
-
-    const targetInstaller = join(this.updateDir, `Doujiao-Setup-${updateInfo.latestVersion}.exe`)
-
-    let downloaded = false
-    let lastError = ''
-
-    for (const dUrl of candidateUrls) {
-      try {
-        console.log(`[AppUpdateService] 正在下载主程序更新: ${dUrl}`)
-        const resp = await net.fetch(dUrl, {
-          headers: { 'User-Agent': `Doujiao-Host/${updateInfo.currentVersion}` },
-          signal: AbortSignal.timeout(30000)
-        })
-
-        if (!resp.ok) {
-          lastError = `HTTP ${resp.status}`
-          continue
-        }
-
-        const totalBytes =
-          parseInt(resp.headers.get('content-length') || '0', 10) || updateInfo.size || 0
-        let transferred = 0
-        let lastTransferred = 0
-        let lastTime = Date.now()
-
-        const fileStream = createWriteStream(targetInstaller)
-        const reader = resp.body?.getReader()
-        if (!reader) throw new Error('无法初始化流式读取器')
-
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          fileStream.write(Buffer.from(value))
-          transferred += value.length
-
-          const now = Date.now()
-          const durationSec = (now - lastTime) / 1000
-          if (durationSec > 0.3) {
-            const bytesPerSec = (transferred - lastTransferred) / durationSec
-            const speed =
-              bytesPerSec > 1024 * 1024
-                ? `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
-                : `${(bytesPerSec / 1024).toFixed(0)} KB/s`
-
-            const percent = totalBytes > 0 ? Math.min(100, Math.round((transferred / totalBytes) * 100)) : 0
-
-            onProgress({
-              percent,
-              transferred,
-              total: totalBytes,
-              speed,
-              status: 'downloading'
-            })
-
-            lastTransferred = transferred
-            lastTime = now
-          }
-        }
-
-        fileStream.end()
-        await new Promise<void>((res) => fileStream.on('finish', () => res()))
-
-        this.downloadedInstallerPath = targetInstaller
-        downloaded = true
-
-        onProgress({
-          percent: 100,
-          transferred: totalBytes || transferred,
-          total: totalBytes || transferred,
-          speed: '完成',
-          status: 'completed'
-        })
-        break
-      } catch (err: any) {
-        lastError = err?.message || '下载异常'
-        console.warn(`[AppUpdateService] 当前源下载失败: ${dUrl}`, err)
+    try {
+      await this.recovering
+      const m = await this.manifest()
+      if (!m) throw new Error('未获得有效的已签名更新清单')
+      if (this.offeredSignature && m.signature !== this.offeredSignature) {
+        throw new Error('发布内容已变化，请重新检查更新')
       }
-    }
-
-    if (!downloaded) {
-      onProgress({
-        percent: 0,
-        transferred: 0,
-        total: 0,
-        speed: '0 KB/s',
-        status: 'failed',
-        error: lastError
+      let prior = 0,
+        stamp = Date.now()
+      const file = await this.packages.download(m, ({ transferred, total }) => {
+        const now = Date.now()
+        if (transferred < prior) {
+          prior = 0
+          stamp = now
+        }
+        if (now - stamp < 300) return
+        const speed = ((transferred - prior) * 1000) / Math.max(1, now - stamp)
+        onProgress({
+          percent: Math.min(99, Math.floor((transferred * 100) / total)),
+          transferred,
+          total,
+          speed:
+            speed >= 1048576 ? (speed / 1048576).toFixed(1) + ' MB/s' : Math.round(speed / 1024) + ' KB/s',
+          status: 'downloading'
+        })
+        prior = transferred
+        stamp = now
       })
-      return { success: false, error: `下载失败: ${lastError}` }
+      onProgress({ percent: 100, transferred: m.size, total: m.size, speed: '完成', status: 'completed' })
+      return { success: true, installerPath: file }
+    } catch (e) {
+      const error = e instanceof Error ? e.message : '下载异常'
+      onProgress({ percent: 0, transferred: 0, total: 0, speed: '0 KB/s', status: 'failed', error })
+      return { success: false, error }
     }
-
-    return { success: true, installerPath: targetInstaller }
   }
 
-  /**
-   * 执行安装并退出当前程序
-   */
-  public async installAndRestart(customPath?: string): Promise<boolean> {
-    const installer = customPath || this.downloadedInstallerPath
-    if (!installer || !existsSync(installer)) {
-      throw new Error('未找到已下载的安装包，请先下载更新')
-    }
-
-    console.log(`[AppUpdateService] 正在拉起安装程序: ${installer}`)
-
-    // 1. 提前断开远程协助会话并停止辅助后台进程，释放 resources/bin/ 目录下的文件句柄占用
-    try {
-      const { RemoteAssistService } = await import('./remote-assist/remote-assist-service')
-      await RemoteAssistService.getInstance().disconnect('update-restart')
-    } catch (e) {
-      console.warn('[AppUpdateService] 断开远程协助并停止 Helper 异常:', e)
-    }
-
-    // 2. 标记退出状态并主动销毁托盘，防止窗口 close 被拦截最小化到托盘
+  async installAndRestart(): Promise<boolean> {
+    await this.packages.install(
+      async () => {
+        const { RemoteAssistService } = await import('./remote-assist/remote-assist-service')
+        await RemoteAssistService.getInstance().disconnect('update-restart')
+      },
+      async (installer) => {
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(installer, [], { shell: false, detached: true, stdio: 'ignore' })
+          child.once('error', reject)
+          child.once('spawn', () => {
+            child.unref()
+            resolve()
+          })
+        })
+      },
+      this.offeredSignature
+    )
     try {
       const { AppTrayManager } = await import('../tray')
       AppTrayManager.getInstance().setQuitting(true)
       AppTrayManager.getInstance().destroy()
-    } catch (e) {
-      console.warn('[AppUpdateService] 清理托盘图标异常:', e)
+    } finally {
+      app.exit(0)
     }
-
-    // 3. 使用独立 shell 进程延迟脱钩拉起安装程序，彻底切断与当前宿主进程的父子进程树关系
-    // 并且立刻退出当前应用，保证安装器启动时宿主进程及所有文件锁已完全释放
-    if (process.platform === 'win32') {
-      const cmdStr = `ping 127.0.0.1 -n 2 >nul & start "" "${installer}"`
-      const child = spawn('cmd.exe', ['/c', cmdStr], {
-        detached: true,
-        stdio: 'ignore',
-        windowsVerbatimArguments: true
-      })
-      child.unref()
-    } else {
-      const proc = spawn(installer, [], {
-        detached: true,
-        stdio: 'ignore'
-      })
-      proc.unref()
-    }
-
-    // 4. 立即终止宿主进程（释放所有文件锁和动态库，让安装器接管后续流程）
-    app.exit(0)
-
     return true
   }
-
-  /**
-   * 应用启动静默检测（延时 4 秒，不阻塞启动首屏）
-   */
-  public startAutoCheck(onAvailable: (info: AppUpdateInfo) => void): void {
+  startAutoCheck(onAvailable: (info: AppUpdateInfo) => void): void {
     if (!this.config.autoCheck) return
     setTimeout(async () => {
       try {
         const info = await this.checkForUpdates()
-        if (info.hasUpdate) {
-          onAvailable(info)
-        }
-      } catch (err) {
-        console.warn('[AppUpdateService] 静默检查更新失败:', err)
+        if (info.hasUpdate) onAvailable(info)
+      } catch (e) {
+        console.warn('[AppUpdateService] 自动检查失败', e)
       }
     }, 4000)
   }
