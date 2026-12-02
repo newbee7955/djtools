@@ -191,8 +191,6 @@ export class ConfigBackupService {
       const lan = LanTransferService.getInstance()
       const status = await lan.getStatus()
       payload.lanTransfer = {
-        authEnabled: status.authEnabled,
-        authPin: status.authPin,
         autoPinInQr: status.autoPinInQr,
         saveDirectory: status.saveDirectory
       }
@@ -357,9 +355,6 @@ export class ConfigBackupService {
     // 5. 恢复局域网互传设置
     if (options.modules.lanTransfer !== false && data.lanTransfer) {
       const lan = LanTransferService.getInstance()
-      if (typeof data.lanTransfer.authEnabled === 'boolean') {
-        await lan.setAuthEnabled(data.lanTransfer.authEnabled)
-      }
       if (typeof data.lanTransfer.autoPinInQr === 'boolean') {
         await lan.setAutoPinInQr(data.lanTransfer.autoPinInQr)
       }

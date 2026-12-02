@@ -149,21 +149,12 @@ export default function App(): JSX.Element {
     showToast(`已切换绑定 IP 至: ${ip}`)
   }
 
-  // 切换验证码保护
-  const handleToggleAuth = async () => {
-    if (!sdk?.lan || !status) return
-    const next = !status.authEnabled
-    const s = await sdk.lan.setAuthEnabled(next)
-    setStatus(s)
-    showToast(next ? '已开启连接验证码保护' : '已关闭验证码（允许局域网免密访问）')
-  }
-
   // 刷新验证码
   const handleRefreshPin = async () => {
     if (!sdk?.lan) return
     const s = await sdk.lan.refreshPin()
     setStatus(s)
-    showToast('已刷新 6 位连接验证码')
+    showToast('已撤销原有连接并生成新配对码')
   }
 
   // 切换二维码自动携带验证码
@@ -172,7 +163,7 @@ export default function App(): JSX.Element {
     const next = !status.autoPinInQr
     const s = await sdk.lan.setAutoPinInQr(next)
     setStatus(s)
-    showToast(next ? '二维码已附带验证码（扫码免手输）' : '二维码不附带验证码（需手动输入）')
+    showToast(next ? '扫码可直接进行一次配对' : '扫码后需输入电脑上的验证码')
   }
 
   // 更改接收目录
@@ -267,10 +258,14 @@ export default function App(): JSX.Element {
   // 发送文本消息
   const handleSendMessage = async () => {
     if (!sdk?.lan || !inputText.trim()) return
-    const msg = await sdk.lan.sendTextMessage(inputText.trim())
-    setMessages((prev) => [...prev, msg])
-    setInputText('')
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    try {
+      const msg = await sdk.lan.sendTextMessage(inputText.trim())
+      setMessages((prev) => [...prev.filter((item) => item.id !== msg.id), msg])
+      setInputText('')
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    } catch {
+      showToast('消息未发送，请检查文字是否超过 64 KiB')
+    }
   }
 
   // 清空文本消息
@@ -427,34 +422,12 @@ export default function App(): JSX.Element {
             {/* 连接验证码卡片 */}
             {status?.running && (
               <div className="mt-3.5 bg-slate-950/80 border border-slate-800 rounded-xl p-3 shadow-md">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                    <span>🔒 连接验证码</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded ${
-                        status?.authEnabled
-                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                          : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {status?.authEnabled ? '已启用' : '已关闭'}
-                    </span>
-                  </div>
-                  <button
-                    onClick={handleToggleAuth}
-                    className={`text-[11px] px-2 py-0.5 rounded transition-colors ${
-                      status?.authEnabled
-                        ? 'text-slate-400 hover:text-rose-400'
-                        : 'text-emerald-400 hover:text-emerald-300'
-                    }`}
-                    title={status?.authEnabled ? '点击关闭验证码（免密模式）' : '点击开启验证码保护'}
-                  >
-                    {status?.authEnabled ? '关闭' : '开启'}
-                  </button>
+                <div className="mb-2 text-xs font-semibold text-slate-300">一次性配对码</div>
+                <div className="mb-2 text-[11px] text-slate-400">
+                  {status.pairExpiresAt ? new Date(status.pairExpiresAt).toLocaleTimeString()+' 到期。' : ''}
+                  每次可配对一台设备。重置会断开已有连接。
                 </div>
-
-                {status?.authEnabled ? (
-                  <div>
+                <div>
                     <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-2">
                       <span className="font-mono text-lg font-bold tracking-widest text-sky-400">
                         {status?.authPin ? `${status.authPin.slice(0, 3)} ${status.authPin.slice(3)}` : '------'}
@@ -463,9 +436,9 @@ export default function App(): JSX.Element {
                         <button
                           onClick={handleRefreshPin}
                           className="px-2 py-1 text-[11px] text-slate-400 hover:text-sky-400 hover:bg-slate-800 rounded transition-colors"
-                          title="刷新验证码"
+                          title="撤销现有连接并换码"
                         >
-                          🔄 换一个
+                          重置连接
                         </button>
                         <button
                           onClick={() => handleCopyText(status?.authPin || '')}
@@ -485,16 +458,11 @@ export default function App(): JSX.Element {
                           onChange={handleToggleAutoPinInQr}
                           className="rounded border-slate-700 bg-slate-900 text-sky-500 focus:ring-0 focus:ring-offset-0 w-3.5 h-3.5"
                         />
-                        <span>扫码自动携带验证码</span>
+                        <span>允许扫码直接配对</span>
                       </label>
                       <span className="text-[10px] text-slate-500">免手动输入</span>
                     </div>
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-slate-400 py-0.5">
-                    当前处于免密直连模式，同 Wi-Fi 设备可直接访问。
-                  </div>
-                )}
+                </div>
               </div>
             )}
 

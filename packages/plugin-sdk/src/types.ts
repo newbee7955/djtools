@@ -256,6 +256,7 @@ export interface LanTransferServerStatus {
   saveDirectory: string;
   authEnabled: boolean;
   authPin: string;
+  pairExpiresAt?: number;
   autoPinInQr: boolean;
 }
 

@@ -5,7 +5,10 @@ import path from 'path'
 import fs from 'fs'
 import { EventEmitter } from 'events'
 import QRCode from 'qrcode'
-import Busboy from 'busboy'
+import { randomUUID } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
+import { LanPairing, sessionLifetime } from './lan-pairing.ts'
+import { LanHttpError, receiveUpload, readJson, textLimit, uploadLimits } from './lan-upload.ts'
 import type {
   LanTransferServerStatus,
   LanTransferSharedFile,
@@ -44,10 +47,12 @@ export class LanTransferService extends EventEmitter {
   private deviceSseMap = new Map<http.ServerResponse, string>()
   private cleanupTimer: NodeJS.Timeout | null = null
 
-  private authEnabled = true
-  private authPin = this.generatePin()
+  private readonly pairing = new LanPairing()
   private autoPinInQr = true
-  private authTokens = new Set<string>()
+  private lifecycle = Promise.resolve()
+  private activeUploads = 0
+  private readonly uploadTasks = new Set<Promise<unknown>>()
+  private qrCache?: { url: string; svg: Promise<string> }
 
   private constructor() {
     super()
@@ -62,10 +67,6 @@ export class LanTransferService extends EventEmitter {
       LanTransferService.instance = new LanTransferService()
     }
     return LanTransferService.instance
-  }
-
-  private generatePin(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString()
   }
 
   // --- 配置加载与持久化 ---
@@ -83,15 +84,10 @@ export class LanTransferService extends EventEmitter {
         if (data.messages && Array.isArray(data.messages)) {
           this.messages = data.messages.slice(-50)
         }
-        if (data.authEnabled !== undefined) {
-          this.authEnabled = !!data.authEnabled
-        }
-        if (data.authPin && typeof data.authPin === 'string') {
-          this.authPin = data.authPin
-        }
         if (data.autoPinInQr !== undefined) {
           this.autoPinInQr = !!data.autoPinInQr
         }
+        if ('authPin' in data || 'authEnabled' in data) this.saveConfig()
       } catch (err) {
         console.warn('[LanTransferService] 加载配置文件失败:', err)
       }
@@ -104,11 +100,15 @@ export class LanTransferService extends EventEmitter {
         saveDirectory: this.saveDirectory,
         receivedFiles: this.receivedFiles,
         messages: this.messages.slice(-50),
-        authEnabled: this.authEnabled,
-        authPin: this.authPin,
         autoPinInQr: this.autoPinInQr
       }
-      fs.writeFileSync(this.configFile, JSON.stringify(data, null, 2), 'utf-8')
+      const pending = this.configFile + '.tmp'
+      try {
+        fs.writeFileSync(pending, JSON.stringify(data), { encoding: 'utf-8', mode: 0o600 })
+        fs.renameSync(pending, this.configFile)
+      } finally {
+        fs.rmSync(pending, { force: true })
+      }
     } catch (err) {
       console.error('[LanTransferService] 写入配置文件失败:', err)
     }
@@ -158,7 +158,7 @@ export class LanTransferService extends EventEmitter {
         if (!ip || ip.startsWith('127.')) continue
 
         // 仅收录常见局域网 IP
-        if (ip.startsWith('192.168.') || ip.startsWith('10.') || ip.startsWith('172.')) {
+        if (ip.startsWith('192.168.') || ip.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) {
           results.push({
             name: `${name} (${ip})`,
             ip,
@@ -215,124 +215,146 @@ export class LanTransferService extends EventEmitter {
     }
   }
 
-  // --- 启动服务 ---
-  public async startServer(options?: {
+  private serialize<T>(action: () => Promise<T>): Promise<T> {
+    const operation = this.lifecycle.then(action)
+    this.lifecycle = operation.then(
+      () => {},
+      () => {}
+    )
+    return operation
+  }
+
+  private selectedIp(ip?: string): string {
+    const available = this.getAvailableIps()
+    const recorded = available.find((a) => a.ip === this.currentIp)
+    const selected = ip || (recorded || available.find((a) => a.isDefault) || available[0])?.ip || '127.0.0.1'
+    if (selected !== '127.0.0.1' && !available.some((a) => a.ip === selected))
+      throw Error('请选择本机可用的局域网网卡')
+    return selected
+  }
+
+  public startServer(options?: {
     port?: number
     ip?: string
     saveDirectory?: string
   }): Promise<LanTransferServerStatus> {
-    if (this.running && this.server) {
-      if (options?.ip && options.ip !== this.currentIp) {
-        this.currentIp = options.ip
-      }
-      return this.getStatus()
-    }
-
-    if (options?.saveDirectory && fs.existsSync(options.saveDirectory)) {
-      this.saveDirectory = options.saveDirectory
-    }
-    this.ensureSaveDirectory()
-
-    const allIps = this.getAvailableIps()
-    this.currentIp = options?.ip || (allIps.find((i) => i.isDefault) || allIps[0]).ip
-    const desiredPort = options?.port || 8899
-
-    // 端口探活与自增查找
-    const listenServer = (port: number): Promise<number> => {
-      return new Promise((resolve, reject) => {
-        const srv = http.createServer((req, res) => this.handleHttpRequest(req, res))
-        srv.once('error', (err: any) => {
-          if (err.code === 'EADDRINUSE') {
-            srv.close()
-            resolve(listenServer(port + 1))
-          } else {
-            reject(err)
-          }
-        })
-        srv.listen(port, '0.0.0.0', () => {
-          this.server = srv
-          resolve(port)
-        })
-      })
-    }
-
-    this.currentPort = await listenServer(desiredPort)
-    this.running = true
-    this.startHousekeeping()
-    console.log(`[LanTransferService] 服务已启动: http://${this.currentIp}:${this.currentPort}`)
-
-    this.emitEvent({
-      type: 'server-status',
-      payload: { running: true, port: this.currentPort, ip: this.currentIp }
+    return this.serialize(async () => {
+      const ip = this.selectedIp(options?.ip)
+      if (
+        this.server &&
+        ip === this.currentIp &&
+        (options?.port === undefined || options.port === 0 || options.port === this.currentPort)
+      )
+        return this.getStatus()
+      const port = options?.port ?? (this.running ? this.currentPort : 8899)
+      if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('无效的端口')
+      if (options?.saveDirectory && fs.existsSync(options.saveDirectory))
+        this.saveDirectory = options.saveDirectory
+      await this.closeListener()
+      return this.bind(ip, port)
     })
-
-    return this.getStatus()
   }
 
-  // --- 停止服务 ---
-  public async stopServer(): Promise<boolean> {
-    if (!this.running || !this.server) {
-      return true
-    }
-
-    this.stopHousekeeping()
-
-    // 关闭所有活跃的 SSE 客户端连接
-    for (const client of this.sseClients) {
+  private async bind(ip: string, requestedPort: number): Promise<LanTransferServerStatus> {
+    this.ensureSaveDirectory()
+    for (let port = requestedPort; port <= Math.min(65535, requestedPort + 15); port++) {
+      const server = http.createServer(
+        { maxHeaderSize: 16384, headersTimeout: 10000, requestTimeout: 120000 },
+        (req, res) => {
+          void this.handleHttpRequest(req, res).catch((e: unknown) => {
+            if (res.destroyed || res.writableEnded) return
+            if (res.headersSent) {
+              res.destroy()
+              return
+            }
+            const status = e instanceof LanHttpError ? e.status : 500
+            res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+            res.end(
+              JSON.stringify({ success: false, error: e instanceof LanHttpError ? e.message : '请求未完成' })
+            )
+          })
+        }
+      )
+      server.maxConnections = 64
       try {
-        client.end()
-      } catch {}
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject)
+          server.listen(port, ip, () => {
+            server.off('error', reject)
+            resolve()
+          })
+        })
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EADDRINUSE' && port < Math.min(65535, requestedPort + 15))
+          continue
+        throw e
+      }
+      this.server = server
+      this.running = true
+      this.currentIp = ip
+      this.currentPort = (server.address() as { port: number }).port
+      this.startHousekeeping()
+      this.emitEvent({ type: 'server-status', payload: { running: true, ip, port: this.currentPort } })
+      return this.getStatus()
     }
+    throw Error('没有可用的监听端口')
+  }
+
+  private async closeListener(): Promise<boolean> {
+    const server = this.server
+    this.server = null
+    this.running = false
+    this.stopHousekeeping()
+    this.revokeSessions()
+    if (server) {
+      const stopped = new Promise<void>((resolve) => server.close(() => resolve()))
+      server.closeAllConnections()
+      await stopped
+      await Promise.allSettled([...this.uploadTasks])
+      this.emitEvent({ type: 'server-status', payload: { running: false } })
+    }
+    return true
+  }
+  private revokeSessions() {
+    for (const client of this.sseClients) client.end()
     this.sseClients.clear()
     this.deviceSseMap.clear()
     this.connectedDevices.clear()
-
-    return new Promise((resolve) => {
-      this.server?.close(() => {
-        this.server = null
-        this.running = false
-        console.log('[LanTransferService] 服务已停止')
-        this.emitEvent({
-          type: 'server-status',
-          payload: { running: false }
-        })
-        resolve(true)
-      })
+    this.pairing.revoke()
+    this.qrCache = undefined
+  }
+  public stopServer() {
+    return this.serialize(() => this.closeListener())
+  }
+  public switchIp(newIp: string): Promise<LanTransferServerStatus> {
+    return this.serialize(async () => {
+      const ip = this.selectedIp(newIp)
+      if (ip === this.currentIp) return this.getStatus()
+      if (!this.running) {
+        this.currentIp = ip
+        return this.getStatus()
+      }
+      const port = this.currentPort
+      await this.closeListener()
+      return this.bind(ip, port)
     })
   }
-
-  // --- 切换网卡绑定 IP ---
-  public async switchIp(newIp: string): Promise<LanTransferServerStatus> {
-    this.currentIp = newIp
+  // Kept for older installed plugins. All current listeners require pairing.
+  public async setAuthEnabled(_enabled: boolean) {
     return this.getStatus()
   }
-
-  // --- 验证码与安全配置 ---
-  public async setAuthEnabled(enabled: boolean): Promise<LanTransferServerStatus> {
-    this.authEnabled = enabled
-    this.saveConfig()
-    this.broadcastSse('auth-changed', { authEnabled: this.authEnabled })
-    const status = await this.getStatus()
-    this.emitEvent({ type: 'server-status', payload: status })
-    return status
-  }
-
   public async refreshPin(): Promise<LanTransferServerStatus> {
-    this.authPin = this.generatePin()
-    this.authTokens.clear()
-    this.saveConfig()
-    this.broadcastSse('auth-changed', { authEnabled: this.authEnabled, pinRefreshed: true })
-    const status = await this.getStatus()
-    this.emitEvent({ type: 'server-status', payload: status })
-    return status
+    this.broadcastSse('auth-changed', { pinRefreshed: true })
+    this.revokeSessions()
+    this.emitEvent({ type: 'server-status', payload: { running: this.running } })
+    return this.getStatus()
   }
-
   public async setAutoPinInQr(enabled: boolean): Promise<LanTransferServerStatus> {
     this.autoPinInQr = enabled
+    this.pairing.rotateInvitation()
     this.saveConfig()
-    const status = await this.getStatus()
-    this.emitEvent({ type: 'server-status', payload: status })
-    return status
+    this.emitEvent({ type: 'server-status', payload: { running: this.running } })
+    return this.getStatus()
   }
 
   // --- 心跳保活与自动清理定时器 ---
@@ -351,6 +373,7 @@ export class LanTransferService extends EventEmitter {
   }
 
   private housekeeping(): void {
+    this.pairing.expire()
     const now = Date.now()
     const toRemove: string[] = []
 
@@ -384,11 +407,10 @@ export class LanTransferService extends EventEmitter {
     }
 
     const baseUrl = `http://${this.currentIp}:${this.currentPort}`
-    const url = this.running && this.authEnabled && this.autoPinInQr
-      ? `${baseUrl}?pin=${this.authPin}`
-      : baseUrl
-    const qrCodeSvg = this.running ? await this.generateQrCodeSvg(url) : ''
-
+    const invitation = this.running ? this.pairing.invitation() : undefined
+    const url = invitation && this.autoPinInQr ? baseUrl + '/#pair=' + invitation.ticket : baseUrl
+    if (this.running && this.qrCache?.url !== url) this.qrCache = { url, svg: this.generateQrCodeSvg(url) }
+    const qrCodeSvg = this.running ? await this.qrCache!.svg : ''
     const devices = Array.from(this.connectedDevices.values())
 
     return {
@@ -400,8 +422,9 @@ export class LanTransferService extends EventEmitter {
       qrCodeSvg,
       connectedDevices: devices,
       saveDirectory: this.saveDirectory,
-      authEnabled: this.authEnabled,
-      authPin: this.authPin,
+      authEnabled: true,
+      authPin: invitation?.pin || '',
+      pairExpiresAt: invitation?.expiresAt,
       autoPinInQr: this.autoPinInQr
     }
   }
@@ -423,7 +446,7 @@ export class LanTransferService extends EventEmitter {
   private recordDevice(req: http.IncomingMessage, explicitId?: string, customName?: string): ConnectedDevice {
     const ip = req.socket.remoteAddress?.replace(/^.*:/, '') || '127.0.0.1'
     const ua = req.headers['user-agent'] || ''
-    const deviceName = customName || this.identifyDevice(ua)
+    const deviceName = (customName || this.identifyDevice(ua)).slice(0, 64)
     const deviceId = explicitId || `${ip}_${deviceName}`
 
     const existing = this.connectedDevices.get(deviceId)
@@ -452,28 +475,15 @@ export class LanTransferService extends EventEmitter {
     }
   }
 
-  private checkAuth(req: http.IncomingMessage, urlObj: URL): boolean {
-    if (!this.authEnabled) return true
-
-    const authHeader = req.headers['authorization'] || ''
-    const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim()
-    const customToken = (req.headers['x-auth-token'] as string) || ''
-    const queryToken = urlObj.searchParams.get('token') || ''
-    const queryPin = urlObj.searchParams.get('pin') || ''
-
-    if (bearerToken && this.authTokens.has(bearerToken)) return true
-    if (customToken && this.authTokens.has(customToken)) return true
-    if (queryToken && this.authTokens.has(queryToken)) return true
-    if (queryPin && queryPin === this.authPin) return true
-
-    return false
-  }
-
   // --- SSE 实时推送 ---
   private broadcastSse(eventType: string, data: any): void {
     const payload = `event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`
     for (const client of this.sseClients) {
       try {
+        if (client.writableLength > 128 * 1024) {
+          client.destroy()
+          continue
+        }
         client.write(payload)
       } catch {
         this.sseClients.delete(client)
@@ -487,135 +497,124 @@ export class LanTransferService extends EventEmitter {
 
   // --- HTTP 请求分发 ---
   private async handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
-    const pathname = urlObj.pathname
-    const method = req.method?.toUpperCase() || 'GET'
-
-    // 跨域 Header（支持各类移动端浏览器）
-    res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range')
-    if (method === 'OPTIONS') {
-      res.writeHead(204)
-      res.end()
+    const origin = 'http://' + this.currentIp + ':' + this.currentPort
+    const urlObj = new URL(req.url || '/', origin)
+    const { pathname } = urlObj
+    const method = req.method || 'GET'
+    const ip = req.socket.remoteAddress || ''
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify(body))
+    }
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (
+      !this.running ||
+      req.headers.host !== this.currentIp + ':' + this.currentPort ||
+      urlObj.origin !== origin ||
+      (req.headers.origin && req.headers.origin !== origin) ||
+      (req.headers['sec-fetch-site'] === 'cross-site' && method !== 'GET')
+    ) {
+      json(403, { error: '请求来源不匹配' })
       return
     }
-
-    // 1. 移动端 H5 主页
-    if (pathname === '/' || pathname === '/index.html') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy':
+          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+      })
       res.end(this.getMobileH5Html())
       return
     }
-
-    // 2. 状态查询 API（供未认证手机探测环境）
-    if (pathname === '/api/status' && method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(
-        JSON.stringify({
-          pcName: os.hostname(),
-          os: `${os.type()} ${os.release()}`,
-          ip: this.currentIp,
-          port: this.currentPort,
-          saveDirectory: this.saveDirectory,
-          authRequired: this.authEnabled
-        })
-      )
+    if (method === 'GET' && pathname === '/api/status') {
+      json(200, { authRequired: true })
       return
     }
-
-    // 3. 验证码校验 API
-    if (pathname === '/api/auth/verify' && method === 'POST') {
-      let body = ''
-      req.on('data', (chunk) => (body += chunk))
-      req.on('end', () => {
-        try {
-          const parsed = JSON.parse(body || '{}')
-          const submittedPin = (parsed.pin || '').trim()
-          const clientDeviceName = (parsed.deviceName || '').trim()
-          const clientDeviceId = (parsed.deviceId || '').trim()
-
-          if (!this.authEnabled || submittedPin === this.authPin) {
-            const token = Math.random().toString(36).slice(2) + Date.now().toString(36)
-            this.authTokens.add(token)
-            const dev = this.recordDevice(req, clientDeviceId, clientDeviceName)
-
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(
-              JSON.stringify({
-                success: true,
-                token,
-                deviceId: dev.id,
-                deviceName: dev.deviceName
-              })
-            )
-          } else {
-            res.writeHead(401, { 'Content-Type': 'application/json' })
-            res.end(
-              JSON.stringify({
-                success: false,
-                error: '验证码错误，请重新核对电脑端显示的 6 位 PIN 码'
-              })
-            )
-          }
-        } catch (e: any) {
-          res.writeHead(400, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: false, error: '请求数据格式错误' }))
-        }
+    if (method === 'POST' && pathname === '/api/auth/verify') {
+      const payload = await readJson(req, 4096)
+      if (!this.running || this.currentIp !== req.socket.localAddress) {
+        json(403, { error: '监听已结束' })
+        return
+      }
+      const result = this.pairing.exchange(ip, {
+        pin: payload.pin,
+        ticket: this.autoPinInQr ? payload.ticket : undefined
+      })
+      if (result.status !== 200) {
+        if (result.status === 429) res.setHeader('Retry-After', '60')
+        json(result.status, {
+          success: false,
+          error: result.status === 429 ? '配对尝试过多，请稍后重试' : '配对码已失效，请使用电脑上的新码'
+        })
+        return
+      }
+      const session = result.session
+      const name = typeof payload.deviceName === 'string' ? payload.deviceName.trim().slice(0, 64) : undefined
+      const device = this.recordDevice(req, session.id, name)
+      res.setHeader(
+        'Set-Cookie',
+        'doujiao_lan_' +
+          this.currentPort +
+          '=' +
+          session.token +
+          '; HttpOnly; SameSite=Strict; Path=/api/; Max-Age=' +
+          sessionLifetime / 1000
+      )
+      // Older local API clients can still use Authorization. The H5 relies solely on the HttpOnly cookie.
+      json(200, {
+        success: true,
+        token: session.token,
+        deviceId: device.id,
+        deviceName: device.deviceName,
+        pcName: os.hostname()
       })
       return
     }
-
-    // 4. 设备退出通知（手机关闭网页或卸载页面上报）
-    if (pathname === '/api/leave') {
-      const deviceId = urlObj.searchParams.get('id') || urlObj.searchParams.get('deviceId')
-      if (deviceId && this.connectedDevices.has(deviceId)) {
-        const dev = this.connectedDevices.get(deviceId)!
-        this.connectedDevices.delete(deviceId)
-        console.log(`[LanTransferService] 手机端主动离开: ${dev.deviceName} (${dev.ip}) id=${deviceId}`)
-        this.emitEvent({
-          type: 'device-disconnected',
-          payload: { deviceId: dev.id, deviceName: dev.deviceName, ip: dev.ip }
-        })
-        this.broadcastSse('device-count', { count: this.connectedDevices.size })
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ success: true }))
+    const cookiePrefix = 'doujiao_lan_' + this.currentPort + '='
+    const cookie = (req.headers.cookie || '')
+      .split(';')
+      .map((s) => s.trim())
+      .find((s) => s.startsWith(cookiePrefix))
+      ?.slice(cookiePrefix.length)
+    const bearer = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(req.headers.authorization || '')?.[1]
+    const session = this.pairing.authorize(bearer || cookie || '', ip)
+    if (!session) {
+      json(401, { success: false, needPin: true, error: '请先配对' })
       return
     }
-
-    // 5. 设备保活心跳
-    if (pathname === '/api/heartbeat') {
-      if (!this.checkAuth(req, urlObj)) {
-        res.writeHead(401, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ error: 'Unauthorized', needPin: true }))
-        return
-      }
-      const deviceId = urlObj.searchParams.get('id') || urlObj.searchParams.get('deviceId')
-      if (deviceId && this.connectedDevices.has(deviceId)) {
-        const dev = this.connectedDevices.get(deviceId)!
-        dev.lastSeen = Date.now()
-      } else if (deviceId) {
-        this.recordDevice(req, deviceId)
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ success: true, timestamp: Date.now() }))
+    const write = method === 'POST' && (pathname === '/api/messages' || pathname === '/api/upload')
+    if (!this.pairing.allowRequest(session, write)) {
+      req.resume()
+      res.setHeader('Retry-After', '60')
+      json(429, { error: '请求过于频繁，请稍后重试' })
       return
     }
-
-    // --- 受控鉴权拦截 ---
-    if (!this.checkAuth(req, urlObj)) {
-      res.writeHead(401, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ success: false, error: 'Unauthorized', needPin: true }))
-      return
-    }
-
-    const clientDeviceId = urlObj.searchParams.get('id') || urlObj.searchParams.get('deviceId')
-    const currentDevice = this.recordDevice(req, clientDeviceId || undefined)
+    const signal = session.controller.signal
+    const revoked = () => res.destroy()
+    signal.addEventListener('abort', revoked, { once: true })
+    res.once('close', () => signal.removeEventListener('abort', revoked))
+    const currentDevice = this.recordDevice(req, session.id)
     const deviceName = currentDevice.deviceName
+    if (pathname === '/api/leave' && method === 'POST') {
+      this.connectedDevices.delete(session.id)
+      this.emitEvent({ type: 'device-disconnected', payload: { deviceId: session.id, deviceName, ip } })
+      json(200, { success: true })
+      return
+    }
+    if (pathname === '/api/heartbeat' && method === 'GET') {
+      json(200, { success: true, timestamp: Date.now() })
+      return
+    }
 
     // 6. SSE 实时事件流
     if (pathname === '/api/events' && method === 'GET') {
+      if (this.sseClients.size >= 32 || currentDevice.sseCount >= 3) {
+        json(429, { error: '连接数已达上限' })
+        return
+      }
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
@@ -626,7 +625,7 @@ export class LanTransferService extends EventEmitter {
       this.deviceSseMap.set(res, currentDevice.id)
       currentDevice.sseCount = (currentDevice.sseCount || 0) + 1
 
-      req.on('close', () => {
+      res.on('close', () => {
         this.sseClients.delete(res)
         const dId = this.deviceSseMap.get(res)
         this.deviceSseMap.delete(res)
@@ -664,177 +663,129 @@ export class LanTransferService extends EventEmitter {
     if (pathname.startsWith('/api/download/') && method === 'GET') {
       const fileId = pathname.replace('/api/download/', '').trim()
       const target = this.sharedFiles.find((f) => f.id === fileId)
-      if (!target || !fs.existsSync(target.localPath)) {
+      const stat = target && (await fs.promises.stat(target.localPath).catch(() => undefined))
+      if (!target || !stat?.isFile()) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('文件不存在或已被移除')
         return
       }
 
-      target.downloadCount = (target.downloadCount || 0) + 1
-      this.emitEvent({
-        type: 'share-downloaded',
-        payload: { fileId: target.id, fileName: target.name, deviceName }
-      })
-      this.broadcastSse('files-updated', { files: this.sharedFiles })
-
       const filePath = target.localPath
-      const stat = fs.statSync(filePath)
       const fileSize = stat.size
       const range = req.headers.range
 
       const encodedName = encodeURIComponent(target.name)
       const disposition = `attachment; filename="${encodedName}"; filename*=UTF-8''${encodedName}`
 
+      let start = 0,
+        end = fileSize - 1
       if (range) {
-        const parts = range.replace(/bytes=/, '').split('-')
-        const start = parseInt(parts[0], 10)
-        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1
-        const chunksize = end - start + 1
-        const stream = fs.createReadStream(filePath, { start, end })
-
-        res.writeHead(206, {
-          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-          'Accept-Ranges': 'bytes',
-          'Content-Length': chunksize,
-          'Content-Type': target.mimeType || 'application/octet-stream',
-          'Content-Disposition': disposition
-        })
-        stream.pipe(res)
-      } else {
-        res.writeHead(200, {
-          'Content-Length': fileSize,
-          'Content-Type': target.mimeType || 'application/octet-stream',
-          'Content-Disposition': disposition
-        })
-        fs.createReadStream(filePath).pipe(res)
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+        if (match && (match[1] || match[2])) {
+          start = match[1] ? Number(match[1]) : Math.max(0, fileSize - Number(match[2]))
+          end = match[1] && match[2] ? Math.min(end, Number(match[2])) : end
+        }
+        if (
+          !match ||
+          (!match[1] && !match[2]) ||
+          !Number.isSafeInteger(start) ||
+          !Number.isSafeInteger(end) ||
+          start > end ||
+          start >= fileSize
+        ) {
+          res.writeHead(416, { 'Content-Range': 'bytes */' + fileSize })
+          res.end()
+          return
+        }
+        res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + fileSize)
       }
-      return
-    }
+      target.downloadCount = (target.downloadCount || 0) + 1
+      this.emitEvent({
+        type: 'share-downloaded',
+        payload: { fileId: target.id, fileName: target.name, deviceName }
+      })
+      this.broadcastSse('files-updated', { count: this.sharedFiles.length })
 
-    // 6. 手机端流式上传文件 (Phone -> PC)
-    if (pathname === '/api/upload' && method === 'POST') {
-      const clientIp = req.socket.remoteAddress?.replace(/^.*:/, '') || '127.0.0.1'
-      let busboy: any
-      try {
-        busboy = Busboy({ headers: req.headers })
-      } catch (err: any) {
-        res.writeHead(400, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ success: false, error: '无效的表单请求: ' + err.message }))
+      res.writeHead(range ? 206 : 200, {
+        'Accept-Ranges': 'bytes',
+        'Content-Length': Math.max(0, end - start + 1),
+        'Content-Type': target.mimeType || 'application/octet-stream',
+        'Content-Disposition': disposition
+      })
+      if (!fileSize) {
+        res.end()
         return
       }
-
-      const uploadedFiles: LanTransferReceivedFile[] = []
-
-      busboy.on('file', (fieldname: string, fileStream: NodeJS.ReadableStream, fileInfo: any) => {
-        const { filename, mimeType } = fileInfo
-        let cleanName = path.basename(filename || `upload_${Date.now()}.bin`)
-        // 避免文件名冲突
-        let targetPath = path.join(this.saveDirectory, cleanName)
-        if (fs.existsSync(targetPath)) {
-          const ext = path.extname(cleanName)
-          const base = path.basename(cleanName, ext)
-          cleanName = `${base}_${Date.now()}${ext}`
-          targetPath = path.join(this.saveDirectory, cleanName)
-        }
-
-        const writeStream = fs.createWriteStream(targetPath)
-        let bytesReceived = 0
-
-        fileStream.on('data', (chunk: Buffer) => {
-          bytesReceived += chunk.length
-          this.emitEvent({
-            type: 'upload-progress',
-            payload: {
-              fileName: cleanName,
-              bytesReceived,
-              deviceName
-            }
-          })
-        })
-
-        fileStream.on('end', () => {
-          const record: LanTransferReceivedFile = {
-            id: `recv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            name: cleanName,
-            size: bytesReceived,
-            localPath: targetPath,
-            mimeType: mimeType || 'application/octet-stream',
-            senderDevice: deviceName,
-            senderIp: clientIp,
-            receivedAt: Date.now()
-          }
-          uploadedFiles.push(record)
-          this.receivedFiles.unshift(record)
-          this.saveConfig()
-
-          this.emitEvent({
-            type: 'file-received',
-            payload: record
-          })
-        })
-
-        fileStream.pipe(writeStream)
-      })
-
-      busboy.on('finish', () => {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ success: true, files: uploadedFiles }))
-      })
-
-      busboy.on('error', (err: any) => {
-        console.error('[LanTransferService] Busboy 处理上传出错:', err)
-        res.writeHead(500, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ success: false, error: err.message }))
-      })
-
-      req.pipe(busboy)
+      await pipeline(fs.createReadStream(filePath, { start, end }), res, { signal })
       return
     }
 
-    // 7. 文本消息列表与发送
+    if (pathname === '/api/upload' && method === 'POST') {
+      if (this.activeUploads >= 2) {
+        req.resume()
+        json(429, { error: '正在接收其他文件，请稍后重试' })
+        return
+      }
+      this.activeUploads++
+      let lastProgress = 0
+      const task = receiveUpload(req, this.saveDirectory, uploadLimits, signal, (fileName, bytesReceived) => {
+        if (Date.now() - lastProgress < 100) return
+        lastProgress = Date.now()
+        this.emitEvent({ type: 'upload-progress', payload: { fileName, bytesReceived, deviceName } })
+      })
+      this.uploadTasks.add(task)
+      try {
+        const received = await task
+        const records = received.map((file) => ({
+          ...file,
+          id: randomUUID(),
+          senderDevice: deviceName,
+          senderIp: ip,
+          receivedAt: Date.now()
+        }))
+        this.receivedFiles.unshift(...records)
+        this.receivedFiles = this.receivedFiles.slice(0, 1000)
+        this.saveConfig()
+        for (const record of records) this.emitEvent({ type: 'file-received', payload: record })
+        json(200, {
+          success: true,
+          files: records.map(({ id, name, size, mimeType }) => ({ id, name, size, mimeType }))
+        })
+      } finally {
+        this.uploadTasks.delete(task)
+        this.activeUploads--
+      }
+      return
+    }
     if (pathname === '/api/messages') {
       if (method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ messages: this.messages }))
+        json(200, { messages: this.messages })
         return
       }
-
       if (method === 'POST') {
-        let body = ''
-        req.on('data', (chunk) => (body += chunk))
-        req.on('end', () => {
-          try {
-            const data = JSON.parse(body)
-            const text = (data.text || '').trim()
-            if (!text) {
-              res.writeHead(400, { 'Content-Type': 'application/json' })
-              res.end(JSON.stringify({ success: false, error: '文本内容不能为空' }))
-              return
-            }
-
-            const newMsg: LanTransferMessage = {
-              id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              text,
-              sender: 'mobile',
-              senderDevice: deviceName,
-              timestamp: Date.now()
-            }
-            this.messages.push(newMsg)
-            this.saveConfig()
-
-            this.broadcastSse('message-received', newMsg)
-            this.emitEvent({
-              type: 'message-received',
-              payload: newMsg
-            })
-
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ success: true, message: newMsg }))
-          } catch (err: any) {
-            res.writeHead(500, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
+        const input = await readJson(req, 6 * textLimit + 1024)
+        signal.throwIfAborted()
+        const text = typeof input.text === 'string' ? input.text.trim() : ''
+        if (!text) {
+          json(400, { success: false, error: '请输入文字' })
+          return
+        }
+        if (Buffer.byteLength(text) > textLimit) {
+          json(413, { error: '文字超过大小限制' })
+          return
+        }
+        const message: LanTransferMessage = {
+          id: randomUUID(),
+          text,
+          sender: 'mobile',
+          senderDevice: deviceName,
+          timestamp: Date.now()
+        }
+        this.messages = [...this.messages.slice(-49), message]
+        this.saveConfig()
+        this.broadcastSse('message-received', message)
+        this.emitEvent({ type: 'message-received', payload: message })
+        json(200, { success: true, message })
         return
       }
     }
@@ -876,11 +827,12 @@ export class LanTransferService extends EventEmitter {
         downloadCount: 0,
         createdAt: Date.now()
       }
+      if (this.sharedFiles.length >= 1000) break
       this.sharedFiles.push(item)
       added.push(item)
     }
 
-    this.broadcastSse('files-updated', { files: this.sharedFiles })
+    this.broadcastSse('files-updated', { count: this.sharedFiles.length })
     return added
   }
 
@@ -888,7 +840,7 @@ export class LanTransferService extends EventEmitter {
     const index = this.sharedFiles.findIndex((f) => f.id === id)
     if (index >= 0) {
       this.sharedFiles.splice(index, 1)
-      this.broadcastSse('files-updated', { files: this.sharedFiles })
+      this.broadcastSse('files-updated', { count: this.sharedFiles.length })
       return true
     }
     return false
@@ -966,6 +918,8 @@ export class LanTransferService extends EventEmitter {
   }
 
   public sendTextMessage(text: string): LanTransferMessage {
+    if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > textLimit)
+      throw Error('文字为空或超过 64 KiB')
     const msg: LanTransferMessage = {
       id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       text: text.trim(),
@@ -973,7 +927,7 @@ export class LanTransferService extends EventEmitter {
       senderDevice: `${os.hostname()} (电脑)`,
       timestamp: Date.now()
     }
-    this.messages.push(msg)
+    this.messages = [...this.messages.slice(-49), msg]
     this.saveConfig()
 
     this.broadcastSse('message-received', msg)
@@ -1324,9 +1278,9 @@ export class LanTransferService extends EventEmitter {
   </header>
 
   <nav>
-    <button class="nav-btn active" onclick="switchTab('upload')">📤 发给电脑</button>
-    <button class="nav-btn" onclick="switchTab('download')">📥 来自电脑 (<span id="pcFileCount">0</span>)</button>
-    <button class="nav-btn" onclick="switchTab('text')">💬 文本互传</button>
+    <button class="nav-btn active" onclick="switchTab('upload', this)">📤 发给电脑</button>
+    <button class="nav-btn" onclick="switchTab('download', this)">📥 来自电脑 (<span id="pcFileCount">0</span>)</button>
+    <button class="nav-btn" onclick="switchTab('text', this)">💬 文本互传</button>
   </nav>
 
   <main>
@@ -1388,12 +1342,11 @@ export class LanTransferService extends EventEmitter {
 
   <script>
     let wakeLock = null;
-    let authToken = sessionStorage.getItem('doujiao_lan_token') || '';
-    let deviceId = localStorage.getItem('doujiao_lan_dev_id') || '';
-    if (!deviceId) {
-      deviceId = 'dev_' + Math.random().toString(36).slice(2, 9);
-      localStorage.setItem('doujiao_lan_dev_id', deviceId);
-    }
+    // Remove credentials left by the earlier H5. Current sessions use an HttpOnly cookie.
+    try {
+      sessionStorage.removeItem('doujiao_lan_token');
+      localStorage.removeItem('doujiao_lan_dev_id');
+    } catch {}
 
     async function requestWakeLock() {
       if ('wakeLock' in navigator) {
@@ -1411,11 +1364,11 @@ export class LanTransferService extends EventEmitter {
       setTimeout(() => { t.style.display = 'none'; }, 2500);
     }
 
-    function switchTab(tabId) {
+    function switchTab(tabId, button) {
       document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
       document.querySelectorAll('.nav-btn').forEach(el => el.classList.remove('active'));
       document.getElementById('tab-' + tabId).classList.add('active');
-      event.currentTarget.classList.add('active');
+      button.classList.add('active');
       if (tabId === 'download') fetchFiles();
       if (tabId === 'text') fetchMessages();
     }
@@ -1439,88 +1392,60 @@ export class LanTransferService extends EventEmitter {
     }
 
     // --- 认证请求封装 ---
-    function authFetch(url, options = {}) {
-      options.headers = options.headers || {};
-      if (authToken) {
-        if (options.headers instanceof Headers) {
-          options.headers.set('Authorization', 'Bearer ' + authToken);
-          options.headers.set('x-auth-token', authToken);
-        } else {
-          options.headers['Authorization'] = 'Bearer ' + authToken;
-          options.headers['x-auth-token'] = authToken;
-        }
-      }
-      return fetch(url, options);
+    let heartbeatTimer = null, es = null;
+    function showPairing() {
+      clearInterval(heartbeatTimer);
+      if (es) { es.close(); es = null; }
+      document.getElementById('downloadFileList').replaceChildren();
+      document.getElementById('chatBox').replaceChildren();
+      document.getElementById('pcFileCount').textContent='0';
+      document.getElementById('authModal').style.display = 'flex';
     }
-
-    async function submitPin(autoPin) {
-      const pin = autoPin || document.getElementById('pinInput').value.trim();
-      const errEl = document.getElementById('authError');
-      if (!pin) {
-        errEl.innerText = '请输入 6 位数字验证码';
-        errEl.style.display = 'block';
-        return;
-      }
+    async function authFetch(url, options = {}) {
+      const response = await fetch(url, options);
+      if (response.status === 401) showPairing();
+      return response;
+    }
+    async function submitPin(ticket) {
+      const pin = document.getElementById('pinInput').value.trim();
+      const err = document.getElementById('authError');
+      if (!ticket && !pin) { err.textContent='请输入验证码'; err.style.display='block'; return; }
       try {
-        const res = await fetch('/api/auth/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin, deviceId })
-        });
-        const data = await res.json();
-        if (data.success && data.token) {
-          authToken = data.token;
-          sessionStorage.setItem('doujiao_lan_token', authToken);
-          document.getElementById('authModal').style.display = 'none';
-          errEl.style.display = 'none';
-          showToast('🎉 连接配对成功！');
-          onAuthenticated();
-        } else {
-          errEl.innerText = data.error || '验证码错误，请核对电脑端显示的 6 位 PIN 码';
-          errEl.style.display = 'block';
-          document.getElementById('authModal').style.display = 'flex';
-        }
-      } catch (err) {
-        errEl.innerText = '网络连接异常，请重试';
-        errEl.style.display = 'block';
-      }
+        const res=await fetch('/api/auth/verify',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(ticket ? {ticket} : {pin})});
+        const response=await res.json();
+        if (!res.ok) { err.textContent=response.error || '配对失败'; err.style.display='block'; showPairing();return; }
+        document.getElementById('pinInput').value='';
+        document.getElementById('pcNameDisplay').textContent=response.pcName || '电脑已在线';
+        err.style.display='none';
+        onAuthenticated();
+      } catch { err.textContent='连接中断，请重试';err.style.display='block';showPairing(); }
     }
-
-    // --- 心跳保活与离开通知 ---
-    let heartbeatTimer = null;
     function startHeartbeat() {
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      heartbeatTimer = setInterval(() => {
-        authFetch('/api/heartbeat?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken))
-          .catch(() => {});
-      }, 4000);
+      clearInterval(heartbeatTimer);
+      heartbeatTimer=setInterval(()=>authFetch('/api/heartbeat').catch(()=>{}),4000);
     }
-
-    function notifyLeave() {
-      try {
-        const url = '/api/leave?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken);
-        if (navigator.sendBeacon) {
-          navigator.sendBeacon(url);
-        } else {
-          fetch(url, { method: 'POST', keepalive: true }).catch(() => {});
-        }
-      } catch (e) {}
-    }
-    window.addEventListener('pagehide', notifyLeave);
-    window.addEventListener('beforeunload', notifyLeave);
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        authFetch('/api/heartbeat?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken)).catch(() => {});
-        fetchFiles();
-      }
+    window.addEventListener('pagehide',()=>{
+      if (es) es.close();
+      clearInterval(heartbeatTimer);
+      if (navigator.sendBeacon) navigator.sendBeacon('/api/leave');
+    });
+    window.addEventListener('pageshow',e=>{if(e.persisted) restoreSession();});
+    document.addEventListener('visibilitychange',()=>{
+      if (document.visibilityState==='visible') authFetch('/api/heartbeat').catch(()=>{});
     });
 
     // --- 上传处理 ---
     async function handleFileSelect(input) {
       const files = input.files;
       if (!files || files.length === 0) return;
-
+      const selected=Array.from(files);
+      if (selected.length > ${uploadLimits.files} || selected.some(file=>file.size > ${uploadLimits.fileBytes}) ||
+          selected.reduce((bytes,file)=>bytes+file.size,0) > ${uploadLimits.totalBytes}) {
+        input.value='';
+        showToast('每次最多 16 个文件，单个 256 MiB，合计 512 MiB');
+        return;
+      }
       await requestWakeLock();
       const progressBox = document.getElementById('progressBox');
       const progressBar = document.getElementById('progressBar');
@@ -1529,74 +1454,77 @@ export class LanTransferService extends EventEmitter {
 
       progressBox.style.display = 'block';
 
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        uploadFileName.innerText = '正在上传 (' + (i + 1) + '/' + files.length + '): ' + file.name;
-        progressBar.style.width = '0%';
+      try {
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          uploadFileName.innerText = '正在上传 (' + (i + 1) + '/' + files.length + '): ' + file.name;
+          progressBar.style.width = '0%';
 
-        await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          const formData = new FormData();
-          formData.append('file', file);
+          await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            const formData = new FormData();
+            formData.append('file', file);
 
-          let startTime = Date.now();
+            let startTime = Date.now();
 
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable) {
-              const percent = Math.round((e.loaded / e.total) * 100);
-              progressBar.style.width = percent + '%';
+            xhr.upload.onprogress = (e) => {
+              if (e.lengthComputable) {
+                const percent = Math.round((e.loaded / e.total) * 100);
+                progressBar.style.width = percent + '%';
 
-              const now = Date.now();
-              const elapsedSec = (now - startTime) / 1000;
-              if (elapsedSec > 0.3) {
-                const speedMB = ((e.loaded / 1024 / 1024) / elapsedSec).toFixed(1);
-                uploadSpeed.innerText = speedMB + ' MB/s (' + percent + '%)';
+                const now = Date.now();
+                const elapsedSec = (now - startTime) / 1000;
+                if (elapsedSec > 0.3) {
+                  const speedMB = ((e.loaded / 1024 / 1024) / elapsedSec).toFixed(1);
+                  uploadSpeed.innerText = speedMB + ' MB/s (' + percent + '%)';
+                }
               }
-            }
-          };
+            };
 
-          xhr.onload = () => {
-            if (xhr.status === 200) {
-              addSentRecord(file.name, file.size);
-              resolve();
-            } else if (xhr.status === 401) {
-              document.getElementById('authModal').style.display = 'flex';
-              reject(new Error('未授权'));
-            } else {
-              reject(new Error('上传失败'));
-            }
-          };
+            xhr.onload = () => {
+              if (xhr.status === 200) {
+                addSentRecord(file.name, file.size);
+                resolve();
+              } else if (xhr.status === 401) {
+                document.getElementById('authModal').style.display = 'flex';
+                reject(new Error('未授权'));
+              } else {
+                reject(new Error('上传失败'));
+              }
+            };
 
-          xhr.onerror = () => reject(new Error('网络错误'));
-          xhr.open('POST', '/api/upload?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken), true);
-          if (authToken) {
-            xhr.setRequestHeader('Authorization', 'Bearer ' + authToken);
-            xhr.setRequestHeader('x-auth-token', authToken);
-          }
-          xhr.send(formData);
-        });
-      }
+            xhr.onerror = () => reject(new Error('网络错误'));
+            xhr.open('POST','/api/upload',true);
+            xhr.send(formData);
+          });
+        }
 
-      progressBox.style.display = 'none';
-      input.value = '';
-      releaseWakeLock();
-      showToast('🎉 上传成功！电脑端已保存');
-      if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+        showToast('上传成功，电脑端已保存');
+      } catch { showToast('上传未完成，请检查文件大小及连接'); }
+      finally { progressBox.style.display='none';input.value='';releaseWakeLock(); }
     }
 
-    function addSentRecord(name, size) {
-      const list = document.getElementById('sentList');
-      if (list.querySelector('.empty-tip')) list.innerHTML = '';
-      const div = document.createElement('div');
-      div.className = 'file-item';
-      div.innerHTML = '<div class="file-info"><span class="file-icon">' + getIcon(name) + '</span><div><div class="file-name">' + name + '</div><div class="file-meta">' + formatSize(size) + ' · 已传电脑</div></div></div><span style="color:#34d399;font-size:12px;">✓ 已完成</span>';
-      list.prepend(div);
+    function element(tag, className, text) {
+      const node=document.createElement(tag);
+      if (className) node.className=className;
+      if (text !== undefined) node.textContent=text;
+      return node;
+    }
+    function fileRow(name,size) {
+      const row=element('div','file-item'), info=element('div','file-info'), details=element('div');
+      details.append(element('div','file-name',name),element('div','file-meta',formatSize(size)));
+      info.append(element('span','file-icon',getIcon(name)),details);row.append(info);return row;
+    }
+    function addSentRecord(name,size) {
+      const list=document.getElementById('sentList');
+      list.querySelector('.empty-tip')?.remove();
+      const row=fileRow(name,size);row.append(element('span','file-meta','已完成'));list.prepend(row);
     }
 
     // --- 获取电脑文件 ---
     async function fetchFiles() {
       try {
-        const res = await authFetch('/api/files?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken));
+        const res = await authFetch('/api/files');
         if (res.status === 401) {
           document.getElementById('authModal').style.display = 'flex';
           return;
@@ -1610,19 +1538,11 @@ export class LanTransferService extends EventEmitter {
           return;
         }
 
-        list.innerHTML = data.files.map(f => {
-          const dlUrl = '/api/download/' + encodeURIComponent(f.id) + '?token=' + encodeURIComponent(authToken) + '&id=' + encodeURIComponent(deviceId);
-          return '<div class="file-item">' +
-            '<div class="file-info">' +
-              '<span class="file-icon">' + getIcon(f.name) + '</span>' +
-              '<div>' +
-                '<div class="file-name">' + f.name + '</div>' +
-                '<div class="file-meta">' + formatSize(f.size) + '</div>' +
-              '</div>' +
-            '</div>' +
-            '<a href="' + dlUrl + '" class="file-dl-btn" download>下载</a>' +
-          '</div>';
-        }).join('');
+        list.replaceChildren(...data.files.map(f=>{
+          const row=fileRow(f.name,f.size),link=element('a','file-dl-btn','下载');
+          link.href='/api/download/'+encodeURIComponent(f.id);link.download=f.name;
+          row.append(link);return row;
+        }));
       } catch (err) {
         console.error(err);
       }
@@ -1631,7 +1551,7 @@ export class LanTransferService extends EventEmitter {
     // --- 文本互传 ---
     async function fetchMessages() {
       try {
-        const res = await authFetch('/api/messages?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken));
+        const res = await authFetch('/api/messages');
         if (res.status === 401) {
           document.getElementById('authModal').style.display = 'flex';
           return;
@@ -1647,16 +1567,13 @@ export class LanTransferService extends EventEmitter {
         box.innerHTML = '<div class="empty-tip">在下方输入文字、验证码或网址，即可秒发至电脑！</div>';
         return;
       }
-      box.innerHTML = msgs.map(m => {
-        const isMe = m.sender === 'mobile';
-        return '<div class="chat-bubble ' + (isMe ? 'mobile' : 'pc') + '">' +
-          '<div>' + escapeHtml(m.text) + '</div>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">' +
-            '<button class="chat-copy-btn" onclick="copyText(\\'' + escapeAttr(m.text) + '\\')">复制</button>' +
-            '<span class="chat-time">' + (isMe ? '手机' : (m.senderDevice || '电脑')) + '</span>' +
-          '</div>' +
-        '</div>';
-      }).join('');
+      box.replaceChildren(...msgs.map(m=>{
+        const mobile=m.sender==='mobile',row=element('div','chat-bubble '+(mobile?'mobile':'pc'));
+        const actions=element('div'),copy=element('button','chat-copy-btn','复制');
+        copy.addEventListener('click',()=>copyText(m.text));
+        actions.append(copy,element('span','chat-time',mobile?'手机':(m.senderDevice || '电脑')));
+        row.append(element('div','',m.text),actions);return row;
+      }));
       box.scrollTop = box.scrollHeight;
     }
 
@@ -1664,10 +1581,8 @@ export class LanTransferService extends EventEmitter {
       const input = document.getElementById('msgInput');
       const text = input.value.trim();
       if (!text) return;
-      input.value = '';
-
       try {
-        const res = await authFetch('/api/messages?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken), {
+        const res = await authFetch('/api/messages', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text })
@@ -1678,9 +1593,10 @@ export class LanTransferService extends EventEmitter {
         }
         const data = await res.json();
         if (data.success) {
+          input.value='';
           fetchMessages();
           showToast('已发往电脑');
-        }
+        } else { showToast(data.error || '发送失败'); }
       } catch (err) {
         showToast('发送失败');
       }
@@ -1700,67 +1616,26 @@ export class LanTransferService extends EventEmitter {
       }
     }
 
-    function escapeHtml(str) {
-      return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-    function escapeAttr(str) {
-      return (str || '').replace(/'/g, "\\\\'").replace(/"/g, '&quot;');
-    }
-
-    // --- SSE 实时感知 ---
-    let es = null;
     function initEventSource() {
-      if (es) { try { es.close(); } catch(e){} }
-      const url = '/api/events?id=' + encodeURIComponent(deviceId) + '&token=' + encodeURIComponent(authToken);
-      es = new EventSource(url);
-      es.addEventListener('files-updated', () => { fetchFiles(); showToast('电脑端更新了共享文件'); });
-      es.addEventListener('message-received', (e) => {
-        fetchMessages();
-        const data = JSON.parse(e.data);
-        if (data.sender !== 'mobile') showToast('收到来自电脑的新文字');
-      });
-      es.addEventListener('auth-changed', (e) => {
-        const data = JSON.parse(e.data || '{}');
-        if (data.pinRefreshed) {
-          sessionStorage.removeItem('doujiao_lan_token');
-          authToken = '';
-          document.getElementById('authModal').style.display = 'flex';
-          showToast('电脑端已刷新验证码，请重新输入');
-        }
-      });
-      es.onerror = () => { setTimeout(initEventSource, 5000); };
+      if (es) es.close();
+      es=new EventSource('/api/events');
+      es.addEventListener('files-updated',()=>fetchFiles());
+      es.addEventListener('message-received',()=>fetchMessages());
+      es.addEventListener('messages-cleared',()=>renderMessages([]));
+      es.addEventListener('auth-changed',()=>{showPairing();showToast('请使用电脑上的新配对码');});
+      // EventSource reconnects after transient loss; heartbeat handles a revoked cookie.
     }
-
     function onAuthenticated() {
-      startHeartbeat();
-      initEventSource();
-      fetchFiles();
-      fetchMessages();
+      document.getElementById('authModal').style.display='none';
+      startHeartbeat();initEventSource();fetchFiles();fetchMessages();
     }
-
-    // 初始化入口
-    fetch('/api/status').then(r => r.json()).then(d => {
-      document.getElementById('pcNameDisplay').innerText = d.pcName || '电脑已在线';
-
-      const urlParams = new URLSearchParams(window.location.search);
-      const pinInUrl = urlParams.get('pin');
-
-      if (pinInUrl) {
-        // 扫码自带 PIN，静默自动连接
-        submitPin(pinInUrl);
-        // 清除 URL 中的 PIN，避免分享泄露
-        window.history.replaceState({}, '', window.location.pathname);
-      } else if (authToken) {
-        // 已有会话，直接进入
-        onAuthenticated();
-      } else if (d.authRequired) {
-        // 需要验证码，显示模态窗
-        document.getElementById('authModal').style.display = 'flex';
-      } else {
-        // 免密直连
-        onAuthenticated();
-      }
-    });
+    async function restoreSession() {
+      try { if((await authFetch('/api/heartbeat')).ok) onAuthenticated();else showPairing(); }
+      catch { showPairing(); }
+    }
+    const ticket=new URLSearchParams(window.location.hash.slice(1)).get('pair');
+    if (window.location.hash || window.location.search) window.history.replaceState({},'',window.location.pathname);
+    if (ticket) submitPin(ticket); else restoreSession();
   </script>
 </body>
 </html>`
