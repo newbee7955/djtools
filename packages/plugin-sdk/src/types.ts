@@ -211,6 +211,15 @@ export interface DownloadProgressInfo {
   error?: string;
 }
 
+export interface ClipboardHistorySettings {
+  enabled: boolean;
+  pausedUntil: number;
+  excludedApps: string[];
+  retentionDays: number;
+  watching: boolean;
+  unavailable: boolean;
+}
+
 export interface ClipboardItem {
   id: string;
   text: string;
@@ -451,13 +460,18 @@ export interface DoujiaoSDK {
 
   /** 剪贴板历史管理 */
   clipboard?: {
+    getSettings?(): Promise<ClipboardHistorySettings>;
+    setSettings?(update: Partial<Pick<ClipboardHistorySettings, 'enabled' | 'retentionDays' | 'excludedApps'>>): Promise<ClipboardHistorySettings>;
+    pause?(minutes: number): Promise<ClipboardHistorySettings>;
+    listPreviews?(): Promise<ClipboardItem[]>;
+    getImage?(id: string): Promise<string | undefined>;
     getHistory(): Promise<ClipboardItem[]>;
     writeText(text: string): Promise<boolean>;
     writeImage(dataUrl: string): Promise<boolean>;
     deleteItem(id: string): Promise<boolean>;
     clearHistory(): Promise<boolean>;
     togglePin(id: string): Promise<boolean>;
-    onChanged(callback: (items: ClipboardItem[]) => void): () => void;
+    onChanged(callback: (items: ClipboardItem[]) => void, previewsOnly?: boolean): () => void;
   };
 
   /** 媒体处理能力（FFmpeg 受控执行） */

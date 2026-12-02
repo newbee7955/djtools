@@ -108,6 +108,7 @@ function harness() {
     './network/proxy-manager': { ProxyManager: singleton({ async init() {} }) },
     './tray': { AppTrayManager: singleton(tray) },
     './mcp/host-ipc': { registerAiToolsIpc: noop, startAiToolsRuntime: () => runtimeStarted, async stopAiToolsRuntime() {} },
+    './services/clipboard-service': { ClipboardHistoryService: { async shutdown() {} } },
     './services/screenshot-service': { ScreenshotService: singleton({ init() {}, unregisterGlobalShortcuts() {} }) },
     './services/screen-recording-service': { ScreenRecordingService: singleton({ init() {}, shutdown() {} }) },
     './services/remote-assist/remote-assist-service': { RemoteAssistService: singleton({ onEvent() {}, async disconnect() {} }) },

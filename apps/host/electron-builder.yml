@@ -23,6 +23,8 @@ asarUnpack:
 extraResources:
   - from: ../../registry
     to: registry
+  - from: native/clipboard-observer/bin
+    to: bin
   - from: native/remote-input-helper/bin
     to: bin
   - from: native/dxgi-screen-capturer/bin

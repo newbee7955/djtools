@@ -1,6 +1,7 @@
 import { requestRemoteConsent } from '../container/remote-consent'
 import { isValidDeviceCode, normalizePermission } from '../services/remote-assist/remote-assist-contract.ts'
 import { normalizeSignalingUrl } from '../services/remote-assist/signaling-client.ts'
+import { PluginManager } from '../plugins/plugin-manager'
 import { ipcMain, net, shell } from 'electron'
 import { PluginViewContainerManager } from '../container/plugin-view'
 import { DownloadTaskManager } from '../tasks/download-manager'
@@ -459,6 +460,33 @@ export function registerPluginIpcBridge(): void {
 
   // 8. 剪贴板历史服务受控 IPC
   const clipboardService = ClipboardHistoryService.getInstance()
+
+  function clipboardCaller(event: Electron.IpcMainInvokeEvent, settings = false) {
+    const id = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!id || event.senderFrame !== event.sender.mainFrame || (settings && id !== 'clipboard-history')) throw Error('无权访问剪贴板设置')
+    const manifest = PluginManager.getInstance().getPlugin(id)
+    if (!manifest || manifest.enabled === false || !manifest.manifest.permissions.some(p => p.capability === 'clipboard.history')) throw Error('缺少剪贴板权限')
+  }
+  ipcMain.handle('plugin:clipboard:get-settings', event => {
+    clipboardCaller(event,true)
+    return clipboardService.getSettings()
+  })
+  ipcMain.handle('plugin:clipboard:set-settings', async (event, update) => {
+    clipboardCaller(event,true)
+    return clipboardService.configure(update)
+  })
+  ipcMain.handle('plugin:clipboard:pause', (event, minutes) => {
+    clipboardCaller(event,true)
+    return clipboardService.pause(minutes)
+  })
+  ipcMain.handle('plugin:clipboard:list-previews', event => {
+    clipboardCaller(event)
+    return clipboardService.listPreviews()
+  })
+  ipcMain.handle('plugin:clipboard:get-image', (event, id) => {
+    clipboardCaller(event)
+    return clipboardService.getImage(id)
+  })
 
   ipcMain.handle('plugin:clipboard:get-history', async (event) => {
     const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)

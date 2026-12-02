@@ -166,6 +166,11 @@ const sdk: DoujiaoSDK = {
   },
 
   clipboard: {
+    getSettings: () => ipcRenderer.invoke('plugin:clipboard:get-settings'),
+    setSettings: (update: Partial<Pick<import('@doujiao/plugin-sdk').ClipboardHistorySettings,'enabled'|'retentionDays'|'excludedApps'>>) => ipcRenderer.invoke('plugin:clipboard:set-settings', update),
+    pause: (minutes: number) => ipcRenderer.invoke('plugin:clipboard:pause', minutes),
+    listPreviews: () => ipcRenderer.invoke('plugin:clipboard:list-previews'),
+    getImage: (id: string) => ipcRenderer.invoke('plugin:clipboard:get-image', id),
     getHistory: () => ipcRenderer.invoke('plugin:clipboard:get-history'),
     writeText: (text: string) => ipcRenderer.invoke('plugin:clipboard:write-text', text),
     writeImage: (dataUrl: string) => ipcRenderer.invoke('plugin:clipboard:write-image', dataUrl),

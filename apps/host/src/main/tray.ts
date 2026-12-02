@@ -2,6 +2,8 @@ import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { execSync } from 'child_process'
+import type { ClipboardHistorySettings } from '@doujiao/plugin-sdk'
+import { ClipboardHistoryService } from './services/clipboard-service'
 import { PluginManager } from './plugins/plugin-manager'
 
 export class AppTrayManager {
@@ -9,6 +11,8 @@ export class AppTrayManager {
   private tray: Tray | null = null
   private mainWindow: BrowserWindow | null = null
   private isQuitting = false
+  private clipboardSettings?: ClipboardHistorySettings
+  private removeClipboardListener?: () => void
 
   private constructor() {}
 
@@ -175,6 +179,21 @@ export class AppTrayManager {
       })
     }
 
+    if (isPluginAvailable('clipboard-history') && this.clipboardSettings) {
+      const history = ClipboardHistoryService.getInstance()
+      const prefs = this.clipboardSettings
+      const run = (task: Promise<unknown>) => { void task.catch(()=>console.warn('[托盘] 剪贴板设置未保存')) }
+      const submenu: Electron.MenuItemConstructorOptions[] = [
+        {label:'记录剪贴板历史',type:'checkbox',checked:prefs.enabled,click:()=>run(history.configure({enabled:!prefs.enabled}))}
+      ]
+      if (prefs.enabled && prefs.pausedUntil) {
+        submenu.push({label:'立即恢复记录',click:()=>run(history.pause(0))})
+      } else if (prefs.enabled) {
+        for (const minutes of [15,60]) submenu.push({label:'暂停 '+minutes+' 分钟',click:()=>run(history.pause(minutes))})
+      }
+      featureItems.push({label:prefs.pausedUntil ? '剪贴板历史（已暂停）':'剪贴板历史',submenu})
+    }
+
     if (featureItems.length > 0) {
       template.push({ type: 'separator' }, ...featureItems)
     }
@@ -211,6 +230,17 @@ export class AppTrayManager {
     const icon = nativeImage.createFromPath(iconPath)
     this.tray = new Tray(icon)
 
+    const history = ClipboardHistoryService.getInstance()
+    const refresh = () => {
+      void history.getSettings().then(state=>{
+        if (!this.tray) return
+        this.clipboardSettings = state
+        this.rebuildContextMenu()
+      }).catch(()=>{})
+    }
+    history.on('settings-changed',refresh)
+    this.removeClipboardListener = () => history.off('settings-changed',refresh)
+    refresh()
     this.tray.setToolTip('豆角工具箱')
     this.rebuildContextMenu()
 
@@ -249,6 +279,8 @@ export class AppTrayManager {
   }
 
   public destroy(): void {
+    this.removeClipboardListener?.()
+    this.removeClipboardListener = undefined
     if (this.tray && !this.tray.isDestroyed()) {
       this.tray.destroy()
       this.tray = null

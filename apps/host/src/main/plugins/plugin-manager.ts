@@ -1,3 +1,4 @@
+import { ClipboardHistoryService } from '../services/clipboard-service'
 import { app } from 'electron'
 import { join, resolve } from 'path'
 import { randomUUID } from 'node:crypto'
@@ -287,17 +288,9 @@ export class PluginManager {
 
     // 特殊插件生命周期联动：剪贴板历史插件
     if (pluginId === 'clipboard-history') {
-      try {
-        const { ClipboardHistoryService } = require('../services/clipboard-service')
-        const clipboardService = ClipboardHistoryService.getInstance()
-        if (!enabled) {
-          clipboardService.stopWatching()
-        } else {
-          clipboardService.startWatching()
-        }
-      } catch (err) {
-        console.error('[PluginManager] 切换剪贴板监听状态失败:', err)
-      }
+      void ClipboardHistoryService.getInstance().setPluginEnabled(enabled).catch(() => {
+        console.warn('[PluginManager] 剪贴板记录状态未更新')
+      })
     }
 
     console.log(`[PluginManager] 插件 ${pluginId} 状态已更新为: ${enabled ? '启用' : '禁用'}`)
@@ -309,10 +302,8 @@ export class PluginManager {
    */
   public uninstallPlugin(pluginId: string): boolean {
     if (pluginId === 'clipboard-history') {
-      try {
-        const { ClipboardHistoryService } = require('../services/clipboard-service')
-        ClipboardHistoryService.getInstance().stopWatching()
-      } catch {}
+      const history = ClipboardHistoryService.getInstance()
+      void history.setPluginEnabled(false).then(() => history.configure({enabled:false})).catch(() => {})
     }
 
     validatePackageIdentity(pluginId, '0.0.0')

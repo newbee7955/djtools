@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { getSDK, ClipboardItem } from '@doujiao/plugin-sdk'
+import { getSDK, type ClipboardItem, type ClipboardHistorySettings } from '@doujiao/plugin-sdk'
 
 function formatTimeAgo(timestamp: number): string {
   const diff = Date.now() - timestamp
@@ -17,6 +17,10 @@ function formatTimeAgo(timestamp: number): string {
 export default function App(): JSX.Element {
   const [items, setItems] = useState<ClipboardItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [settings, setSettings] = useState<ClipboardHistorySettings>()
+  const [applications, setApplications] = useState('')
+  const excludedNames = settings?.excludedApps.join(', ') || ''
+  useEffect(() => { setApplications(excludedNames) }, [excludedNames])
   const [searchQuery, setSearchQuery] = useState('')
   const [filterType, setFilterType] = useState<'all' | 'pinned' | 'image' | 'code' | 'multiline'>('all')
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -36,8 +40,9 @@ export default function App(): JSX.Element {
       try {
         const sdk = getSDK()
         if (sdk.clipboard) {
-          sdk.clipboard
-            .getHistory()
+          const api = sdk.clipboard
+          void api.getSettings?.().then(setSettings).catch(()=>{})
+          ;(api.listPreviews ? api.listPreviews() : api.getHistory())
             .then((history) => {
               setItems(history || [])
               setLoading(false)
@@ -60,8 +65,10 @@ export default function App(): JSX.Element {
       const sdk = getSDK()
       if (sdk.clipboard) {
         unsubscribe = sdk.clipboard.onChanged((updated) => {
-          setItems(updated || [])
-        })
+          if (updated) setItems(updated)
+          else fetchLatest()
+          void sdk.clipboard?.getSettings?.().then(setSettings).catch(()=>{})
+        }, true)
       }
     } catch {}
 
@@ -85,7 +92,7 @@ export default function App(): JSX.Element {
     try {
       const sdk = getSDK()
       if (sdk.clipboard) {
-        const history = await sdk.clipboard.getHistory()
+        const history = await (sdk.clipboard.listPreviews?.() || sdk.clipboard.getHistory())
         setItems(history || [])
         showToast('已同步最新剪贴板历史')
       }
@@ -97,11 +104,11 @@ export default function App(): JSX.Element {
     if (e) e.stopPropagation()
     try {
       const sdk = getSDK()
-      if (item.type === 'image' && item.dataUrl) {
-        if (sdk.clipboard?.writeImage) {
-          await sdk.clipboard.writeImage(item.dataUrl)
-        } else {
-          await sdk.clipboard?.writeText(item.text)
+      if (item.type === 'image') {
+        const dataUrl = item.dataUrl || await sdk.clipboard?.getImage?.(item.id)
+        if (!dataUrl || !sdk.clipboard?.writeImage || !(await sdk.clipboard.writeImage(dataUrl))) {
+          showToast('图片不可用')
+          return
         }
         setCopiedId(item.id)
         setTimeout(() => setCopiedId(null), 1800)
@@ -118,6 +125,28 @@ export default function App(): JSX.Element {
       }
     } catch (err) {
       console.error('[ClipboardHistory] 写入剪贴板失败:', err)
+    }
+  }
+
+  async function updateSettings(update: Partial<Pick<ClipboardHistorySettings,'enabled'|'excludedApps'|'retentionDays'>>) {
+    try {
+      const state = await getSDK().clipboard?.setSettings?.(update)
+      if (state) setSettings(state)
+    } catch { showToast('设置未保存') }
+  }
+  async function pause(minutes: number) {
+    try {
+      const state = await getSDK().clipboard?.pause?.(minutes)
+      if (state) setSettings(state)
+    } catch { showToast('暂停设置未保存') }
+  }
+  async function inspect(item: ClipboardItem) {
+    setInspectItem(item)
+    if (item.type === 'image' && !item.dataUrl) {
+      try {
+        const dataUrl = await getSDK().clipboard?.getImage?.(item.id)
+        if (dataUrl) setInspectItem(current=>current?.id===item.id ? {...current,dataUrl} : current)
+      } catch { showToast('图片不可用') }
     }
   }
 
@@ -220,13 +249,13 @@ export default function App(): JSX.Element {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-bold text-white tracking-wide">剪贴板历史记录</h1>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                实时后台监听
+              <span className="text-xs text-slate-300" role="status">
+                {settings?.unavailable ? '监听器不可用' : settings?.pausedUntil ? '已暂停至 '+new Date(settings.pausedUntil).toLocaleTimeString() :
+                  settings?.watching ? '正在记录' : settings ? '记录已关闭' : ''}
               </span>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              系统文本与图片复制毫秒级捕获，去重保留最近 500 条，支持常用置顶与一键回写
+              最多保留 500 条，置顶内容可长期保存
             </p>
           </div>
         </div>
@@ -250,6 +279,26 @@ export default function App(): JSX.Element {
           </button>
         </div>
       </div>
+
+      {settings && <details className="bg-slate-950 border-b border-slate-800 px-6 py-2 text-sm">
+        <summary className="cursor-pointer">记录与隐私</summary>
+        <div className="my-3 flex flex-wrap items-center gap-4">
+          <label><input type="checkbox" checked={settings.enabled} onChange={e=>void updateSettings({enabled:e.target.checked})}/> 记录以后复制的内容</label>
+          {settings.enabled && (settings.pausedUntil
+            ? <button onClick={()=>void pause(0)}>立即恢复</button>
+            : <><button onClick={()=>void pause(15)}>暂停 15 分钟</button><button onClick={()=>void pause(60)}>暂停 1 小时</button></>)}
+          <label>未置顶内容保留 <select className="bg-slate-800 rounded p-1" value={settings.retentionDays}
+            onChange={e=>void updateSettings({retentionDays:Number(e.target.value)})}>
+            {[...new Set([0,1,7,30,90,settings.retentionDays])].map(days=><option key={days} value={days}>{days ? days+' 天':'不限天数'}</option>)}
+          </select></label>
+        </div>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <label htmlFor="ignored-apps">排除的 Windows 应用</label>
+          <input id="ignored-apps" value={applications} onChange={e=>setApplications(e.target.value)}
+            className="bg-slate-800 rounded px-2 py-1 flex-1 min-w-36" placeholder="输入进程名，如 KeePass.exe，多个用逗号分隔"/>
+          <button onClick={()=>void updateSettings({excludedApps:applications.split(/[,，;；\n]/).map(s=>s.trim()).filter(Boolean)})}>保存排除名单</button>
+        </div>
+      </details>}
 
       {/* 搜索与分类过滤器 */}
       <div className="p-4 bg-slate-950/40 border-b border-slate-800/60 flex flex-wrap items-center justify-between gap-3">
@@ -334,7 +383,7 @@ export default function App(): JSX.Element {
             return (
               <div
                 key={item.id}
-                onClick={() => setInspectItem(item)}
+                onClick={() => void inspect(item)}
                 className={`group p-4 rounded-xl border text-xs cursor-pointer transition-all hover:shadow-md ${
                   item.pinned
                     ? 'bg-slate-900/90 border-indigo-500/40 hover:border-indigo-500/60 shadow-sm shadow-indigo-500/5'
@@ -471,7 +520,7 @@ export default function App(): JSX.Element {
             {inspectItem.type === 'image' ? (
               <div className="flex-1 overflow-auto p-6 flex flex-col items-center justify-center bg-slate-950/90 min-h-[350px]">
                 <img
-                  src={inspectItem.dataUrl}
+                  src={inspectItem.dataUrl || inspectItem.thumbnail}
                   alt="剪贴板高清图片"
                   className="max-h-[62vh] max-w-full object-contain rounded-lg shadow-2xl border border-slate-800/80"
                 />

@@ -39,7 +39,7 @@ function getRuntime():AiToolsRuntime {
       captureFullscreen:async signal=>ScreenshotService.getInstance().capture({mode:'fullscreen',hideWindow:true,directResultOnly:true,signal}),
       pickImage:async()=>{if(!window||window.isDestroyed())throw Error('Host window unavailable');const selected=await dialog.showOpenDialog(window,{title:'选择 OCR 图片',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]});return selected.canceled?null:selected.filePaths[0]??null},
       notepadWorkspace:()=>new NotepadWorkspace(WorkspaceService.getInstance().getDirectory('notepad')),
-      clipboardHistory:()=>ClipboardHistoryService.getInstance().getHistory(),
+      clipboardHistory:()=>ClipboardHistoryService.getInstance().getMetadata(),
       clipboardWrite:text=>ClipboardHistoryService.getInstance().writeText(text)
     })
   })

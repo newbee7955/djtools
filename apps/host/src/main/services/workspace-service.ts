@@ -1,7 +1,9 @@
 import { app, dialog, shell } from 'electron'
 import path from 'path'
 import fs from 'fs'
-import { execFileSync, execSync } from 'child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { randomUUID } from 'node:crypto'
 import type {
   WorkspaceFileItem,
   WorkspaceSnapshotItem,
@@ -9,14 +11,25 @@ import type {
   WorkspaceGitCommitItem
 } from '@doujiao/plugin-sdk'
 
+const executeFile = promisify(execFile)
+
 export class WorkspaceService {
   private static instance: WorkspaceService
+  private readonly pending = new Map<string, Promise<void>>()
   private configFile: string
   private config: Record<string, string> = {}
 
   private constructor() {
     this.configFile = path.join(app.getPath('userData'), 'workspace-config.json')
     this.loadConfig()
+  }
+
+  private inOrder<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const task = (this.pending.get(key) || Promise.resolve()).then(operation)
+    const tail = task.then(() => {}, () => {})
+    this.pending.set(key,tail)
+    void tail.then(() => { if (this.pending.get(key) === tail) this.pending.delete(key) })
+    return task
   }
 
   public static getInstance(): WorkspaceService {
@@ -156,10 +169,10 @@ export class WorkspaceService {
     }
   }
 
-  public listFiles(scope: string, extensions?: string[], subPath = '', recursive = false): WorkspaceFileItem[] {
+  public async listFiles(scope: string, extensions?: string[], subPath = '', recursive = false): Promise<WorkspaceFileItem[]> {
     const baseDir = this.getDirectory(scope)
     const targetDir = subPath ? this.resolveSafePath(scope, subPath) : baseDir
-    if (!fs.existsSync(targetDir)) return []
+
 
     const extSet = extensions && extensions.length > 0
       ? new Set(extensions.map((e) => (e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`)))
@@ -168,10 +181,10 @@ export class WorkspaceService {
     try {
       const result: WorkspaceFileItem[] = []
 
-      const scan = (dir: string, currentRel: string) => {
-        const entries = fs.readdirSync(dir, { withFileTypes: true })
+      const scan = async (dir: string, currentRel: string) => {
+        const entries = await fs.promises.readdir(dir, { withFileTypes: true })
         for (const entry of entries) {
-          if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
+          if (entry.isSymbolicLink() || entry.name.startsWith('.') || entry.name === 'node_modules') continue
 
           const ext = path.extname(entry.name).toLowerCase()
           const fullPath = path.join(dir, entry.name)
@@ -180,7 +193,7 @@ export class WorkspaceService {
           if (entry.isDirectory()) {
             if (!recursive) {
               try {
-                const stat = fs.statSync(fullPath)
+                const stat = await fs.promises.lstat(fullPath)
                 result.push({
                   name: entry.name,
                   relativePath: relPath,
@@ -190,12 +203,12 @@ export class WorkspaceService {
                 })
               } catch {}
             } else {
-              scan(fullPath, relPath)
+              await scan(fullPath, relPath)
             }
           } else {
             if (extSet && !extSet.has(ext)) continue
             try {
-              const stat = fs.statSync(fullPath)
+              const stat = await fs.promises.lstat(fullPath)
               result.push({
                 name: entry.name,
                 relativePath: relPath,
@@ -208,7 +221,7 @@ export class WorkspaceService {
         }
       }
 
-      scan(targetDir, subPath)
+      await scan(targetDir, subPath)
 
       // 目录优先，同类型按更新时间倒序
       return result.sort((a, b) => {
@@ -334,15 +347,25 @@ export class WorkspaceService {
     return historyDir
   }
 
+  private async writeSnapshot(target: string, data: object) {
+    const temporary = target + '.' + randomUUID() + '.tmp'
+    try {
+      await fs.promises.writeFile(temporary, JSON.stringify(data, null, 2), { flag: 'wx' })
+      await fs.promises.rename(temporary, target)
+    } finally { await fs.promises.rm(temporary, {force: true}).catch(() => {}) }
+  }
+
   public saveSnapshot(
-    scope: string,
-    relativePath: string,
-    content: string,
-    type: 'auto' | 'milestone' = 'auto',
-    label?: string
-  ): WorkspaceSnapshotItem {
+    scope: string, relativePath: string, content: string, type: 'auto' | 'milestone' = 'auto', label?: string
+  ): Promise<WorkspaceSnapshotItem> {
     const historyDir = this.getHistoryDir(scope, relativePath)
-    const existingList = this.listSnapshots(scope, relativePath)
+    return this.inOrder(historyDir, () => this.saveSnapshotInOrder(scope,relativePath,content,type,label,historyDir))
+  }
+
+  private async saveSnapshotInOrder(
+    scope: string, relativePath: string, content: string, type: 'auto' | 'milestone', label: string | undefined, historyDir: string
+  ): Promise<WorkspaceSnapshotItem> {
+    const existingList = await this.listSnapshots(scope, relativePath)
     const timestamp = Date.now()
     const charCount = content.length
     const size = Buffer.byteLength(content, 'utf-8')
@@ -396,7 +419,7 @@ export class WorkspaceService {
         }
 
         const filePath = path.join(historyDir, `${latestSnap.id}.json`)
-        fs.writeFileSync(filePath, JSON.stringify(updatedData, null, 2), 'utf-8')
+        await this.writeSnapshot(filePath, updatedData)
 
         return {
           id: latestSnap.id,
@@ -411,7 +434,7 @@ export class WorkspaceService {
     }
 
     // 3. 超出合并窗口、重大变更或里程碑，创建全新版本快照
-    const snapId = `snap_${timestamp}`
+    const snapId = `snap_${timestamp}_${randomUUID()}`
 
     // 计算与上一版本的简要差异
     let summary: string | undefined
@@ -434,7 +457,7 @@ export class WorkspaceService {
     }
 
     const filePath = path.join(historyDir, `${snapId}.json`)
-    fs.writeFileSync(filePath, JSON.stringify(snapshotData, null, 2), 'utf-8')
+    await this.writeSnapshot(filePath, snapshotData)
 
     // 容量保护：最多保留 50 个快照，自动清理多余的 auto 类型旧快照，保留 milestone
     if (existingList.length >= 50) {
@@ -445,7 +468,7 @@ export class WorkspaceService {
           const oldFile = path.join(historyDir, `${oldest.id}.json`)
           if (fs.existsSync(oldFile)) {
             try {
-              fs.unlinkSync(oldFile)
+              await fs.promises.unlink(oldFile)
             } catch {}
           }
         }
@@ -463,20 +486,20 @@ export class WorkspaceService {
     }
   }
 
-  public listSnapshots(scope: string, relativePath: string): WorkspaceSnapshotItem[] {
+  public async listSnapshots(scope: string, relativePath: string): Promise<WorkspaceSnapshotItem[]> {
     const dir = this.getDirectory(scope)
     const safeName = relativePath.replace(/[\\/:*?"<>|]/g, '_')
     const historyDir = path.join(dir, '.history', safeName)
     if (!fs.existsSync(historyDir)) return []
 
     try {
-      const files = fs.readdirSync(historyDir).filter((f) => f.endsWith('.json'))
+      const files = (await fs.promises.readdir(historyDir)).filter((f) => f.endsWith('.json'))
       const list: WorkspaceSnapshotItem[] = []
 
       for (const f of files) {
         try {
           const fullPath = path.join(historyDir, f)
-          const data = JSON.parse(fs.readFileSync(fullPath, 'utf-8'))
+          const data = JSON.parse(await fs.promises.readFile(fullPath, 'utf-8'))
           list.push({
             id: data.id,
             timestamp: data.timestamp,
@@ -522,33 +545,23 @@ export class WorkspaceService {
   // 专业 Git 版本控制 (Git Version Control)
   // ==========================================
 
-  public isGitInstalled(): boolean {
+  public async isGitInstalled(): Promise<boolean> {
     try {
-      execSync('git --version', { stdio: 'ignore' })
+      await executeFile('git', ['--version'], { windowsHide: true })
       return true
-    } catch {
-      return false
-    }
+    } catch { return false }
   }
 
-  private runGit(dir: string, args: string[], inputBuffer?: Buffer | string): string {
-    const defaultFlags = [
-      '-c', 'core.quotepath=false',
-      '-c', 'gui.encoding=utf-8',
-      '-c', 'i18n.commitencoding=utf-8',
-      '-c', 'i18n.logoutputencoding=utf-8'
-    ]
-    return execFileSync('git', [...defaultFlags, ...args], {
-      cwd: dir,
-      encoding: 'utf-8',
-      input: inputBuffer,
-      env: {
-        ...process.env,
-        LANG: 'zh_CN.UTF-8',
-        LC_ALL: 'zh_CN.UTF-8'
-      },
-      stdio: ['pipe', 'pipe', 'pipe']
-    }).trim()
+  private async runGit(dir: string, args: string[], input?: Buffer): Promise<string> {
+    const flags = ['-c','core.quotepath=false','-c','gui.encoding=utf-8',
+      '-c','i18n.commitencoding=utf-8','-c','i18n.logoutputencoding=utf-8']
+    const task = executeFile('git', [...flags,...args], {
+      cwd: dir, encoding:'utf8', windowsHide:true, env:{...process.env, LANG:'zh_CN.UTF-8', LC_ALL:'zh_CN.UTF-8'}
+    })
+    task.child.stdin?.on('error', () => {}) // execFile reports a child that exits before it consumes stdin.
+    task.child.stdin?.end(input)
+    const {stdout} = await task
+    return args[0] === 'status' ? stdout.trimEnd() : stdout.trim()
   }
 
   private unquoteGitPath(p: string): string {
@@ -576,13 +589,14 @@ export class WorkspaceService {
     return p
   }
 
-  public gitStatus(scope: string): WorkspaceGitStatus {
-    const installed = this.isGitInstalled()
+  public async gitStatus(scope: string): Promise<WorkspaceGitStatus> {
+    const installed = await this.isGitInstalled()
     if (!installed) {
       return { installed: false, isRepo: false }
     }
 
     const dir = this.getDirectory(scope)
+    await this.pending.get(dir)
     const gitDir = path.join(dir, '.git')
     if (!fs.existsSync(gitDir)) {
       return { installed: true, isRepo: false }
@@ -591,10 +605,10 @@ export class WorkspaceService {
     try {
       let branch = 'main'
       try {
-        branch = this.runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])
+        branch = await this.runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])
       } catch {}
 
-      const statusOutput = this.runGit(dir, ['status', '--porcelain'])
+      const statusOutput = await this.runGit(dir, ['status', '--porcelain'])
       if (!statusOutput) {
         return { installed: true, isRepo: true, branch, clean: true, modifiedFiles: [], untrackedFiles: [], stagedFiles: [] }
       }
@@ -632,17 +646,21 @@ export class WorkspaceService {
     }
   }
 
-  public gitInit(scope: string): { success: boolean; message?: string } {
+  public gitInit(scope: string): Promise<{ success: boolean; message?: string }> {
     const dir = this.getDirectory(scope)
+    return this.inOrder(dir, () => this.gitInitInOrder(dir))
+  }
+
+  private async gitInitInOrder(dir: string): Promise<{ success: boolean; message?: string }> {
     try {
-      this.runGit(dir, ['init'])
+      await this.runGit(dir, ['init'])
 
       // 配置 Git 中文防乱码与 UTF-8 编码策略
       try {
-        this.runGit(dir, ['config', 'core.quotepath', 'false'])
-        this.runGit(dir, ['config', 'gui.encoding', 'utf-8'])
-        this.runGit(dir, ['config', 'i18n.commitencoding', 'utf-8'])
-        this.runGit(dir, ['config', 'i18n.logoutputencoding', 'utf-8'])
+        await this.runGit(dir, ['config', 'core.quotepath', 'false'])
+        await this.runGit(dir, ['config', 'gui.encoding', 'utf-8'])
+        await this.runGit(dir, ['config', 'i18n.commitencoding', 'utf-8'])
+        await this.runGit(dir, ['config', 'i18n.logoutputencoding', 'utf-8'])
       } catch {}
 
       // 写入标准 .gitignore
@@ -657,9 +675,9 @@ export class WorkspaceService {
 
       // 初次提交
       try {
-        this.runGit(dir, ['add', '.gitignore'])
+        await this.runGit(dir, ['add', '.gitignore'])
         const initBuf = Buffer.from('Initial commit by Doujiao', 'utf-8')
-        this.runGit(dir, ['commit', '-F', '-'], initBuf)
+        await this.runGit(dir, ['commit', '-F', '-'], initBuf)
       } catch {}
 
       return { success: true, message: 'Git 仓库初始化成功' }
@@ -669,19 +687,23 @@ export class WorkspaceService {
     }
   }
 
-  public gitCommit(scope: string, message: string, files?: string[]): { success: boolean; commitHash?: string; error?: string } {
+  public gitCommit(scope: string, message: string, files?: string[]): Promise<{ success: boolean; commitHash?: string; error?: string }> {
     const dir = this.getDirectory(scope)
+    return this.inOrder(dir, () => this.gitCommitInOrder(dir, message, files))
+  }
+
+  private async gitCommitInOrder(dir: string, message: string, files?: string[]): Promise<{ success: boolean; commitHash?: string; error?: string }> {
     try {
       if (files && files.length > 0) {
-        this.runGit(dir, ['add', ...files])
+        await this.runGit(dir, ['add', '--', ...files])
       } else {
-        this.runGit(dir, ['add', '-A'])
+        await this.runGit(dir, ['add', '-A'])
       }
 
       // 通过 stdin 传入 UTF-8 Buffer，规避 Windows 命令行参数 ANSI 代码页导致的中文乱码
       const msgBuf = Buffer.from(message.trim() || 'Update documents', 'utf-8')
-      this.runGit(dir, ['commit', '-F', '-'], msgBuf)
-      const hash = this.runGit(dir, ['rev-parse', 'HEAD'])
+      await this.runGit(dir, ['commit', '-F', '-'], msgBuf)
+      const hash = await this.runGit(dir, ['rev-parse', 'HEAD'])
       return { success: true, commitHash: hash }
     } catch (err: any) {
       console.error('[WorkspaceService] gitCommit 失败:', err)
@@ -689,8 +711,9 @@ export class WorkspaceService {
     }
   }
 
-  public gitLog(scope: string, relativePath?: string, maxCount = 50): WorkspaceGitCommitItem[] {
+  public async gitLog(scope: string, relativePath?: string, maxCount = 50): Promise<WorkspaceGitCommitItem[]> {
     const dir = this.getDirectory(scope)
+    await this.pending.get(dir)
     const gitDir = path.join(dir, '.git')
     if (!fs.existsSync(gitDir)) return []
 
@@ -700,7 +723,7 @@ export class WorkspaceService {
         args.push('--', relativePath)
       }
 
-      const raw = this.runGit(dir, args)
+      const raw = await this.runGit(dir, args)
       if (!raw) return []
 
       const items: WorkspaceGitCommitItem[] = []
@@ -724,20 +747,25 @@ export class WorkspaceService {
     }
   }
 
-  public gitShowFile(scope: string, commitHash: string, relativePath: string): string {
+  public async gitShowFile(scope: string, commitHash: string, relativePath: string): Promise<string> {
     const dir = this.getDirectory(scope)
+    await this.pending.get(dir)
     const cleanPath = relativePath.replace(/\\/g, '/')
     try {
-      return this.runGit(dir, ['show', `${commitHash}:${cleanPath}`])
+      return await this.runGit(dir, ['show', `${commitHash}:${cleanPath}`])
     } catch {
       return ''
     }
   }
 
-  public gitCheckout(scope: string, commitHash: string, relativePath: string): { success: boolean; error?: string } {
+  public gitCheckout(scope: string, commitHash: string, relativePath: string): Promise<{ success: boolean; error?: string }> {
     const dir = this.getDirectory(scope)
+    return this.inOrder(dir, () => this.gitCheckoutInOrder(dir, commitHash, relativePath))
+  }
+
+  private async gitCheckoutInOrder(dir: string, commitHash: string, relativePath: string): Promise<{ success: boolean; error?: string }> {
     try {
-      this.runGit(dir, ['checkout', commitHash, '--', relativePath])
+      await this.runGit(dir, ['checkout', commitHash, '--', relativePath])
       return { success: true }
     } catch (err: any) {
       return { success: false, error: err?.message || '检出失败' }

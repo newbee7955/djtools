@@ -115,6 +115,7 @@ export class RecordingOverlayManager {
       hasShadow: false,
       backgroundColor: '#00000000',
       webPreferences: {
+        backgroundThrottling: false, // The toolbar owns MediaRecorder while hidden.
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: false,

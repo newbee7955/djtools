@@ -10,6 +10,7 @@ import { DownloadTaskManager } from '../tasks/download-manager.ts'
 import { LanTransferService } from './lan-transfer-service.ts'
 import { AppTrayManager } from '../tray.ts'
 import { AppUpdateService } from './app-update-service.ts'
+import { ClipboardHistoryService } from './clipboard-service.ts'
 import { ConfigBackupCrypto } from './config-backup-crypto.ts'
 import type { SambaProfile } from '@doujiao/plugin-sdk'
 
@@ -50,6 +51,7 @@ export interface ExportModulesSelection {
 }
 
 export interface AppPreferencesPayload {
+  clipboardHistory?: { retentionDays: number; excludedApps: string[] }
   theme?: string
   pinnedPluginIds?: string[]
   sidebarCollapsed?: boolean
@@ -204,7 +206,8 @@ export class ConfigBackupService {
       payload.appPrefs = {
         autoStart,
         autoCheckUpdate: updateConfig.autoCheck,
-        ...(rendererAppPrefs || {})
+        ...(rendererAppPrefs || {}),
+        clipboardHistory: await ClipboardHistoryService.getInstance().backupPreferences()
       }
       summary.hasAppPrefs = true
     }
@@ -374,6 +377,9 @@ export class ConfigBackupService {
       }
       if (typeof data.appPrefs.autoCheckUpdate === 'boolean') {
         await AppUpdateService.getInstance().setConfig({ autoCheck: data.appPrefs.autoCheckUpdate })
+      }
+      if (data.appPrefs.clipboardHistory) {
+        await ClipboardHistoryService.getInstance().restorePreferences(data.appPrefs.clipboardHistory)
       }
       details.appPrefs = data.appPrefs
       importedModules.push('appPrefs')

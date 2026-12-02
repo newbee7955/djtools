@@ -23,13 +23,7 @@ if (process.platform === 'win32' && is.dev) {
   process.env.LC_ALL = 'zh_CN.UTF-8'
 }
 
-// 禁用 WebRTC 本地局域网真实 IP 掩蔽 (mDNS)，允许两端设备在同局域网或内网穿透时直接使用真实的 host IP 直连。
-// 同时关闭 Windows 原生窗口遮挡计算，避免隐藏的受控会话窗口被当成遮挡而降速采集/编码。
-app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion')
-// 远程协助受控窗口默认隐藏：禁止渲染进程后台节流，避免桌面采集/编码帧率被打到个位数
-app.commandLine.appendSwitch('disable-renderer-backgrounding')
-app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
-app.commandLine.appendSwitch('disable-background-timer-throttling')
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns')
 app.commandLine.appendSwitch('ignore-gpu-blocklist')
 
 // 支持通过命令行参数 --profile=<name> 或环境变量 DOUJIAO_PROFILE 指定独立 profile，支持单机多开联调
@@ -290,6 +284,7 @@ app.on('before-quit', async (event) => {
     event.preventDefault()
     AppTrayManager.getInstance().setQuitting(true)
     await stopAiToolsRuntime().catch(() => {})
+    await import('./services/clipboard-service').then(module => module.ClipboardHistoryService.shutdown()).catch(() => {})
     aiToolsQuitComplete = true
     app.quit()
     return

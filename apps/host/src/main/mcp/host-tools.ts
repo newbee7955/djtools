@@ -20,7 +20,7 @@ export interface Adapters {
   captureFullscreen?: (signal?: AbortSignal) => Promise<{ success: boolean; canceled?: boolean; dataUrl?: string }>
   pickImage: () => Promise<string | null>
   notepadWorkspace?: () => NotepadWorkspace
-  clipboardHistory?: () => ClipboardItemRecord[]
+  clipboardHistory?: () => ClipboardItemRecord[] | Promise<ClipboardItemRecord[]>
   clipboardWrite?: (text: string) => boolean
 }
 
@@ -149,7 +149,7 @@ export function createHostTools(a: Adapters): RegisteredTool[] {
       false,
       async args => {
         const limit = typeof args.limit === 'number' ? args.limit : 10
-        const history = a.clipboardHistory ? a.clipboardHistory() : []
+        const history = a.clipboardHistory ? await a.clipboardHistory() : []
         const items = history
           .filter(item => item.type === 'text' || (item.text && !item.text.startsWith('data:image/')))
           .slice(0, limit)
@@ -178,7 +178,7 @@ export function createHostTools(a: Adapters): RegisteredTool[] {
       async args => {
         const query = (args.query as string).toLowerCase()
         const limit = typeof args.limit === 'number' ? args.limit : 10
-        const history = a.clipboardHistory ? a.clipboardHistory() : []
+        const history = a.clipboardHistory ? await a.clipboardHistory() : []
         const items = history
           .filter(
             item =>
