@@ -1,14 +1,39 @@
 // Build @doujiao/host first. PLAYWRIGHT_MODULE and CHROMIUM_PATH can select local installations.
-// Runs both shipped session pages, an isolated signal bridge, and a synthetic color source.
+// Runs both shipped session pages with synthetic capture/input. Default: 720p@30, direct UDP, no file.
+// REMOTE_QUALITY=720p|1080p, REMOTE_FPS=30|60, REMOTE_FILE_MIB=0..64 (repeat a checksum-verified file).
+// REMOTE_ROUTE=relay requires a local TURN UDP listener at 127.0.0.1:REMOTE_TURN_PORT and
+// REMOTE_TURN_USERNAME / REMOTE_TURN_PASSWORD. Both selected candidates must be verified loopback relays.
+// REMOTE_RENDERER_DIR may point to an existing build's apps/host/out/renderer directory.
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
-const out = path.resolve(__dirname,'../apps/host/out/renderer')
+const out = path.resolve(process.env.REMOTE_RENDERER_DIR || path.join(__dirname,'../apps/host/out/renderer'))
 const count = Number(process.env.REMOTE_SAMPLES || 40)
 if (!Number.isInteger(count) || count < 1 || count > 1000) throw Error('REMOTE_SAMPLES must be between 1 and 1000')
 
-function installBridge() {
+const quality = process.env.REMOTE_QUALITY || '720p'
+const frameRate = Number(process.env.REMOTE_FPS || 30)
+const fileMiB = Number(process.env.REMOTE_FILE_MIB || 0)
+const routeMode = process.env.REMOTE_ROUTE || 'direct'
+if (!['720p', '1080p'].includes(quality) || ![30, 60].includes(frameRate))
+  throw Error('Unsupported video profile')
+if (!Number.isInteger(fileMiB) || fileMiB < 0 || fileMiB > 64)
+  throw Error('REMOTE_FILE_MIB must be between 0 and 64')
+if (!['direct', 'relay'].includes(routeMode)) throw Error('REMOTE_ROUTE must be direct or relay')
+const width = quality === '720p' ? 1280 : 1920,
+  height = quality === '720p' ? 720 : 1080
+const iceServers = []
+if (routeMode === 'relay') {
+  const port = Number(process.env.REMOTE_TURN_PORT),
+    username = process.env.REMOTE_TURN_USERNAME,
+    credential = process.env.REMOTE_TURN_PASSWORD
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !username || !credential)
+    throw Error('Configure a loopback TURN port and credentials')
+  iceServers.push({ urls: 'turn:127.0.0.1:' + port + '?transport=udp', username, credential })
+}
+
+function installBridge(options) {
   const controller = new URL(location.href).searchParams.get('role') === 'controller'
   const comm = new BroadcastChannel('synthetic-signal')
   const signals = []
@@ -17,18 +42,21 @@ function installBridge() {
   const unsubscribe = () => noop
   const loopCandidate = line => {
     const f = line.replace(/^a=/,'').split(' ')
-    return ['127.0.0.1','::1'].includes(f[4]) && f[2]?.toLowerCase()==='udp' && f[7]==='host'
+    return ['127.0.0.1','::1'].includes(f[4]) && f[2]?.toLowerCase()==='udp' && f[7]===(options.relay?'relay':'host')
   }
   comm.onmessage = event => handler ? handler(event.data) : signals.push(event.data)
   const prepare = () => {
     window.benchmarkStart = performance.now()
-    return {isController:controller,permission:'control',iceMode:'direct-only',iceServers:[],
-      preferredFps:60,displayId:controller ? undefined:'51',canSendFiles:false,clipboardEnabled:false,peerDeviceCode:'合成设备'}
+    return {isController:controller,permission:'control',iceMode:options.relay?'relay-only':'direct-only',iceServers:options.iceServers,
+      preferredFps:60,displayId:controller ? undefined:'51',canSendFiles:options.files,clipboardEnabled:false,peerDeviceCode:'合成设备'}
   }
   const Pc = window.RTCPeerConnection
   window.RTCPeerConnection = class extends Pc {
     constructor(config) {
-      if (config.iceServers.length) throw Error('Unexpected ICE server')
+      const urls=(config.iceServers || []).flatMap(s=>s.urls || [])
+      if (options.relay ? config.iceTransportPolicy !== 'relay' || urls.length!==1 || urls[0]!==options.iceServers[0].urls : urls.length) {
+        throw Error('Production ICE configuration did not select the requested loopback route')
+      }
       super({...config,iceCandidatePoolSize:0})
       window.measurementPeer = this
     }
@@ -58,6 +86,18 @@ function installBridge() {
     window.syntheticTrack=track
     return stream
   }})
+  let outgoing, buffered=0
+  const notice=(event,value)=>{if(options.files)void window.benchmarkFileEvent(event,value)}
+  window.benchmarkSendFileFrame=encoded=>{
+    if (!outgoing) throw Error('File SCTP channel is not wired')
+    outgoing(Uint8Array.from(atob(encoded),x=>x.charCodeAt(0)))
+  }
+  const incoming=bytes=>{
+    if (!options.files) return
+    let binary=''
+    for (let i=0; i<bytes.length; i+=16384) binary+=String.fromCharCode(...bytes.subarray(i,i+16384))
+    notice('frame',btoa(binary))
+  }
   window.remoteAssistSession={
     getSessionInfo:async()=>prepare(),armDisplayCapture:async()=>!controller,
     sendSignal:sig=>{
@@ -71,21 +111,24 @@ function installBridge() {
     setConnected:noop,setPreferredFps:noop,reportStats:noop,setRemoteCursorHidden:noop,releaseInput:noop,
     sendInput:e=>{if(!controller && e.type==='pointer-button' && e.pressed) {red=!red;paint()}},
     disconnect:reason=>{window.benchmarkError=reason},
-    transfer:{notifyReady:noop,notifyClosed:noop,markInteraction:noop,reportBackpressure:noop,onOutgoingChunk:unsubscribe,
-      sendIncomingChunk:noop,onState:unsubscribe,onError:unsubscribe,onChat:unsubscribe,onPickResult:unsubscribe,onClipboardApplied:unsubscribe}
+    transfer:{notifyReady:mtu=>notice('ready',mtu),notifyClosed:()=>notice('closed'),markInteraction:()=>notice('input'),
+      reportBackpressure:amount=>{if(amount!==buffered){buffered=amount;notice('buffer',amount)}},
+      onOutgoingChunk:f=>{outgoing=f;return ()=>{if(outgoing===f)outgoing=null}},
+      sendIncomingChunk:incoming,onState:unsubscribe,onError:unsubscribe,onChat:unsubscribe,onPickResult:unsubscribe,onClipboardApplied:unsubscribe}
   }
 }
 
-async function selectedLoopback() {
+async function selectedLoopback(expectedType) {
   const stats=await window.measurementPeer.getStats()
   const transport=[...stats.values()].find(x=>x.type==='transport' && x.selectedCandidatePairId)
   const pair=transport && stats.get(transport.selectedCandidatePairId)
   if (!pair || ![pair.localCandidateId,pair.remoteCandidateId].every(id=>{
     const x=stats.get(id)
-    return x && ['127.0.0.1','::1'].includes(x.address || x.ip) && x.protocol==='udp'
-  })) throw Error('Selected route is not verified loopback UDP')
+    return x && ['127.0.0.1','::1'].includes(x.address || x.ip) && x.protocol==='udp' && x.candidateType===expectedType
+  })) throw Error('Selected candidate pair is not verified loopback UDP '+expectedType)
   const video=[...stats.values()].find(x=>x.type==='inbound-rtp' && x.kind==='video')
-  return video && {codec:stats.get(video.codecId)?.mimeType,width:video.frameWidth,height:video.frameHeight,
+  return video && {localCandidateType:stats.get(pair.localCandidateId).candidateType, remoteCandidateType:stats.get(pair.remoteCandidateId).candidateType,
+    localRelayProtocol:stats.get(pair.localCandidateId).relayProtocol, candidateRttMs:Math.round((pair.currentRoundTripTime || 0)*1000),codec:stats.get(video.codecId)?.mimeType,width:video.frameWidth,height:video.frameHeight,
     measuredFps:video.framesPerSecond,decoded:video.framesDecoded,dropped:video.framesDropped}
 }
 
@@ -98,9 +141,10 @@ async function measure() {
     '--host-resolver-rules=MAP * ~NOTFOUND','--proxy-server=http://127.0.0.1:9','--mute-audio','--disable-gpu',
     '--disable-accelerated-video-encode','--disable-accelerated-video-decode','--disable-renderer-backgrounding',
     '--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--autoplay-policy=no-user-gesture-required']})
+  let fileLoad
   try {
     const context=await browser.newContext({permissions:['camera'],viewport:{width:1600,height:900}})
-    await context.addInitScript(installBridge)
+    await context.addInitScript(installBridge,{relay:routeMode==='relay',iceServers,files:fileMiB>0})
     await context.route('**/*',async route=>{
       const u=new URL(route.request().url())
       if (u.origin!=='http://127.0.0.1') return route.abort()
@@ -108,6 +152,7 @@ async function measure() {
       return route.fulfill({path:path.join(out,u.pathname.slice(1)),contentType:u.pathname.endsWith('.js')?'application/javascript':'text/html'})
     })
     const host=await context.newPage(), control=await context.newPage()
+    if (fileMiB) fileLoad=await require('./measure-remote-file-load.cjs').createFileLoad(control,host,fileMiB)
     for (const p of [host,control]) {
       p.on('pageerror',e=>process.stderr.write(e.message+'\n'))
       if (process.env.REMOTE_MEASURE_DEBUG) p.on('console',m=>process.stderr.write(m.type()+' '+m.text()+'\n'))
@@ -120,13 +165,13 @@ async function measure() {
     await control.waitForFunction(()=>document.getElementById('remoteVideo').videoWidth>0 || window.benchmarkError)
     const error=await control.evaluate(()=>window.benchmarkError)
     if(error)throw Error(error)
-    await control.evaluate(selectedLoopback)
-    await control.selectOption('#qualitySelect','720p')
-    await control.selectOption('#fpsSelect','30')
-    await control.waitForFunction(()=>document.querySelector('#qualityStatus').textContent==='1280×720' &&
-      document.querySelector('#remoteVideo').videoWidth>0 && document.querySelector('#remoteVideo').videoWidth<=1280 &&
-      document.querySelector('#remoteVideo').videoHeight>0 && document.querySelector('#remoteVideo').videoHeight<=720 &&
-      /^\d+ fps$/.test(document.querySelector('#fpsStatus').textContent) && document.querySelector('#displayBadge').textContent.includes('51'),null,{timeout:9000}).catch(async () => {
+    await control.evaluate(selectedLoopback,routeMode==='relay'?'relay':'host')
+    await control.selectOption('#qualitySelect',quality)
+    await control.selectOption('#fpsSelect',String(frameRate))
+    await control.waitForFunction(({width,height})=>document.querySelector('#qualityStatus').textContent===width+'×'+height &&
+      document.querySelector('#remoteVideo').videoWidth>0 && document.querySelector('#remoteVideo').videoWidth<=width &&
+      document.querySelector('#remoteVideo').videoHeight>0 && document.querySelector('#remoteVideo').videoHeight<=height &&
+      /^\d+ fps$/.test(document.querySelector('#fpsStatus').textContent) && document.querySelector('#displayBadge').textContent.includes('51'),{width,height},{timeout:9000}).catch(async () => {
       const snapshot = await control.evaluate(() => ({
         width:document.getElementById('remoteVideo').videoWidth,height:document.getElementById('remoteVideo').videoHeight,
         quality:document.getElementById('qualityStatus').textContent,fps:document.getElementById('fpsStatus').textContent,
@@ -135,6 +180,11 @@ async function measure() {
       const source=await host.evaluate(()=>{const {width,height,frameRate}=window.syntheticTrack.getSettings();return {width,height,frameRate}})
       throw Error('Profile acknowledgement or presentation failed: '+JSON.stringify({snapshot,source}))
     })
+    // Chromium may ramp resolution below the requested capture profile; record the delivered dimensions separately.
+    const fullResolution = await control.waitForFunction(({width,height})=>{
+      const v=document.querySelector('#remoteVideo');return v.videoWidth===width && v.videoHeight===height
+    },{width,height},{timeout:6000}).then(()=>true,()=>false)
+    if (fileLoad) await fileLoad.start()
     const samples=await video.evaluate(async(el,total)=>{
       const canvas=document.createElement('canvas');canvas.width=canvas.height=1
       const ctx=canvas.getContext('2d',{willReadFrequently:true}), values=[]
@@ -159,9 +209,16 @@ async function measure() {
       }
       return values
     },count)
+    // Snapshot RTP immediately; completing the last file may take additional time.
+    const snapshot=Promise.all([control.evaluate(selectedLoopback,routeMode==='relay'?'relay':'host'),host.evaluate(async()=>{
+      const stats=await window.measurementPeer.getStats()
+      const s=[...stats.values()].find(x=>x.type==='outbound-rtp' && x.kind==='video')
+      return s ? {width:s.frameWidth,height:s.frameHeight,fps:s.framesPerSecond,qualityLimitationReason:s.qualityLimitationReason,
+        targetBitrate:s.targetBitrate,encoderImplementation:s.encoderImplementation} : undefined
+    })])
+    const [[media,outbound],load]=await Promise.all([snapshot,fileLoad ? fileLoad.finish() : {fileMiB:0}])
     const source=await host.evaluate(()=>{const {width,height,frameRate}=window.syntheticTrack.getSettings();return {width,height,frameRate}})
-    if(source.width!==1280 || source.height!==720 || source.frameRate!==30) throw Error('Synthetic source failed to switch')
-    const media=await control.evaluate(selectedLoopback)
+    if(source.width!==width || source.height!==height || source.frameRate!==frameRate) throw Error('Synthetic source failed to switch')
     const download=control.waitForEvent('download')
     await control.click('#exportDiagnostics')
     const report=JSON.parse(await fs.readFile(await (await download).path(),'utf8'))
@@ -169,8 +226,9 @@ async function measure() {
     const sorted=[...samples].sort((a,b)=>a-b)
     const percentile=p=>Number(sorted[Math.ceil(sorted.length*p)-1].toFixed(1))
     console.log(JSON.stringify({os:os.platform()+' '+os.release(),chromium:browser.version(),render:'shipped renderer',
-      route:'verified loopback UDP',source:'synthetic color canvas',encoder:'software',target:'1280x720@30',
-      captureSettings:source,samples:count,firstFrameMs:report.firstFrameMs,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99),...media},null,2))
-  } finally {await browser.close()}
+      route:'verified loopback UDP '+(routeMode==='relay'?'TURN':'direct'),source:'synthetic color canvas',encoder:'software',target:width+'x'+height+'@'+frameRate,
+      observedFullResolutionBeforeInput:fullResolution,fileLoad:load,firstFrameProfile:'initial 1080p / preferred 60 FPS before profile selection',
+      captureSettings:source,outbound,samples:count,firstFrameMs:report.firstFrameMs,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99),...(process.env.REMOTE_RAW_SAMPLES==='1' ? {sampleMs:samples.map(x=>Number(x.toFixed(1)))} : {}),...media},null,2))
+  } finally {try {if(fileLoad)await fileLoad.close()} finally {await browser.close()}}
 }
 measure().catch(e=>{console.error(e.message);process.exitCode=1})
