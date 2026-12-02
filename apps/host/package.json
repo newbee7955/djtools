@@ -1,6 +1,6 @@
 {
   "name": "@doujiao/host",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "豆角工具箱 - 极简模块化多功能桌面工具箱",
   "author": "Doujiao Team",
   "license": "Apache-2.0",
@@ -20,6 +20,7 @@
     "@electron-toolkit/utils": "^3.0.0",
     "@marsaud/smb2": "^0.18.0",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "archiver": "7.0.1",
     "busboy": "^1.6.0",
     "electron-log": "^5.2.0",
     "electron-store": "^10.0.0",
@@ -27,6 +28,7 @@
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "semver": "7.8.6",
     "tesseract.js": "7.0.0",
     "ws": "^8.21.3"
   },
@@ -41,7 +43,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "electron": "45.6.0",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "26.18.0",
     "electron-vite": "^2.3.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
