@@ -60,6 +60,22 @@ export class ObjectStorageService {
   migrate(owner: StorageOwner, profiles: ProfileInput[]) {
     return this.vault.migrate(owner, profiles)
   }
+  migrateBrowser(owner: StorageOwner, raw: string) {
+    return this.vault.migrateBrowser(owner, raw)
+  }
+  listRecovery(owner: StorageOwner) {
+    return this.vault.listRecovery(owner)
+  }
+  async recover(
+    owner: StorageOwner,
+    ref: string,
+    correction: Partial<ObjectStorageProfile>,
+    replacementId?: string,
+  ) {
+    const result = await this.vault.recover(owner, ref, correction, replacementId)
+    this.changed(owner)
+    return result
+  }
   async operate(owner: StorageOwner, id: string, op: ObjectOperation) {
     return performObjectOperation(owner, await this.vault.credentials(owner, id), op)
   }

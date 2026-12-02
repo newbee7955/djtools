@@ -83,17 +83,29 @@ export async function migrateLegacyStorageOrigins(): Promise<void> {
       await win.loadURL(expected)
       if (win.webContents.getURL() !== expected) throw Error('旧配置来源已变更')
       const argument = JSON.stringify(migrationKeys[owner])
-      const raw = await win.webContents.executeJavaScript('localStorage.getItem(' + argument + ')')
-      if (raw !== null) {
-        if (typeof raw !== 'string' || raw.length > 8 * 1024 * 1024) throw Error('旧配置格式无效')
-        await service.migrate(owner, JSON.parse(raw))
-        if (win.webContents.getURL() === expected)
-          await win.webContents.executeJavaScript('localStorage.removeItem(' + argument + ')')
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (win.webContents.getURL() !== expected) throw Error('旧配置来源已变更')
+        const raw = await win.webContents.executeJavaScript(
+          'globalThis.__doujiaoMigrationSnapshot = localStorage.getItem(' + argument + ')',
+        )
+        if (raw === null) break
+        await service.migrateBrowser(owner, raw)
+        if (win.webContents.getURL() !== expected) throw Error('旧配置来源已变更')
+        const erased = await win.webContents.executeJavaScript(
+          '(() => { const key=' +
+            argument +
+            '; if(localStorage.getItem(key)!==globalThis.__doujiaoMigrationSnapshot) return false; localStorage.removeItem(key); return true })()',
+        )
+        if (erased) break
       }
     } catch {
       console.warn('[Storage] 旧配置迁移尚未完成，将在下次打开时重试')
     } finally {
       if (win && !win.isDestroyed()) win.destroy()
     }
+  }
+  if (process.argv.includes('--storage-recovery')) {
+    const { showStorageRecovery } = await import('./storage-recovery')
+    await showStorageRecovery(ObjectStorageService.getInstance())
   }
 }
