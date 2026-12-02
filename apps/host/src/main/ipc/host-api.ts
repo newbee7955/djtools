@@ -1,3 +1,7 @@
+import { grantFile,requireFile } from './file-grants'
+import { DirectorySelections } from '../services/workspace-path.ts'
+import { trustedHost } from './plugin-sender'
+import { hostWorkspaceScope,validateHostArguments } from './plugin-policy.ts'
 import { ipcMain, BrowserWindow, dialog, shell, app } from 'electron'
 import { existsSync } from 'fs'
 import { dirname, join } from 'path'
@@ -11,6 +15,11 @@ import { ConfigBackupService } from '../services/config-backup-service'
 import { AppTrayManager } from '../tray'
 
 export function registerHostIpc(mainWindow: BrowserWindow): void {
+  const selections=new DirectorySelections()
+  const handle = (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => any) => {
+    ipcMain.removeHandler(channel)
+    ipcMain.handle(channel,(event,...args)=>{if(!trustedHost(event,mainWindow))throw Error('宿主请求未获授权');validateHostArguments(channel,args);return listener(event,...args)})
+  }
   const containerManager = PluginViewContainerManager.getInstance()
   const moreMenuManager = MoreMenuPopoverManager.getInstance()
   moreMenuManager.init(mainWindow)
@@ -18,64 +27,64 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   const pluginManager = PluginManager.getInstance()
 
   // 1. 切换视图：展示插件沙箱
-  ipcMain.handle('host:plugins:show', async (_, pluginId: string) => {
+  handle('host:plugins:show', async (_, pluginId: string) => {
     await containerManager.showPlugin(pluginId)
     return { success: true }
   })
 
   // 2. 切换视图：隐藏当前插件沙箱（返回市场或设置页）
-  ipcMain.handle('host:plugins:hide', async () => {
+  handle('host:plugins:hide', async () => {
     containerManager.hideCurrentPlugin()
     return { success: true }
   })
 
   // 2.1 动态同步侧边栏宽度 (折叠/展开适配)
-  ipcMain.handle('host:view:set-sidebar-width', async (_, width: number) => {
+  handle('host:view:set-sidebar-width', async (_, width: number) => {
     containerManager.setSidebarWidth(width)
     return { success: true }
   })
 
   // 2.2 动态同步右侧抽屉宽度 (下载管理抽屉展开/关闭适配)
-  ipcMain.handle('host:view:set-right-drawer-width', async (_, width: number) => {
+  handle('host:view:set-right-drawer-width', async (_, width: number) => {
     containerManager.setRightDrawerWidth(width)
     return { success: true }
   })
 
   // 2.2.1 动态同步左侧“更多插件”悬浮菜单宽度 (已由悬浮层接管，保持兼容)
-  ipcMain.handle('host:view:set-left-overlay-width', async (_, width: number) => {
+  handle('host:view:set-left-overlay-width', async (_, width: number) => {
     containerManager.setLeftOverlayWidth(width)
     return { success: true }
   })
 
   // 2.2.2 更多插件悬浮浮层控制 (不挤压 WebContentsView，真正悬浮在主视口上方)
-  ipcMain.handle('host:more-menu:show', async (_, params: any) => {
+  handle('host:more-menu:show', async (_, params: any) => {
     moreMenuManager.show(params)
     return { success: true }
   })
 
-  ipcMain.handle('host:more-menu:hide', async () => {
+  handle('host:more-menu:hide', async () => {
     moreMenuManager.hide()
     return { success: true }
   })
 
-  ipcMain.handle('host:more-menu:schedule-hide', async (_, delayMs?: number) => {
+  handle('host:more-menu:schedule-hide', async (_, delayMs?: number) => {
     moreMenuManager.scheduleHide(delayMs)
     return { success: true }
   })
 
   // 2.3 动态同步应用主体/主题外观至沙箱插件
-  ipcMain.handle('host:view:set-theme', async (_, theme: string) => {
+  handle('host:view:set-theme', async (_, theme: string) => {
     containerManager.setTheme(theme)
     return { success: true }
   })
 
   // 3. 插件管理：获取所有插件（包含内置与已安装）
-  ipcMain.handle('host:plugins:list', async () => {
+  handle('host:plugins:list', async () => {
     return pluginManager.listAllPlugins()
   })
 
   // 4. 插件管理：选择并安装本地 ZIP 插件包
-  ipcMain.handle('host:plugins:install-zip', async () => {
+  handle('host:plugins:install-zip', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: '选择插件安装包 (ZIP)',
       filters: [{ name: 'Zip Archive', extensions: ['zip'] }],
@@ -100,7 +109,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   })
 
   // 5. 插件管理：卸载插件
-  ipcMain.handle('host:plugins:uninstall', async (_, pluginId: string) => {
+  handle('host:plugins:uninstall', async (_, pluginId: string) => {
     containerManager.destroyPluginView(pluginId)
     const success = pluginManager.uninstallPlugin(pluginId)
     AppTrayManager.getInstance().rebuildContextMenu()
@@ -108,7 +117,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   })
 
   // 5.1 插件管理：启用 / 禁用插件
-  ipcMain.handle(
+  handle(
     'host:plugins:toggle',
     async (_, { pluginId, enabled }: { pluginId: string; enabled: boolean }) => {
       try {
@@ -126,13 +135,13 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   )
 
   // 6. 插件市场：拉取远端市场聚合清单 (支持强制刷新)
-  ipcMain.handle('host:registry:fetch', async (_, forceRefresh?: boolean) => {
+  handle('host:registry:fetch', async (_, forceRefresh?: boolean) => {
     const { RegistryClient } = await import('../plugins/registry-client')
     return await RegistryClient.getInstance().getMarketPlugins(forceRefresh)
   })
 
   // 7. 插件市场：一键下载、双重验签 (SHA-256 + Ed25519) 并事务安装
-  ipcMain.handle(
+  handle(
     'host:registry:install',
     async (_, { pluginId, version }: { pluginId: string; version?: string }) => {
       try {
@@ -149,13 +158,13 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   )
 
   // 8. 自动更新：检查更新与权限变更差异 (Permission Diff)
-  ipcMain.handle('host:updates:check', async () => {
+  handle('host:updates:check', async () => {
     const { PluginAutoUpdater } = await import('../plugins/auto-updater')
     return await PluginAutoUpdater.getInstance().checkForUpdates()
   })
 
   // 9. 自动更新：应用更新
-  ipcMain.handle(
+  handle(
     'host:updates:apply',
     async (_, { pluginId, version }: { pluginId: string; version?: string }) => {
       try {
@@ -172,13 +181,13 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   )
 
   // 10. 独立多媒体组件：FFmpeg 状态检测
-  ipcMain.handle('host:ffmpeg:status', async () => {
+  handle('host:ffmpeg:status', async () => {
     const { FFmpegManager } = await import('../media/ffmpeg-manager')
     return await FFmpegManager.getInstance().getStatus()
   })
 
   // 11. 独立多媒体组件：FFmpeg 一键安装/下载 (支持进度广播与严格状态校验)
-  ipcMain.handle('host:ffmpeg:install', async () => {
+  handle('host:ffmpeg:install', async () => {
     try {
       const { FFmpegManager } = await import('../media/ffmpeg-manager')
       const status = await FFmpegManager.getInstance().installFFmpeg((progress) => {
@@ -196,7 +205,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   })
 
   // 12. 独立多媒体组件：手动选择本地现有 ffmpeg.exe 导入
-  ipcMain.handle('host:ffmpeg:select-file', async () => {
+  handle('host:ffmpeg:select-file', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: '选择本地已有的 FFmpeg 可执行文件 (ffmpeg.exe)',
       filters: [
@@ -222,7 +231,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   })
 
   // 12.1 独立多媒体组件：在系统文件管理器中打开 FFmpeg 目录
-  ipcMain.handle('host:ffmpeg:open-dir', async () => {
+  handle('host:ffmpeg:open-dir', async () => {
     try {
       const { FFmpegManager } = await import('../media/ffmpeg-manager')
       const status = await FFmpegManager.getInstance().getStatus()
@@ -239,59 +248,59 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   })
 
   // 13. 抖音账号登录管理（宿主外壳层）
-  ipcMain.handle('host:auth:douyin-status', async () => {
+  handle('host:auth:douyin-status', async () => {
     return getDouyinLoginStatus()
   })
 
-  ipcMain.handle('host:auth:douyin-login', async () => {
+  handle('host:auth:douyin-login', async () => {
     return await openDouyinLoginWindow()
   })
 
   // 14. 获取所有下载任务列表
-  ipcMain.handle('host:tasks:list', async () => {
+  handle('host:tasks:list', async () => {
     return taskManager.getAllTasks()
   })
 
   // 15. 取消下载任务
-  ipcMain.handle('host:tasks:cancel', async (_, taskId: string) => {
+  handle('host:tasks:cancel', async (_, taskId: string) => {
     return taskManager.cancel(taskId)
   })
 
   // 16. 打开下载保存目录
-  ipcMain.handle('host:tasks:open-dir', async () => {
+  handle('host:tasks:open-dir', async () => {
     taskManager.openSaveDirectory()
   })
 
   // 17. 网络代理管理：获取当前代理状态与 GitHub 有效代理
-  ipcMain.handle('host:proxy:get-status', async () => {
+  handle('host:proxy:get-status', async () => {
     return await ProxyManager.getInstance().getStatus()
   })
 
   // 18. 网络代理管理：保存并应用代理配置（系统代理 / 直连 / 自定义）
-  ipcMain.handle('host:proxy:set-config', async (_, config: Partial<NetworkProxyConfig>) => {
+  handle('host:proxy:set-config', async (_, config: Partial<NetworkProxyConfig>) => {
     return await ProxyManager.getInstance().setConfig(config)
   })
 
   // 19. 网络代理管理：测试 GitHub 直连与连通性
-  ipcMain.handle('host:proxy:test-github', async () => {
+  handle('host:proxy:test-github', async () => {
     return await ProxyManager.getInstance().testGitHubConnectivity()
   })
 
   // 20. 主程序版本、开机自启与更新管理
-  ipcMain.handle('host:app:get-version', () => {
+  handle('host:app:get-version', () => {
     return app.getVersion() || '0.2.1'
   })
 
-  ipcMain.handle('host:app:get-auto-start', () => {
+  handle('host:app:get-auto-start', () => {
     return AppTrayManager.getInstance().getAutoStart()
   })
 
-  ipcMain.handle('host:app:set-auto-start', (_, enable: boolean) => {
+  handle('host:app:set-auto-start', (_, enable: boolean) => {
     AppTrayManager.getInstance().updateAutoStart(enable)
     return true
   })
 
-  ipcMain.handle('host:app:open-external', async (_, url: string) => {
+  handle('host:app:open-external', async (_, url: string) => {
     if (typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'))) {
       const { shell } = await import('electron')
       await shell.openExternal(url)
@@ -300,22 +309,22 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     return false
   })
 
-  ipcMain.handle('host:app-update:get-config', async () => {
+  handle('host:app-update:get-config', async () => {
     const { AppUpdateService } = await import('../services/app-update-service')
     return AppUpdateService.getInstance().getConfig()
   })
 
-  ipcMain.handle('host:app-update:set-config', async (_, config: any) => {
+  handle('host:app-update:set-config', async (_, config: any) => {
     const { AppUpdateService } = await import('../services/app-update-service')
     return AppUpdateService.getInstance().setConfig(config)
   })
 
-  ipcMain.handle('host:app-update:check', async () => {
+  handle('host:app-update:check', async () => {
     const { AppUpdateService } = await import('../services/app-update-service')
     return await AppUpdateService.getInstance().checkForUpdates()
   })
 
-  ipcMain.handle('host:app-update:download', async () => {
+  handle('host:app-update:download', async () => {
     const { AppUpdateService } = await import('../services/app-update-service')
     return await AppUpdateService.getInstance().downloadUpdate((progress) => {
       if (!mainWindow.isDestroyed()) {
@@ -324,13 +333,13 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     })
   })
 
-  ipcMain.handle('host:app-update:install', async () => {
+  handle('host:app-update:install', async () => {
     const { AppUpdateService } = await import('../services/app-update-service')
     return await AppUpdateService.getInstance().installAndRestart()
   })
 
   // 21. 统一文件存储与工作目录管理 (用于设置中心)
-  ipcMain.handle('host:workspace:get-all', async () => {
+  handle('host:workspace:get-all', async () => {
     const { WorkspaceService } = await import('../services/workspace-service')
     const ws = WorkspaceService.getInstance()
     return {
@@ -340,7 +349,9 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     }
   })
 
-  ipcMain.handle('host:workspace:set-directory', async (_, { scope, dirPath }: { scope: string; dirPath: string }) => {
+  handle('host:workspace:set-directory', async (event, { scope, dirPath }: { scope: string; dirPath: string }) => {
+    scope=hostWorkspaceScope(scope)
+    if(!event.senderFrame || !selections.consume(event.senderFrame,scope,dirPath))throw Error('请先选择当前工作区目录')
     if (scope === 'downloads') {
       return taskManager.setDownloadDir(dirPath)
     }
@@ -348,7 +359,11 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     return WorkspaceService.getInstance().setDirectory(scope, dirPath)
   })
 
-  ipcMain.handle('host:workspace:select-directory', async (_, defaultPath?: string) => {
+  handle('host:workspace:select-directory', async (event, scope:string, defaultPath?: string) => {
+    scope=hostWorkspaceScope(scope)
+    const frame=event.senderFrame
+    if(!frame)throw Error('宿主页面不可用')
+    selections.clear(frame)
     const res = await dialog.showOpenDialog(mainWindow, {
       title: '选择存储目录',
       defaultPath,
@@ -357,10 +372,13 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     if (res.canceled || res.filePaths.length === 0) {
       return { canceled: true }
     }
+    if(!trustedHost(event,mainWindow))throw Error('页面已更改')
+    selections.remember(frame,scope,res.filePaths[0])
     return { canceled: false, directoryPath: res.filePaths[0] }
   })
 
-  ipcMain.handle('host:workspace:reset-directory', async (_, scope: string) => {
+  handle('host:workspace:reset-directory', async (_, scope: string) => {
+    scope=hostWorkspaceScope(scope)
     if (scope === 'downloads') {
       return taskManager.setDownloadDir(join(app.getPath('downloads'), 'doujiao'))
     }
@@ -368,7 +386,8 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     return WorkspaceService.getInstance().resetDirectory(scope)
   })
 
-  ipcMain.handle('host:workspace:open-directory', async (_, scope: string) => {
+  handle('host:workspace:open-directory', async (_, scope: string) => {
+    scope=hostWorkspaceScope(scope)
     if (scope === 'downloads') {
       taskManager.openSaveDirectory()
       return
@@ -378,18 +397,18 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   })
 
   // 22. 窗口控制
-  ipcMain.handle('host:window:minimize', () => mainWindow.minimize())
-  ipcMain.handle('host:window:maximize', () => {
+  handle('host:window:minimize', () => mainWindow.minimize())
+  handle('host:window:maximize', () => {
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize()
     } else {
       mainWindow.maximize()
     }
   })
-  ipcMain.handle('host:window:close', () => mainWindow.close())
+  handle('host:window:close', () => mainWindow.close())
 
   // 23. 全局配置备份与迁移 (导出 / 导入)
-  ipcMain.handle(
+  handle(
     'host:config:export',
     async (
       _,
@@ -430,7 +449,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     }
   )
 
-  ipcMain.handle('host:config:select-import-file', async () => {
+  handle('host:config:select-import-file', async (event) => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: '选择要导入的豆角配置文件',
       filters: [
@@ -443,20 +462,22 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
     if (res.canceled || res.filePaths.length === 0) {
       return { canceled: true }
     }
-    return { canceled: false, filePath: res.filePaths[0] }
+    if(!trustedHost(event,mainWindow))throw Error('页面已更改')
+    return { canceled: false, filePath: grantFile(event.sender,res.filePaths[0]) }
   })
 
-  ipcMain.handle(
+  handle(
     'host:config:inspect',
-    async (_, { filePath, password }: { filePath: string; password?: string }) => {
-      return await ConfigBackupService.getInstance().inspectBackupFile(filePath, password)
+    async (event, { filePath, password }: { filePath: string; password?: string }) => {
+      const {decryptedData,...summary}=await ConfigBackupService.getInstance().inspectBackupFile(requireFile(event.sender,filePath),password)
+      return {...summary,passwordVerified:Boolean(decryptedData)}
     }
   )
 
-  ipcMain.handle(
+  handle(
     'host:config:import',
     async (
-      _,
+      event,
       {
         filePath,
         password,
@@ -467,7 +488,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
         options: any
       }
     ) => {
-      return await ConfigBackupService.getInstance().importFromFile(filePath, password, options)
+      return await ConfigBackupService.getInstance().importFromFile(requireFile(event.sender,filePath), password, options)
     }
   )
 }

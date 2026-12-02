@@ -1,4 +1,6 @@
 import { systemClipboard } from '../services/system-clipboard.ts'
+import { pluginHandler, registerAuxiliaryPlugin, authorizePlugin, canDeliver, canDeliverHost } from '../ipc/plugin-sender'
+import {grantFile,requireFile} from '../ipc/file-grants'
 import {
   BrowserWindow,
   screen,
@@ -151,10 +153,10 @@ export class ShelfManager {
 
   private notifyShelfChanged(): void {
     const list = [...this.shelfItems]
-    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+    if (this.mainWindow && canDeliverHost(this.mainWindow)) {
       this.mainWindow.webContents.send('plugin:shelf:changed', list)
     }
-    if (this.shelfWindow && !this.shelfWindow.isDestroyed()) {
+    if (this.shelfWindow && !this.shelfWindow.isDestroyed() && canDeliver(this.shelfWindow.webContents,'plugin:shelf:get-items')) {
       this.shelfWindow.webContents.send('plugin:shelf:changed', list)
     }
   }
@@ -448,6 +450,7 @@ export class ShelfManager {
     this.shelfWindow.setAlwaysOnTop(true, 'floating')
 
     const shelfUrl = 'doujiao-plugin://drop-shelf/index.html?mode=drawer'
+    registerAuxiliaryPlugin(this.shelfWindow.webContents,'drop-shelf',shelfUrl)
     this.shelfWindow.loadURL(shelfUrl).catch((err) => {
       console.warn('[ShelfManager] 加载暂存岛插件页面失败:', err.message)
     })
@@ -477,7 +480,7 @@ export class ShelfManager {
       const zipPath = join(outDir, fileName)
 
       await new Promise<void>((resolve, reject) => {
-        const output = createWriteStream(zipPath)
+        const output = createWriteStream(zipPath,{flags:'wx'})
         const archive = archiver('zip', { zlib: { level: 8 } })
 
         output.on('close', () => resolve())
@@ -508,30 +511,33 @@ export class ShelfManager {
   private registerIpc(): void {
     if (this.ipcRegistered) return
     this.ipcRegistered = true
+    const handle=(channel:string,listener:(event:Electron.IpcMainInvokeEvent,...args:any[])=>any)=>pluginHandler(channel,listener,()=>this.mainWindow)
 
     // 1. 获取暂存列表
-    ipcMain.handle('plugin:shelf:get-items', () => {
+    handle('plugin:shelf:get-items', () => {
       return this.getShelfItems()
     })
 
     // 2. 添加暂存项
-    ipcMain.handle('plugin:shelf:add-item', (_, item: Partial<ShelfItem>) => {
-      return this.addItem(item)
+    handle('plugin:shelf:add-item', (_, item: Partial<ShelfItem>) => {
+      if(item.path)requireFile(_.sender,item.path)
+      return this.addItem({...item,originalPath:item.path})
     })
 
     // 3. 删除暂存项
-    ipcMain.handle('plugin:shelf:remove-items', (_, ids: string[]) => {
+    handle('plugin:shelf:remove-items', (_, ids: string[]) => {
       return this.removeItems(ids)
     })
 
     // 4. 清空暂存
-    ipcMain.handle('plugin:shelf:clear', () => {
+    handle('plugin:shelf:clear', () => {
       return this.clearShelf()
     })
 
     // 5. 拖拽出 Electron 窗口至操作系统桌面或其它应用 (核心功能)
     ipcMain.on('plugin:shelf:start-drag', (event: IpcMainInvokeEvent, filePaths: string[]) => {
-      const valid = (filePaths || []).filter((p) => existsSync(p))
+      try{authorizePlugin(event,'plugin:shelf:start-drag')}catch{return}
+      const valid=(filePaths||[]).filter(p=>this.shelfItems.some(item=>item.path===p)&&existsSync(p))
       if (valid.length === 0) return
 
       // 生成拖拽指示图标
@@ -547,13 +553,17 @@ export class ShelfManager {
     })
 
     // 6. 打包导出为 ZIP
-    ipcMain.handle('plugin:shelf:pack-zip', async (_, filePaths: string[], zipName?: string) => {
-      return await this.packToZip(filePaths, zipName)
+    handle('plugin:shelf:pack-zip', async (event, filePaths: string[], zipName?: string) => {
+      if(!Array.isArray(filePaths)||filePaths.some(p=>!this.shelfItems.some(i=>i.path===p)))throw Error('文件不在暂存岛')
+      if(zipName && (basename(zipName)!==zipName || !zipName.toLowerCase().endsWith('.zip')))throw Error('归档名称无效')
+      const result=await this.packToZip(filePaths,zipName)
+      if(result.zipPath)grantFile(event.sender,result.zipPath)
+      return result
     })
 
     // 7. 复制文件路径到剪贴板
-    ipcMain.handle('plugin:shelf:copy-paths', async (_, filePaths: string[]) => {
-      if (filePaths && filePaths.length > 0) {
+    handle('plugin:shelf:copy-paths', async (_, filePaths: string[]) => {
+      if (Array.isArray(filePaths) && filePaths.length > 0 && filePaths.every(p=>this.shelfItems.some(i=>i.path===p))) {
         await systemClipboard().writeText(filePaths.join('\n'))
         return true
       }
@@ -561,12 +571,13 @@ export class ShelfManager {
     })
 
     // 8. 显隐暂存抽屉浮窗
-    ipcMain.handle('plugin:shelf:toggle-window', (_, visible?: boolean) => {
+    handle('plugin:shelf:toggle-window', (_, visible?: boolean) => {
       return this.toggleWindow(visible)
     })
 
     // 9. 打开文件或在文件夹中定位
-    ipcMain.handle('plugin:shelf:open-file', async (_, filePath: string) => {
+    handle('plugin:shelf:open-file', async (event, filePath: string) => {
+      if (!this.shelfItems.some(i=>i.path===filePath))requireFile(event.sender,filePath)
       if (existsSync(filePath)) {
         await shell.openPath(filePath)
         return true
@@ -574,7 +585,8 @@ export class ShelfManager {
       return false
     })
 
-    ipcMain.handle('plugin:shelf:show-in-folder', (_, filePath: string) => {
+    handle('plugin:shelf:show-in-folder', (event, filePath: string) => {
+      if (!this.shelfItems.some(i=>i.path===filePath))requireFile(event.sender,filePath)
       if (existsSync(filePath)) {
         shell.showItemInFolder(filePath)
         return true
@@ -583,7 +595,7 @@ export class ShelfManager {
     })
 
     // 10. 选择外部文件加入暂存岛
-    ipcMain.handle('plugin:shelf:select-files', async () => {
+    handle('plugin:shelf:select-files', async () => {
       const res = await dialog.showOpenDialog({
         title: '选择文件加入暂存岛',
         properties: ['openFile', 'openDirectory', 'multiSelections']
@@ -598,29 +610,29 @@ export class ShelfManager {
     })
 
     // 11. 读取/更新暂存岛配置 (快捷键与复制策略)
-    ipcMain.handle('plugin:shelf:get-config', () => {
+    handle('plugin:shelf:get-config', () => {
       return this.getConfig()
     })
 
-    ipcMain.handle('plugin:shelf:set-config', (_, newCfg: Partial<ShelfConfig>) => {
+    handle('plugin:shelf:set-config', (_, newCfg: Partial<ShelfConfig>) => {
       return this.setConfig(newCfg)
     })
 
     // 12. 停靠折叠状态管理与标签垂直定位
-    ipcMain.handle('plugin:shelf:set-collapsed', (_, collapsed: boolean) => {
+    handle('plugin:shelf:set-collapsed', (_, collapsed: boolean) => {
       return this.setCollapsed(collapsed)
     })
 
-    ipcMain.handle('plugin:shelf:is-collapsed', () => {
+    handle('plugin:shelf:is-collapsed', () => {
       return this.isCollapsed
     })
 
-    ipcMain.handle('plugin:shelf:set-tab-y', (_, y: number) => {
+    handle('plugin:shelf:set-tab-y', (_, y: number) => {
       return this.setTabY(y)
     })
 
     // 13. 从剪贴板主动粘贴 (文件、图片、文本)
-    ipcMain.handle('plugin:shelf:paste-clipboard', async () => {
+    handle('plugin:shelf:paste-clipboard', async () => {
       return await this.pasteFromClipboard()
     })
   }

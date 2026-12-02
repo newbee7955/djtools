@@ -1,6 +1,6 @@
 import { BrowserWindow, session, app, net } from 'electron'
 import { join } from 'path'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { readFile, unlink } from 'node:fs/promises'
 
 let loginWindow: BrowserWindow | null = null
 let cachedTtwid = ''
@@ -10,25 +10,83 @@ function getAuthFilePath(): string {
   return join(app.getPath('userData'), 'auth_douyin.json')
 }
 
-export function getDouyinCookie(): string {
+const loginPartition = 'persist:doujiao-login-douyin'
+let pendingMigration: Promise<void> | undefined
+async function importLegacyLogin(): Promise<void> {
+  const file = getAuthFilePath()
+  let raw: string
   try {
-    const file = getAuthFilePath()
-    if (existsSync(file)) {
-      const data = JSON.parse(readFileSync(file, 'utf-8'))
-      return data.cookie || ''
-    }
-  } catch (err) {
-    console.warn('[DouyinAuth] 读取 Cookie 文件失败:', err)
+    raw = await readFile(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
   }
-  return ''
+  const cookieJar = session.fromPartition(loginPartition).cookies
+  const url = 'https://www.douyin.com/'
+  const current = await cookieJar.get({ url })
+  if (!current.some((c) => c.name === 'sessionid' || c.name === 'sessionid_ss')) {
+    // The old browser kept scope, expiry and flags in its original cookie jar.
+    const old = await session.defaultSession.cookies.get({ url })
+    const permitted = new Map<string, string>()
+    for (const pair of String(JSON.parse(raw).cookie ?? '').split(';')) {
+      const at = pair.indexOf('='),
+        name = pair.slice(0, at).trim(),
+        value = pair.slice(at + 1).trim()
+      if (
+        at > 0 &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(name) &&
+        value &&
+        value.length <= 4096 &&
+        !/[\r\n]/.test(value)
+      )
+        permitted.set(name, value)
+    }
+    for (const item of old) {
+      if (!permitted.has(item.name)) continue
+      await cookieJar.set({
+        url,
+        name: item.name,
+        value: item.value,
+        path: item.path || '/',
+        secure: true,
+        httpOnly: item.httpOnly,
+        sameSite: item.sameSite,
+        expirationDate: item.expirationDate,
+      })
+      permitted.delete(item.name)
+    }
+    for (const [name, value] of permitted)
+      await cookieJar.set({ url, name, value, path: '/', httpOnly: true, secure: true, sameSite: 'lax' })
+  }
+  await cookieJar.flushStore()
+  await unlink(file)
 }
-
-export function saveDouyinCookie(cookie: string): void {
+async function prepareLogin(): Promise<void> {
+  if (!pendingMigration)
+    pendingMigration = importLegacyLogin().catch(() => {
+      pendingMigration = undefined
+    })
+  await pendingMigration
+}
+export async function getDouyinCookie(raw = 'https://www.douyin.com/'): Promise<string> {
+  const target = new URL(raw)
+  if (target.protocol !== 'https:' || target.hostname !== 'www.douyin.com' || target.port) return ''
+  await prepareLogin()
+  const cookies = await session.fromPartition(loginPartition).cookies.get({ url: target.href })
+  return cookies.map((c) => c.name + '=' + c.value).join('; ')
+}
+function loginDestination(raw: string) {
   try {
-    const file = getAuthFilePath()
-    writeFileSync(file, JSON.stringify({ cookie, updatedAt: Date.now() }, null, 2), 'utf-8')
-  } catch (err) {
-    console.error('[DouyinAuth] 保存 Cookie 文件失败:', err)
+    const u = new URL(raw)
+    return (
+      u.protocol === 'https:' &&
+      !u.port &&
+      !u.username &&
+      !u.password &&
+      (u.hostname === 'douyin.com' || u.hostname.endsWith('.douyin.com'))
+    )
+  } catch {
+    return false
   }
 }
 
@@ -44,6 +102,8 @@ export async function getDynamicTtwid(): Promise<string> {
   try {
     const resp = await net.fetch('https://ttwid.bytedance.com/ttwid/union/register/', {
       method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         aid: 1768,
@@ -52,8 +112,8 @@ export async function getDynamicTtwid(): Promise<string> {
         service: 'www.ixigua.com',
         region: 'cn',
         migrate_info: { ticket: '', source: 'node' },
-        cbUrlProtocol: 'https'
-      })
+        cbUrlProtocol: 'https',
+      }),
     })
 
     const setCookie = resp.headers.get('set-cookie') || ''
@@ -74,8 +134,8 @@ export async function getDynamicTtwid(): Promise<string> {
 /**
  * 检查当前是否有有效的抖音登录凭证
  */
-export function getDouyinLoginStatus(): { loggedIn: boolean } {
-  const cookie = getDouyinCookie()
+export async function getDouyinLoginStatus(): Promise<{ loggedIn: boolean }> {
+  const cookie = await getDouyinCookie()
   if (!cookie) return { loggedIn: false }
   const hasSession = cookie.includes('sessionid') || cookie.includes('passport_csrf_token')
   return { loggedIn: hasSession }
@@ -99,26 +159,25 @@ export function openDouyinLoginWindow(): Promise<{ success: boolean; message?: s
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
-        sandbox: true
-      }
+        sandbox: true,
+        partition: loginPartition,
+      },
     })
 
     // 阻止唤起系统外部应用协议（如 bytedance://、snssdk1128:// 等）
     loginWindow.webContents.on('will-navigate', (event, navUrl) => {
-      if (!navUrl.startsWith('http://') && !navUrl.startsWith('https://')) {
+      if (!loginDestination(navUrl)) {
         event.preventDefault()
       }
     })
     loginWindow.webContents.on('will-frame-navigate', (event) => {
-      if (!event.url.startsWith('http://') && !event.url.startsWith('https://')) {
+      if (!loginDestination(event.url)) {
         event.preventDefault()
       }
     })
     loginWindow.webContents.setWindowOpenHandler(({ url: openUrl }) => {
-      if (!openUrl.startsWith('http://') && !openUrl.startsWith('https://')) {
-        return { action: 'deny' }
-      }
-      return { action: 'allow' }
+      if (loginDestination(openUrl)) void loginWindow?.loadURL(openUrl)
+      return { action: 'deny' }
     })
 
     loginWindow.loadURL('https://www.douyin.com/')
@@ -137,24 +196,22 @@ export function openDouyinLoginWindow(): Promise<{ success: boolean; message?: s
     // 轮询检查登录 Cookie
     checkInterval = setInterval(async () => {
       try {
-        const cookies = await session.defaultSession.cookies.get({
-          domain: '.douyin.com'
+        const cookies = await session.fromPartition(loginPartition).cookies.get({
+          domain: '.douyin.com',
         })
 
         const hasSession = cookies.some(
-          (c) => c.name === 'sessionid' || c.name === 'sessionid_ss' || c.name === 'LOGIN_STATUS'
+          (c) => c.name === 'sessionid' || c.name === 'sessionid_ss' || c.name === 'LOGIN_STATUS',
         )
 
         if (hasSession) {
           console.log('[DouyinAuth] 检测到抖音登录成功，正在提取安全凭据...')
-          const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
-          saveDouyinCookie(cookieStr)
-
+          await session.fromPartition(loginPartition).cookies.flushStore()
+          await unlink(getAuthFilePath()).catch(() => {})
           resolved = true
+          const completedWindow = loginWindow
           cleanup()
-          if (loginWindow && !loginWindow.isDestroyed()) {
-            loginWindow.close()
-          }
+          if (completedWindow && !completedWindow.isDestroyed()) completedWindow.close()
           resolve({ success: true, message: '登录成功' })
         }
       } catch (err) {

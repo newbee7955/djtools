@@ -143,6 +143,10 @@ app.whenReady().then(async () => {
 
   // 2. 在 app ready 之后注册自定义协议处理器 (protocol.handle 依赖默认 session)
   registerPluginProtocol()
+  const {migrateLegacyStorageOrigins}=await import('./services/object-storage-resources')
+  await migrateLegacyStorageOrigins()
+  const {upgradeInstalledBundles}=await import('./plugins/bundled-install')
+  await upgradeInstalledBundles()
 
   mainWindow = createWindow()
 

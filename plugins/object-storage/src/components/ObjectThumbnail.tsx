@@ -13,7 +13,7 @@ interface ObjectThumbnailProps {
 const urlCache = new Map<string, { url: string; expiresAt: number }>()
 
 function getCachedPresignedUrl(client: S3Client, bucket: string, key: string): Promise<string> {
-  const cacheKey = `${bucket}:${key}`
+  const cacheKey = JSON.stringify([client.cacheId,bucket,key])
   const now = Date.now()
   const cached = urlCache.get(cacheKey)
   if (cached && cached.expiresAt > now + 60000) {

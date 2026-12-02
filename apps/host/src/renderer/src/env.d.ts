@@ -47,7 +47,7 @@ export interface HostAPI extends AiToolsHostAPI {
   // 统一文件存储与工作目录管理
   getWorkspaceDirectories?: () => Promise<{ downloads: string; notepad: string; markdown: string }>
   setWorkspaceDirectory?: (scope: string, dirPath: string) => Promise<string>
-  selectWorkspaceDirectory?: (defaultPath?: string) => Promise<{ canceled: boolean; directoryPath?: string }>
+  selectWorkspaceDirectory?: (scope:string, defaultPath?: string) => Promise<{ canceled: boolean; directoryPath?: string }>
   resetWorkspaceDirectory?: (scope: string) => Promise<string>
   openWorkspaceDirectory?: (scope: string) => Promise<void>
 

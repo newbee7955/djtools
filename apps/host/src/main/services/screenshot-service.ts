@@ -1,4 +1,5 @@
 import { systemClipboard } from './system-clipboard.ts'
+import {canDeliver} from '../ipc/plugin-sender'
 import {
   app,
   BrowserWindow,
@@ -409,7 +410,7 @@ $b.Dispose()
     try {
       const containerManager = PluginViewContainerManager.getInstance()
       const activeInstance = containerManager.getActivePluginView()
-      if (activeInstance?.view?.webContents && !activeInstance.view.webContents.isDestroyed()) {
+      if (activeInstance?.view?.webContents && canDeliver(activeInstance.view.webContents,'plugin:screen:capture')) {
         activeInstance.view.webContents.send('plugin:screen:captured', result)
       }
     } catch (err) {

@@ -1,3 +1,4 @@
+import { sambaEditorConfig,sambaRelativePath } from './samba-permissions.ts'
 import { app, dialog, nativeImage } from 'electron'
 import fs from 'fs'
 import path from 'path'
@@ -28,6 +29,7 @@ export class SambaService {
   private thumbsDir: string
   private progressListeners = new Set<(progress: SambaTransferProgress) => void>()
   private streamServer: http.Server | null = null
+  private streamGrants=new Map<string,{profileId:string;path:string;expires:number}>()
   private streamPort: number = 0
 
   private constructor() {
@@ -67,8 +69,7 @@ export class SambaService {
 
   // --- 规范化路径 ---
   public normalizeSambaPath(p: string): string {
-    if (!p || p === '/' || p === '\\' || p === '.') return ''
-    return p.replace(/\//g, '\\').replace(/^\\+/, '').replace(/\\+$/, '')
+    return sambaRelativePath(p)
   }
 
   public resolvePath(basePath: string | undefined, subPath: string): string {
@@ -93,6 +94,16 @@ export class SambaService {
     }
   }
 
+  public async saveEditorProfile(profile:SambaProfile):Promise<boolean>{
+    if(!profile || typeof profile.id!=='string'||!profile.id||profile.id.length>128)throw Error('共享配置无效')
+    const old=(await this.getProfiles()).filter(p=>p.id===profile.id)
+    const config=sambaEditorConfig(profile.config,old.map(p=>p.config))
+    return this.saveProfile({...profile,config})
+  }
+  public async testEditorConnection(draft:SambaConfig){
+    const profiles=await this.getProfiles()
+    return this.testConnection(sambaEditorConfig(draft,profiles.map(p=>p.config)))
+  }
   public async saveProfile(profile: SambaProfile): Promise<boolean> {
     try {
       const profiles = await this.getProfiles()
@@ -232,6 +243,7 @@ export class SambaService {
   }
 
   public async disconnect(profileId: string): Promise<boolean> {
+    for(const [key,grant] of this.streamGrants)if(grant.profileId===profileId)this.streamGrants.delete(key)
     const active = this.activeClients.get(profileId)
     if (active) {
       try {
@@ -415,7 +427,9 @@ export class SambaService {
     return new Promise((resolve, reject) => {
       const server = http.createServer(async (req, res) => {
         // 允许跨域请求
-        res.setHeader('Access-Control-Allow-Origin', '*')
+        const origin=req.headers.origin
+        if(origin && origin!=='doujiao-plugin://samba-manager'){res.writeHead(403);res.end();return}
+        if(origin)res.setHeader('Access-Control-Allow-Origin',origin)
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
         res.setHeader('Access-Control-Allow-Headers', 'Range, Accept-Ranges, Content-Range, Content-Type')
         res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges')
@@ -428,23 +442,20 @@ export class SambaService {
 
         try {
           const reqUrl = new URL(req.url || '', `http://127.0.0.1:${this.streamPort || 80}`)
-          if (!reqUrl.pathname.startsWith('/samba/stream')) {
+          if (reqUrl.pathname!=='/samba/stream' || !['GET','HEAD'].includes(req.method??'')) {
             res.writeHead(404)
             res.end('Not Found')
             return
           }
 
-          const profileId = reqUrl.searchParams.get('profileId')
-          const sambaPath = reqUrl.searchParams.get('path')
-
-          if (!profileId || !sambaPath) {
-            res.writeHead(400)
-            res.end('Missing profileId or path')
-            return
+          const ticket=reqUrl.searchParams.get('ticket')??''
+          const grant=this.streamGrants.get(ticket)
+          if(!grant || grant.expires<Date.now()){
+            this.streamGrants.delete(ticket)
+            res.writeHead(403);res.end();return
           }
-
-          const client = await this.getActiveClient(profileId)
-          const normPath = this.normalizeSambaPath(sambaPath)
+          const client = await this.getActiveClient(grant.profileId)
+          const normPath = grant.path
 
           // 获取文件元信息（大小）
           const stats = await new Promise<{ size: number }>((resolveStat, rejectStat) => {
@@ -604,9 +615,15 @@ export class SambaService {
 
   public async getFileStreamUrl(profileId: string, filePath: string): Promise<string> {
     const port = await this.ensureStreamServer()
-    const encodedProfileId = encodeURIComponent(profileId)
-    const encodedPath = encodeURIComponent(filePath)
-    return `http://127.0.0.1:${port}/samba/stream?profileId=${encodedProfileId}&path=${encodedPath}`
+    await this.getActiveClient(profileId)
+    const normalized=this.normalizeSambaPath(filePath)
+    if(!normalized)throw Error('请选择文件')
+    const now=Date.now()
+    for(const [key,grant] of this.streamGrants){if(grant.expires<=now)this.streamGrants.delete(key);else if(grant.profileId===profileId && grant.path===normalized)return 'http://127.0.0.1:'+port+'/samba/stream?ticket='+key}
+    if(this.streamGrants.size>=4096)this.streamGrants.delete(this.streamGrants.keys().next().value!)
+    const ticket=crypto.randomBytes(32).toString('hex')
+    this.streamGrants.set(ticket,{profileId,path:normalized,expires:now+12*60*60*1000})
+    return 'http://127.0.0.1:'+port+'/samba/stream?ticket='+ticket
   }
 
   // --- 保存缩略图缓存（由前端抽取或主进程生成后持久化） ---

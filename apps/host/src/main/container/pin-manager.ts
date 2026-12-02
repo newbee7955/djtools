@@ -1,4 +1,5 @@
 import { systemClipboard } from '../services/system-clipboard.ts'
+import { pluginHandler, registerAuxiliaryPlugin, authorizePlugin, canDeliver, canDeliverHost } from '../ipc/plugin-sender'
 import {
   BrowserWindow,
   screen,
@@ -151,6 +152,7 @@ export class PinManager {
 
     // 加载 screen-pin 插件的桌面贴图视图
     const pinUrl = `doujiao-plugin://screen-pin/index.html?mode=pin&pinId=${id}`
+    registerAuxiliaryPlugin(win.webContents,'screen-pin',pinUrl,id)
     win.loadURL(pinUrl).catch((err) => {
       console.warn(`[PinManager] 加载贴图插件页面失败:`, err.message)
     })
@@ -429,15 +431,16 @@ export class PinManager {
   private notifyPinsChanged(): void {
     const list = this.getPinnedList()
     // 通知主窗口渲染层
-    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+    if (this.mainWindow && canDeliverHost(this.mainWindow)) {
       this.mainWindow.webContents.send('plugin:pin:changed', list)
     }
     // 工作台运行在独立的插件视图中，也需要同步列表和透明度。
-    PluginViewContainerManager.getInstance().sendToPlugin('screen-pin', 'plugin:pin:changed', list)
+    const workbench=PluginViewContainerManager.getInstance().getPluginContents('screen-pin')
+    if(workbench && canDeliver(workbench,'plugin:pin:list'))workbench.send('plugin:pin:changed',list)
     // 通知所有贴图窗口
-    for (const [, { win }] of this.pins) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('plugin:pin:changed', list)
+    for (const [, { win,item }] of this.pins) {
+      if (!win.isDestroyed() && canDeliver(win.webContents,'plugin:pin:from-clipboard')) {
+        win.webContents.send('plugin:pin:changed', [item])
       }
     }
   }
@@ -445,55 +448,56 @@ export class PinManager {
   private registerIpc(): void {
     if (this.ipcRegistered) return
     this.ipcRegistered = true
+    const handle=(channel:string,listener:(event:Electron.IpcMainInvokeEvent,...args:any[])=>any)=>pluginHandler(channel,listener,()=>this.mainWindow)
 
     // 1. 创建贴图
-    ipcMain.handle('plugin:pin:create', (_, options: PinOptions) => {
+    handle('plugin:pin:create', (_, options: PinOptions) => {
       return this.createPin(options)
     })
 
     // 2. 从剪贴板贴图
-    ipcMain.handle('plugin:pin:from-clipboard', () => {
+    handle('plugin:pin:from-clipboard', () => {
       return this.pinFromClipboard()
     })
 
     // 3. 关闭指定贴图
-    ipcMain.handle('plugin:pin:close', (_, id: string) => {
+    handle('plugin:pin:close', (_, id: string) => {
       return this.closePin(id)
     })
 
     // 4. 关闭所有贴图
-    ipcMain.handle('plugin:pin:close-all', () => {
+    handle('plugin:pin:close-all', () => {
       return this.closeAllPins()
     })
 
     // 5. 获取当前贴图列表
-    ipcMain.handle('plugin:pin:list', () => {
+    handle('plugin:pin:list', () => {
       return this.getPinnedList()
     })
 
     // 6. 获取贴图历史
-    ipcMain.handle('plugin:pin:history', () => {
+    handle('plugin:pin:history', () => {
       return this.getPinHistory()
     })
 
     // 7. 获取单个贴图元数据
-    ipcMain.handle('plugin:pin:get-data', (_, pinId: string) => {
+    handle('plugin:pin:get-data', (_, pinId: string) => {
       const entry = this.pins.get(pinId)
       return entry ? { ...entry.item } : null
     })
 
     // 8. 设置贴图透明度
-    ipcMain.handle('plugin:pin:set-opacity', (_, id: string, opacity: number) => {
+    handle('plugin:pin:set-opacity', (_, id: string, opacity: number) => {
       return this.setPinOpacity(id, opacity)
     })
 
     // 9. 设置贴图鼠标穿透
-    ipcMain.handle('plugin:pin:set-click-through', (_, id: string, clickThrough: boolean) => {
+    handle('plugin:pin:set-click-through', (_, id: string, clickThrough: boolean) => {
       return this.setPinClickThrough(id, clickThrough)
     })
 
     // 10. 平移贴图位置 (供贴图内鼠标拖拽)
-    ipcMain.handle('plugin:pin:move', (_, id: string, deltaX: number, deltaY: number) => {
+    handle('plugin:pin:move', (_, id: string, deltaX: number, deltaY: number) => {
       const entry = this.pins.get(id)
       if (entry && !entry.win.isDestroyed()) {
         const [x, y] = entry.win.getPosition()
@@ -504,7 +508,7 @@ export class PinManager {
     })
 
     // 11. 缩放贴图窗口尺寸
-    ipcMain.handle('plugin:pin:resize', (_, id: string, newWidth: number, newHeight: number) => {
+    handle('plugin:pin:resize', (_, id: string, newWidth: number, newHeight: number) => {
       const entry = this.pins.get(id)
       if (entry && !entry.win.isDestroyed()) {
         entry.win.setSize(Math.round(newWidth), Math.round(newHeight))
@@ -514,7 +518,7 @@ export class PinManager {
     })
 
     // 12. 复制当前贴图图片到剪贴板
-    ipcMain.handle('plugin:pin:copy-image', async (_, dataUrl: string) => {
+    handle('plugin:pin:copy-image', async (_, dataUrl: string) => {
       if (dataUrl) {
         const img = nativeImage.createFromDataURL(dataUrl)
         await systemClipboard().writeImage(img)
@@ -524,7 +528,7 @@ export class PinManager {
     })
 
     // 13. 另存当前贴图图片
-    ipcMain.handle('plugin:pin:save-as', async (_, dataUrl: string, defaultName?: string) => {
+    handle('plugin:pin:save-as', async (_, dataUrl: string, defaultName?: string) => {
       if (!dataUrl) return { canceled: true }
       const res = await dialog.showSaveDialog({
         title: '保存贴图为图片',
@@ -544,7 +548,7 @@ export class PinManager {
     })
 
     // 14. 取消所有贴图的鼠标穿透
-    ipcMain.handle('plugin:pin:cancel-all-click-through', () => {
+    handle('plugin:pin:cancel-all-click-through', () => {
       return this.cancelAllClickThrough()
     })
   }

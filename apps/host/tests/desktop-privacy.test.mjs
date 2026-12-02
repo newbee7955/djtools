@@ -104,7 +104,8 @@ test('a recursive workspace scan and Git operations return promises and preserve
   const src = await readFile(new URL('../src/main/services/workspace-service.ts', import.meta.url), 'utf8')
   const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
   const exports = {}
-  vm.runInNewContext(js, { exports, require: id => id === 'electron' ? { app: { getPath: () => rootDir } } : require(id), process, Buffer, console })
+  const serviceRequire = createRequire(new URL('../src/main/services/workspace-service.ts', import.meta.url))
+  vm.runInNewContext(js, { exports, require: id => id === 'electron' ? { app: { getPath: () => rootDir } } : serviceRequire(id), process, Buffer, console })
   const service = exports.WorkspaceService.getInstance()
   const dir = join(rootDir, 'docs')
   await mkdir(join(dir, '子目录'), { recursive: true })

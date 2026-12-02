@@ -3,12 +3,12 @@
   "id": "object-storage",
   "publisher": "doujiao-official",
   "name": "对象存储管理",
-  "version": "1.0.4",
-  "changelog": "【v1.0.4】缩略图优化：实现视口可见性懒加载（IntersectionObserver），仅对进入可视区域的文件计算预签名 URL；离开目录或卸载时主动切断网络视频流。",
+  "version": "1.0.5",
+  "changelog": "使用宿主系统凭据存储，并由宿主处理私有对象访问。",
   "description": "支持 S3 / MinIO / 阿里云 OSS / 腾讯云 COS / Cloudflare R2 等对象存储，支持目录树浏览、文件拖拽上传、预签名分享与多媒体在线预览",
   "icon": "🪣",
   "engines": {
-    "doujiao": ">=0.2.0 <0.3.0",
+    "doujiao": ">=1.2.0 <2.0.0",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {
@@ -16,13 +16,13 @@
   },
   "permissions": [
     {
-      "capability": "network.request",
-      "hosts": ["*"],
-      "methods": ["GET", "POST", "PUT", "DELETE", "HEAD"]
+      "capability": "download.enqueue",
+      "formats": [
+        "*"
+      ]
     },
     {
-      "capability": "download.enqueue",
-      "formats": ["*"]
+      "capability": "object.storage"
     }
   ]
 }

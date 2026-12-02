@@ -364,7 +364,7 @@ export const App: React.FC = () => {
         }
       }
     } else if (currentSource.type === 's3') {
-      const profiles = getStoredS3Profiles()
+      const profiles = await getStoredS3Profiles().catch(()=>[])
       const profile = profiles.find((p) => p.id === currentSource.profileId)
       if (!profile) {
         setLoading(false)
@@ -376,8 +376,6 @@ export const App: React.FC = () => {
       setLoading(true)
       try {
         const client = new S3Client(profile)
-        // 确保存储桶具备 CORS 跨域配置，以便端侧神经网络分析面部特征与渲染
-        client.ensureBucketCors(currentSource.bucket).catch(() => {})
         const storedTags = getStoredUserTags()
         const s3Objects = await client.listAllImageObjects(
           currentSource.bucket,
@@ -577,7 +575,8 @@ export const App: React.FC = () => {
 
   // Initial load or when albumSourceKey changes
   useEffect(() => {
-    loadPhotos()
+    void loadPhotos()
+    if(albumSource.type==='s3')return sdk?.objectStorage?.onProfilesUpdated?.(()=>void loadPhotos())
   }, [loadPhotos])
 
   // Run AI analysis on all current photos
@@ -1350,7 +1349,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Storage Source Modal */}
-      <StorageSourceModal
+      {isSourceModalOpen && <StorageSourceModal
         isOpen={isSourceModalOpen}
         onClose={() => setIsSourceModalOpen(false)}
         currentSource={albumSource}
@@ -1359,7 +1358,7 @@ export const App: React.FC = () => {
         onOpenLocalDirectory={handleOpenLocalDirectory}
         onSwitchToLocal={handleSwitchToLocal}
         onSwitchToS3={handleSwitchToS3}
-      />
+      />}
     </div>
   )
 }

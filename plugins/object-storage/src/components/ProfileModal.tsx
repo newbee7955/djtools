@@ -8,7 +8,7 @@ interface ProfileModalProps {
   onClose: () => void
   profiles: StorageProfile[]
   activeProfileId: string | null
-  onSaveProfile: (profile: StorageProfile) => void
+  onSaveProfile: (profile: StorageProfile) => Promise<void>
   onDeleteProfile: (id: string) => void
   onSelectProfile: (id: string) => void
 }
@@ -94,7 +94,7 @@ export function ProfileModal({
   }
 
   const handleTestConnection = async () => {
-    if (!formData.endpoint || !formData.accessKeyId || !formData.secretAccessKey) {
+    if (!formData.endpoint || (!formData.hasCredentials && (!formData.accessKeyId || !formData.secretAccessKey))) {
       setTestResult({ success: false, message: '请完整填写 Endpoint、AccessKey ID 与 SecretAccessKey' })
       return
     }
@@ -113,17 +113,17 @@ export function ProfileModal({
     }
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!formData.name.trim()) {
       alert('请输入连接名称')
       return
     }
-    if (!formData.endpoint.trim() || !formData.accessKeyId.trim() || !formData.secretAccessKey.trim()) {
+    if (!formData.endpoint.trim() || (!formData.hasCredentials && (!formData.accessKeyId.trim() || !formData.secretAccessKey.trim()))) {
       alert('请完整填写 Endpoint、AccessKey ID 与 SecretAccessKey')
       return
     }
 
-    onSaveProfile({
+    try{await onSaveProfile({
       ...formData,
       endpoint: formData.endpoint.trim(),
       region: (formData.region || 'us-east-1').trim(),
@@ -133,6 +133,7 @@ export function ProfileModal({
       customDomain: formData.customDomain?.trim() || undefined
     })
 
+    }catch(e){setTestResult({success:false,message:(e as Error).message});return}
     onSelectProfile(formData.id)
     onClose()
   }

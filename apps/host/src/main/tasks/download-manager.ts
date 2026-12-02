@@ -1,5 +1,8 @@
 import { app, shell } from 'electron'
-import { join } from 'path'
+import { join, basename, dirname, extname } from 'path'
+import {mkdtemp,copyFile,rm} from 'node:fs/promises'
+import {constants} from 'node:fs'
+import {pipeline} from 'node:stream/promises'
 import { createWriteStream, existsSync, mkdirSync, unlinkSync, readFileSync, writeFileSync } from 'fs'
 import https from 'https'
 import http from 'http'
@@ -27,7 +30,8 @@ export interface ManagedTask {
 export class DownloadTaskManager {
   private static instance: DownloadTaskManager
   private tasks: Map<string, ManagedTask> = new Map()
-  private listeners: Set<(info: DownloadProgressInfo) => void> = new Set()
+  private listeners: Set<(info: DownloadProgressInfo, owner: string) => void> = new Set()
+  private validators = new Map<string,(url:string)=>void>()
   private downloadDir: string
   private configFile: string
 
@@ -80,7 +84,7 @@ export class DownloadTaskManager {
     }
   }
 
-  public subscribe(callback: (info: DownloadProgressInfo) => void): () => void {
+  public subscribe(callback: (info: DownloadProgressInfo, owner: string) => void): () => void {
     this.listeners.add(callback)
     return () => {
       this.listeners.delete(callback)
@@ -100,21 +104,25 @@ export class DownloadTaskManager {
     }
     for (const listener of this.listeners) {
       try {
-        listener(info)
+        listener(info,task.pluginId)
       } catch (err) {
         console.error(`[TaskManager] 通知监听异常:`, err)
       }
     }
   }
 
-  public async enqueue(taskReq: DownloadTaskRequest, pluginId: string): Promise<string> {
+  public async enqueue(taskReq: DownloadTaskRequest, pluginId: string, validate: (url:string)=>void): Promise<string> {
+    validate(taskReq.url)
+    if(taskReq.audioUrl)validate(taskReq.audioUrl)
     const taskId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     
     // 清理文件名非法字符
     const sanitizedFilename = (taskReq.filename || `download_${taskId}.mp4`)
       .replace(/[\\/:*?"<>|]/g, '_')
       .trim()
+    if(!sanitizedFilename || sanitizedFilename.length>240 || /[. ]$|[\u0000-\u001f]/.test(sanitizedFilename) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(sanitizedFilename))throw Error('无效的下载文件名')
     const savePath = join(this.downloadDir, sanitizedFilename)
+    const staging=await mkdtemp(join(this.downloadDir,'.doujiao-download-'))
 
     const managedTask: ManagedTask = {
       id: taskId,
@@ -131,11 +139,16 @@ export class DownloadTaskManager {
       createdAt: Date.now()
     }
 
+    this.validators.set(taskId,validate)
     this.tasks.set(taskId, managedTask)
     this.notifyProgress(managedTask)
 
     // 异步启动下载流程
-    this.startDownload(managedTask, taskReq.headers)
+    void this.startDownload(managedTask,staging,taskReq.headers).catch(()=>{managedTask.status='failed';managedTask.error='下载未完成';this.notifyProgress(managedTask)}).finally(async()=>{
+      this.validators.delete(taskId)
+      // staging is exclusively created by mkdtemp for this task.
+      await rm(staging,{recursive:true,force:true}).catch(()=>{})
+    })
 
     return taskId
   }
@@ -153,11 +166,22 @@ export class DownloadTaskManager {
     return true
   }
 
-  public getAllTasks(): ManagedTask[] {
-    return Array.from(this.tasks.values()).sort((a, b) => b.createdAt - a.createdAt)
+  public getAllTasks() {
+    return Array.from(this.tasks.values()).sort((a, b) => b.createdAt - a.createdAt).map(({url,audioUrl,abortController,...summary})=>summary)
   }
 
-  private async startDownload(task: ManagedTask, customHeaders?: Record<string, string>): Promise<void> {
+  private async publish(staged:string,task:ManagedTask):Promise<void>{
+    const directory=dirname(task.savePath),ext=extname(task.filename),stem=basename(task.filename,ext)
+    for(let count=0;count<10000;count++){
+      const name=count?stem+' ('+count+')'+ext:task.filename
+      const destination=join(directory,name)
+      try{await copyFile(staged,destination,constants.COPYFILE_EXCL);task.savePath=destination;task.filename=name;return}
+      catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error}
+    }
+    throw Error('该目录包含过多同名文件')
+  }
+  private async startDownload(task: ManagedTask,staging:string, customHeaders?: Record<string, string>): Promise<void> {
+    const staged=join(staging,'complete'+extname(task.filename))
     task.status = 'downloading'
     task.abortController = new AbortController()
     this.notifyProgress(task)
@@ -173,8 +197,8 @@ export class DownloadTaskManager {
         return
       }
 
-      const videoPart = `${task.savePath}.video.part`
-      const audioPart = `${task.savePath}.audio.part`
+      const videoPart = join(staging,'video.part')
+      const audioPart = join(staging,'audio.part')
 
       try {
         let videoBytes = 0
@@ -183,7 +207,7 @@ export class DownloadTaskManager {
         let audioTotal = 0
 
         // 1. 下载视频轨
-        await this.streamToFile(task.url, videoPart, customHeaders, task.abortController.signal, (downloaded, total, speed) => {
+        await this.streamToFile(this.validators.get(task.id)!, 0, task.url, videoPart, customHeaders, task.abortController.signal, (downloaded, total, speed) => {
           videoBytes = downloaded
           videoTotal = total
           task.downloadedBytes = videoBytes + audioBytes
@@ -194,7 +218,7 @@ export class DownloadTaskManager {
         })
 
         // 2. 下载音频轨
-        await this.streamToFile(task.audioUrl, audioPart, customHeaders, task.abortController.signal, (downloaded, total, speed) => {
+        await this.streamToFile(this.validators.get(task.id)!, 0, task.audioUrl, audioPart, customHeaders, task.abortController.signal, (downloaded, total, speed) => {
           audioBytes = downloaded
           audioTotal = total
           task.downloadedBytes = videoBytes + audioBytes
@@ -210,7 +234,8 @@ export class DownloadTaskManager {
         task.progress = 98
         this.notifyProgress(task)
 
-        await ffmpegManager.mergeMedia(videoPart, audioPart, task.savePath)
+        await ffmpegManager.mergeMedia(videoPart, audioPart, staged)
+        await this.publish(staged,task)
 
         // 清理分段文件
         if (existsSync(videoPart)) unlinkSync(videoPart)
@@ -237,7 +262,7 @@ export class DownloadTaskManager {
 
     // 场景 B：单流直接下载
     try {
-      await this.streamToFile(task.url, task.savePath, customHeaders, task.abortController.signal, (downloaded, total, speed) => {
+      await this.streamToFile(this.validators.get(task.id)!, 0, task.url, staged, customHeaders, task.abortController.signal, (downloaded, total, speed) => {
         task.downloadedBytes = downloaded
         task.totalBytes = total
         task.progress = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 50
@@ -245,6 +270,7 @@ export class DownloadTaskManager {
         this.notifyProgress(task)
       })
 
+      await this.publish(staged,task)
       task.progress = 100
       task.status = 'completed'
       task.speed = '完成'
@@ -260,6 +286,8 @@ export class DownloadTaskManager {
    * 通用流式网络写入底层实现
    */
   private streamToFile(
+    validate: (url:string)=>void,
+    hop:number,
     url: string,
     destPath: string,
     customHeaders?: Record<string, string>,
@@ -267,6 +295,8 @@ export class DownloadTaskManager {
     onProgress?: (downloaded: number, total: number, speed: string) => void
   ): Promise<void> {
     return new Promise((resolve, reject) => {
+      validate(url)
+      if(hop>8)throw Error('重定向次数过多')
       const parsedUrl = new URL(url)
       const isHttps = parsedUrl.protocol === 'https:'
       const requestModule = isHttps ? https : http
@@ -285,20 +315,24 @@ export class DownloadTaskManager {
         },
         (res) => {
           if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            const redirectUrl = new URL(res.headers.location, url).href
-            return this.streamToFile(redirectUrl, destPath, customHeaders, abortSignal, onProgress)
+            let redirectUrl:string
+            try{redirectUrl=new URL(res.headers.location,url).href}catch(error){res.resume();reject(error);return}
+            res.resume()
+            const nextHeaders=new URL(redirectUrl).origin===parsedUrl.origin?customHeaders:undefined
+            return this.streamToFile(validate,hop+1,redirectUrl, destPath, nextHeaders, abortSignal, onProgress)
               .then(resolve)
               .catch(reject)
           }
 
           if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+            res.resume()
             return reject(new Error(`HTTP 状态异常: ${res.statusCode}`))
           }
 
           const contentLength = res.headers['content-length']
           const total = contentLength ? parseInt(contentLength, 10) : 0
 
-          const fileStream = createWriteStream(destPath)
+          const fileStream = createWriteStream(destPath,{flags:'wx'})
           let downloaded = 0
           let lastBytes = 0
           let lastTime = Date.now()
@@ -322,14 +356,7 @@ export class DownloadTaskManager {
             }
           })
 
-          res.pipe(fileStream)
-
-          fileStream.on('finish', () => {
-            fileStream.close()
-            resolve()
-          })
-
-          fileStream.on('error', reject)
+          void pipeline(res,fileStream).then(resolve,reject)
         }
       )
 

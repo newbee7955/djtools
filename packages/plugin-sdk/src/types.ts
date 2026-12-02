@@ -3,6 +3,8 @@
  */
 
 export type CapabilityType =
+  | 'workspace'
+  | 'object.storage'
   | 'network.request'
   | 'download.enqueue'
   | 'browser.login'
@@ -513,8 +515,10 @@ export interface DoujiaoSDK {
   /** 对象存储配置管理能力 */
   objectStorage?: {
     getProfiles(): Promise<any[]>;
-    saveProfiles(profiles: any[]): Promise<boolean>;
-    saveProfile(profile: any): Promise<boolean>;
+    migrateProfiles(profiles: any[]): Promise<boolean>;
+    testProfile(profile:any,bucket?:string):Promise<{text:string}>;
+    operate(id:string,operation:Record<string,unknown>):Promise<{text:string;url?:string;bytes?:Uint8Array;contentType?:string;taskId?:string}>;
+    saveProfile(profile: any): Promise<any>;
     deleteProfile(id: string): Promise<boolean>;
     onProfilesUpdated?(callback: () => void): () => void;
   };

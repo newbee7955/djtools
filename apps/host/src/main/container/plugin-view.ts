@@ -610,6 +610,10 @@ export class PluginViewContainerManager {
   }
 
   /** 向指定插件发送 IPC 消息，包括后台缓存的视图。 */
+  public getPluginContents(pluginId:string): Electron.WebContents | undefined {
+    return this.views.get(pluginId)?.view.webContents
+  }
+
   public sendToPlugin(pluginId: string, channel: string, ...args: any[]): void {
     const instance = this.views.get(pluginId)
     if (instance && !instance.view.webContents.isDestroyed()) {

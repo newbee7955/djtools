@@ -32,6 +32,11 @@ export function registerPluginProtocol(): void {
   protocol.handle(PLUGIN_PROTOCOL, async (request) => {
     try {
       const url = new URL(request.url)
+      if(url.pathname==='/.doujiao-migrate-storage' || url.pathname.startsWith('/.doujiao-album/')){
+        const {storageResource}=await import('./services/object-storage-resources')
+        const resource=await storageResource(request,url)
+        if(resource)return resource
+      }
       const pluginId = url.hostname
       let pathname = decodeURIComponent(url.pathname)
       if (pathname.startsWith('/')) {

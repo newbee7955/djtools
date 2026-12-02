@@ -1,3 +1,5 @@
+import {bundledPlugins,installBundled} from './bundled-install'
+import {withBundled} from './bundled-policy.ts'
 import { app, net } from 'electron'
 import { join, resolve } from 'path'
 import { existsSync, readFileSync, createWriteStream, mkdirSync } from 'fs'
@@ -123,6 +125,10 @@ export class RegistryClient {
    * 获取中心市场数据（直连 GitHub 官方源，15s 超时与容错）
    */
   public async fetchRegistry(forceRefresh = false): Promise<RegistryData> {
+    return withBundled(await this.fetchUpstreamRegistry(forceRefresh),bundledPlugins)
+  }
+
+  private async fetchUpstreamRegistry(forceRefresh = false): Promise<RegistryData> {
     const now = Date.now()
 
     // 60s 内存缓存命中（非强制），直接返回
@@ -302,6 +308,8 @@ export class RegistryClient {
       throw new Error(`未找到插件版本: ${pluginId} @ ${version || 'latest'}`)
     }
 
+    const bundled=bundledPlugins.find(entry=>entry.id===pluginId && entry.version===release.version && entry.publisher===plugin.publisher)
+    if(bundled)return installBundled(bundled)
     const artifact = release.artifacts?.[0]
     if (!artifact) {
       throw new Error(`插件发布信息缺少安装构件 (artifacts)`)

@@ -1042,7 +1042,7 @@ export default function App(): JSX.Element {
   const handleSelectWorkspaceDir = async (scope: string) => {
     if (!window.hostAPI?.selectWorkspaceDirectory || !window.hostAPI?.setWorkspaceDirectory) return
     const current = (workspaces as any)[scope]
-    const res = await window.hostAPI.selectWorkspaceDirectory(current)
+    const res = await window.hostAPI.selectWorkspaceDirectory(scope,current)
     if (!res.canceled && res.directoryPath) {
       await window.hostAPI.setWorkspaceDirectory(scope, res.directoryPath)
       await fetchWorkspaces()
@@ -1160,7 +1160,7 @@ export default function App(): JSX.Element {
         filePath: importFilePath,
         password: importPassword
       })
-      if (!inspect?.valid || !inspect.decryptedData) {
+      if (!inspect?.valid || !inspect.passwordVerified) {
         setBackupMsg({ text: inspect?.error || '解密失败，密码错误或文件已损坏', type: 'error' })
         setImportLoading(false)
         return

@@ -1,9 +1,8 @@
+import {objectStorageClient} from '@doujiao/plugin-sdk'
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import type { StorageProfile, BucketItem, StorageObjectItem } from './lib/types'
 import { PROVIDER_PRESETS } from './lib/types'
 import {
-  getStoredProfiles,
-  saveStoredProfiles,
   syncProfilesWithHost,
   getActiveProfileId,
   setActiveProfileId,
@@ -46,7 +45,7 @@ function formatDate(dateStr?: string): string {
 
 export default function App(): JSX.Element {
   // Profiles
-  const [profiles, setProfiles] = useState<StorageProfile[]>(getStoredProfiles)
+  const [profiles, setProfiles] = useState<StorageProfile[]>([])
   const [activeProfileIdState, setActiveProfileIdState] = useState<string | null>(getActiveProfileId)
 
   const activeProfile = useMemo(() => {
@@ -88,10 +87,8 @@ export default function App(): JSX.Element {
   useEffect(() => {
     const refreshProfiles = () => {
       syncProfilesWithHost().then((synced) => {
-        if (synced && synced.length > 0) {
-          setProfiles(synced)
-        }
-      })
+        setProfiles(synced)
+      }).catch(e=>setError(e.message))
     }
 
     refreshProfiles()
@@ -120,24 +117,15 @@ export default function App(): JSX.Element {
   }, [])
 
   // 保存配置列表
-  const handleSaveProfile = (profile: StorageProfile) => {
-    const exists = profiles.some((p) => p.id === profile.id)
-    const updated = exists ? profiles.map((p) => (p.id === profile.id ? profile : p)) : [...profiles, profile]
-    setProfiles(updated)
-    saveStoredProfiles(updated)
-    setActiveProfileIdState(profile.id)
-    setActiveProfileId(profile.id)
+  const handleSaveProfile = async (profile:StorageProfile) => {
+    await objectStorageClient().saveProfile(profile)
+    setProfiles(await syncProfilesWithHost())
+    setActiveProfileIdState(profile.id);setActiveProfileId(profile.id)
   }
-
-  const handleDeleteProfile = (id: string) => {
-    const updated = profiles.filter((p) => p.id !== id)
-    setProfiles(updated)
-    saveStoredProfiles(updated)
-    if (activeProfileIdState === id) {
-      const nextId = updated[0]?.id || null
-      setActiveProfileIdState(nextId)
-      if (nextId) setActiveProfileId(nextId)
-    }
+  const handleDeleteProfile = async (id:string) => {
+    try{await objectStorageClient().deleteProfile(id);const next=await syncProfilesWithHost();setProfiles(next)
+      if(activeProfileIdState===id){const first=next[0]?.id??null;setActiveProfileIdState(first);if(first)setActiveProfileId(first)}
+    }catch(e){setError((e as Error).message)}
   }
 
   // 加载当前 Profile 的 Buckets
@@ -265,25 +253,8 @@ export default function App(): JSX.Element {
     if (e) e.stopPropagation()
     if (!s3Client || item.isDirectory) return
     try {
-      const presigned = await s3Client.getPresignedUrl(currentBucket, item.key, 3600)
-      const sdk = (window as any).doujiaoSDK?.download
-      if (sdk && typeof sdk.enqueue === 'function') {
-        await sdk.enqueue({
-          url: presigned,
-          filename: item.name
-        })
-        const uiSdk = (window as any).doujiaoSDK?.ui
-        if (uiSdk) uiSdk.notify({ message: `已添加下载任务: ${item.name}`, type: 'success' })
-      } else {
-        // 浏览器直接下载
-        const a = document.createElement('a')
-        a.href = presigned
-        a.download = item.name
-        a.target = '_blank'
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-      }
+      await s3Client.download(currentBucket,item.key)
+      window.doujiaoSDK?.ui.notify({message:'已添加下载任务 '+item.name,type:'success'})
     } catch (err: any) {
       alert(`下载失败: ${err.message}`)
     }

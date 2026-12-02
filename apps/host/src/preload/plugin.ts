@@ -27,10 +27,11 @@ const sdk: DoujiaoSDK = {
   getPathForFile: (file: File) => {
     try {
       if (webUtils && typeof webUtils.getPathForFile === 'function') {
-        return webUtils.getPathForFile(file)
+        const path=webUtils.getPathForFile(file)
+        return path ? ipcRenderer.sendSync('plugin:files:grant-drop',path) : ''
       }
     } catch {}
-    return (file as any)?.path || ''
+    return ''
   },
 
   workspace: {
@@ -177,18 +178,18 @@ const sdk: DoujiaoSDK = {
     deleteItem: (id: string) => ipcRenderer.invoke('plugin:clipboard:delete', id),
     clearHistory: () => ipcRenderer.invoke('plugin:clipboard:clear'),
     togglePin: (id: string) => ipcRenderer.invoke('plugin:clipboard:toggle-pin', id),
-    onChanged: (callback: (items: any[]) => void) => {
-      const handler = (_: any, items: any[]) => {
+    onChanged: (callback: (items:any[])=>void, previewsOnly=false) => {
+      let active=true,sequence=0
+      const receive=async()=>{
+        const current=++sequence
         try {
-          callback(items)
-        } catch (err) {
-          console.error('[DoujiaoSDK] 剪贴板监听回调异常:', err)
-        }
+          const items=await ipcRenderer.invoke(previewsOnly?'plugin:clipboard:list-previews':'plugin:clipboard:get-history')
+          if(active&&sequence===current)callback(items)
+        }catch{}
       }
-      ipcRenderer.on('plugin:clipboard:changed', handler)
-      return () => {
-        ipcRenderer.removeListener('plugin:clipboard:changed', handler)
-      }
+      ipcRenderer.on('plugin:clipboard:changed',receive)
+      void ipcRenderer.invoke('plugin:clipboard:subscribe').then(receive).catch(()=>{})
+      return ()=>{active=false;ipcRenderer.removeListener('plugin:clipboard:changed',receive)}
     }
   },
 
@@ -238,7 +239,9 @@ const sdk: DoujiaoSDK = {
 
   objectStorage: {
     getProfiles: () => ipcRenderer.invoke('plugin:object-storage:get-profiles'),
-    saveProfiles: (profiles: any[]) => ipcRenderer.invoke('plugin:object-storage:save-profiles', profiles),
+    migrateProfiles:(profiles:any[])=>ipcRenderer.invoke('plugin:object-storage:migrate-profiles',profiles),
+    testProfile:(profile:any,bucket?:string)=>ipcRenderer.invoke('plugin:object-storage:test-profile',profile,bucket),
+    operate:(id:string,op:Record<string,unknown>)=>ipcRenderer.invoke('plugin:object-storage:operate',id,op),
     saveProfile: (profile: any) => ipcRenderer.invoke('plugin:object-storage:save-profile', profile),
     deleteProfile: (id: string) => ipcRenderer.invoke('plugin:object-storage:delete-profile', id),
     onProfilesUpdated: (callback: () => void) => {

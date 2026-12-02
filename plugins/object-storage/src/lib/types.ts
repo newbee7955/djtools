@@ -1,6 +1,8 @@
 export type ProviderType = 's3' | 'oss' | 'cos' | 'minio' | 'r2' | 'custom'
 
 export interface StorageProfile {
+  hasCredentials?: boolean
+  revision?: number
   id: string
   name: string
   provider: ProviderType

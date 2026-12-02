@@ -1,120 +1,85 @@
-import { app } from 'electron'
-import * as path from 'node:path'
-import * as fs from 'node:fs'
+import { app, safeStorage } from 'electron'
+import { join } from 'node:path'
+import {
+  ObjectProfileVault,
+  type ObjectStorageProfile,
+  type ProfileInput,
+  type StorageOwner,
+} from './object-profile-vault.ts'
 import { PluginViewContainerManager } from '../container/plugin-view'
-
-export type ObjectStorageProviderType = 's3' | 'oss' | 'cos' | 'minio' | 'r2' | 'custom'
-
-export interface ObjectStorageProfile {
-  id: string
-  name: string
-  provider: ObjectStorageProviderType
-  endpoint: string
-  region: string
-  accessKeyId: string
-  secretAccessKey: string
-  defaultBucket?: string
-  pathStyle?: boolean
-  customDomain?: string
-  useSSL?: boolean
-  createdAt: number
-  lastUsedAt?: number
-}
-
+import { performObjectOperation, uploadSelectedFile, type ObjectOperation } from './object-operations.ts'
+export type { ObjectStorageProfile, ObjectStorageProviderType } from './object-profile-vault.ts'
 export class ObjectStorageService {
   private static instance: ObjectStorageService
-  private profilesPath: string
-
-  private constructor() {
-    const userData = app.getPath('userData')
-    this.profilesPath = path.join(userData, 'object-storage-profiles.json')
+  private profilesPath = join(app.getPath('userData'), 'object-storage-profiles.json')
+  private vault = new ObjectProfileVault(this.profilesPath, {
+    encrypt: (text) => {
+      this.checkProtection()
+      return safeStorage.encryptString(text).toString('base64')
+    },
+    decrypt: (text) => {
+      this.checkProtection()
+      return safeStorage.decryptString(Buffer.from(text, 'base64'))
+    },
+  })
+  private checkProtection() {
+    if (
+      !safeStorage.isEncryptionAvailable() ||
+      (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
+    )
+      throw Error('系统安全凭据存储未解锁')
   }
-
-  public static getInstance(): ObjectStorageService {
-    if (!ObjectStorageService.instance) {
-      ObjectStorageService.instance = new ObjectStorageService()
-    }
-    return ObjectStorageService.instance
+  static getInstance() {
+    return (this.instance ??= new ObjectStorageService())
   }
-
-  public getProfilesPath(): string {
+  getProfilesPath() {
     return this.profilesPath
   }
-
-  /**
-   * 获取所有对象存储配置
-   */
-  public async getProfiles(): Promise<ObjectStorageProfile[]> {
-    try {
-      if (!fs.existsSync(this.profilesPath)) {
-        return []
-      }
-      const raw = await fs.promises.readFile(this.profilesPath, 'utf8')
-      const parsed = JSON.parse(raw)
-      return Array.isArray(parsed) ? parsed : []
-    } catch (err) {
-      console.error('[ObjectStorageService] 读取对象存储配置失败:', err)
-      return []
-    }
+  getProfiles() {
+    return this.vault.exportProfiles()
   }
-
-  /**
-   * 保存或更新单个配置
-   */
-  public async saveProfile(profile: ObjectStorageProfile): Promise<boolean> {
-    try {
-      const profiles = await this.getProfiles()
-      const idx = profiles.findIndex((p) => p.id === profile.id)
-      if (idx >= 0) {
-        profiles[idx] = profile
-      } else {
-        profiles.push(profile)
-      }
-      await this.saveProfiles(profiles)
-      return true
-    } catch (err) {
-      console.error('[ObjectStorageService] 保存对象存储配置失败:', err)
-      return false
-    }
+  async saveProfiles(profiles: ObjectStorageProfile[], overwrite = true) {
+    await this.vault.importProfiles(profiles, overwrite)
+    this.changed('object-storage')
+    this.changed('time-album')
+    return true
   }
-
-  /**
-   * 批量保存/覆盖所有配置
-   */
-  public async saveProfiles(profiles: ObjectStorageProfile[]): Promise<boolean> {
-    try {
-      await fs.promises.writeFile(this.profilesPath, JSON.stringify(profiles, null, 2), 'utf8')
-      this.broadcastProfilesUpdated()
-      return true
-    } catch (err) {
-      console.error('[ObjectStorageService] 批量保存对象存储配置失败:', err)
-      return false
-    }
+  list(owner: StorageOwner) {
+    return this.vault.list(owner)
   }
-
-  /**
-   * 删除指定配置
-   */
-  public async deleteProfile(id: string): Promise<boolean> {
-    try {
-      const profiles = await this.getProfiles()
-      const filtered = profiles.filter((p) => p.id !== id)
-      await this.saveProfiles(filtered)
-      return true
-    } catch (err) {
-      console.error('[ObjectStorageService] 删除对象存储配置失败:', err)
-      return false
-    }
+  async save(owner: StorageOwner, input: ProfileInput) {
+    const result = await this.vault.save(owner, input)
+    this.changed(owner)
+    return result
   }
-
-  /**
-   * 向插件容器广播配置已更新事件
-   */
-  public broadcastProfilesUpdated(): void {
-    try {
-      PluginViewContainerManager.getInstance().broadcastToPlugins('plugin:object-storage:profiles-updated')
-    } catch (err) {
-      console.warn('[ObjectStorageService] 广播配置更新失败:', err)
-    }
+  async remove(owner: StorageOwner, id: string) {
+    const result = await this.vault.remove(owner, id)
+    this.changed(owner)
+    return result
+  }
+  migrate(owner: StorageOwner, profiles: ProfileInput[]) {
+    return this.vault.migrate(owner, profiles)
+  }
+  async operate(owner: StorageOwner, id: string, op: ObjectOperation) {
+    return performObjectOperation(owner, await this.vault.credentials(owner, id), op)
+  }
+  async upload(id: string, op: ObjectOperation, path: string) {
+    return uploadSelectedFile(await this.vault.credentials('object-storage', id), op, path)
+  }
+  async readAlbumImage(id: string, revision: number, bucket: string, key: string) {
+    const profile = await this.vault.credentials('time-album', id)
+    if (profile.revision !== revision) throw Error('相册凭据已更新')
+    return performObjectOperation('time-album', profile, { op: 'readImage', bucket, key })
+  }
+  async test(owner: StorageOwner, input: ProfileInput, bucket?: string) {
+    const profile = await this.vault.draft(owner, input)
+    return performObjectOperation(
+      owner,
+      profile,
+      bucket ? { op: 'listObjects', bucket, maxKeys: 1 } : { op: 'listBuckets' },
+    )
+  }
+  private changed(owner: StorageOwner) {
+    PluginViewContainerManager.getInstance().sendToPlugin(owner, 'plugin:object-storage:profiles-updated')
   }
 }

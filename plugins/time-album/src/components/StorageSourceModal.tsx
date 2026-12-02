@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import type { AlbumSource, LocalAlbumSource, S3AlbumSource, StorageProfile, ProviderType, BucketItem } from '../lib/s3-types'
 import { PROVIDER_PRESETS } from '../lib/s3-types'
-import { getStoredS3Profiles, saveStoredS3Profiles, upsertS3Profile, deleteS3Profile } from '../lib/s3-profile-store'
+import { getStoredS3Profiles, upsertS3Profile, deleteS3Profile } from '../lib/s3-profile-store'
 import { S3Client } from '../lib/s3-client'
 
 interface StorageSourceModalProps {
@@ -25,24 +25,19 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
   onSwitchToLocal,
   onSwitchToS3
 }) => {
-  if (!isOpen) return null
+
 
   // Tab: 'local' | 's3'
   const [activeTab, setActiveTab] = useState<'local' | 's3'>(currentSource.type)
 
   // S3 Profiles state
-  const [profiles, setProfiles] = useState<StorageProfile[]>(() => getStoredS3Profiles())
-  const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
-    if (currentSource.type === 's3') return currentSource.profileId
-    const stored = getStoredS3Profiles()
-    return stored[0]?.id || 'new'
-  })
-
-  // Whether user is creating/editing a profile
-  const [isEditingProfile, setIsEditingProfile] = useState<boolean>(() => {
-    const stored = getStoredS3Profiles()
-    return stored.length === 0
-  })
+  const [profiles,setProfiles]=useState<StorageProfile[]>([])
+  const [selectedProfileId,setSelectedProfileId]=useState(currentSource.type==='s3'?currentSource.profileId:'new')
+  const [isEditingProfile,setIsEditingProfile]=useState(false)
+  useEffect(()=>{let active=true
+    getStoredS3Profiles().then(list=>{if(active){setProfiles(list);setSelectedProfileId(currentSource.type==='s3'?currentSource.profileId:list[0]?.id??'new');setIsEditingProfile(!list.length)}}).catch(e=>{if(active)setTestResult({success:false,message:e.message})})
+    return ()=>{active=false}
+  },[])
 
   // Profile Form state
   const currentProfile = profiles.find((p) => p.id === selectedProfileId)
@@ -126,26 +121,26 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
     setTestResult(null)
   }
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     if (!profileForm.name.trim()) {
       alert('请输入配置名称')
       return
     }
-    if (!profileForm.endpoint.trim() || !profileForm.accessKeyId.trim() || !profileForm.secretAccessKey.trim()) {
+    if (!profileForm.endpoint.trim() || (!profileForm.hasCredentials && (!profileForm.accessKeyId.trim() || !profileForm.secretAccessKey.trim()))) {
       alert('请填写完整的 Endpoint、AccessKey ID 与 SecretAccessKey')
       return
     }
 
-    const updated = upsertS3Profile(profileForm)
+    let updated:StorageProfile[];try{updated=await upsertS3Profile(profileForm)}catch(e){setTestResult({success:false,message:(e as Error).message});return}
     setProfiles(updated)
     setSelectedProfileId(profileForm.id)
     setIsEditingProfile(false)
     setTestResult({ success: true, message: '配置已保存' })
   }
 
-  const handleDeleteProfile = (id: string) => {
+  const handleDeleteProfile = async (id: string) => {
     if (!confirm('确定删除该对象存储连接配置吗？')) return
-    const updated = deleteS3Profile(id)
+    let updated:StorageProfile[];try{updated=await deleteS3Profile(id)}catch(e){setTestResult({success:false,message:(e as Error).message});return}
     setProfiles(updated)
     if (updated.length > 0) {
       setSelectedProfileId(updated[0].id)
@@ -157,7 +152,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
   }
 
   const handleTestConnection = async () => {
-    if (!profileForm.endpoint || !profileForm.accessKeyId || !profileForm.secretAccessKey) {
+    if (!profileForm.endpoint || (!profileForm.hasCredentials && (!profileForm.accessKeyId || !profileForm.secretAccessKey))) {
       setTestResult({ success: false, message: '请完整填写 Endpoint、AccessKey ID 与 Secret' })
       return
     }
@@ -177,7 +172,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
 
   const handleFetchBuckets = async () => {
     const prof = isEditingProfile ? profileForm : currentProfile
-    if (!prof || !prof.endpoint || !prof.accessKeyId || !prof.secretAccessKey) {
+    if (!prof || !prof.endpoint || (!prof.hasCredentials && (!prof.accessKeyId || !prof.secretAccessKey))) {
       alert('请先填写并保存连接密鑰')
       return
     }

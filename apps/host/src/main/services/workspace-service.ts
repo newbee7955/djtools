@@ -1,3 +1,4 @@
+import { workspaceChild } from './workspace-path.ts'
 import { app, dialog, shell } from 'electron'
 import path from 'path'
 import fs from 'fs'
@@ -79,7 +80,7 @@ export class WorkspaceService {
   }
 
   public getDirectory(scope: string): string {
-    const custom = this.config[scope]
+    const custom = this.config[scope] ?? (scope==='markdown-editor' ? this.config.markdown : undefined)
     if (custom && fs.existsSync(custom)) {
       return custom
     }
@@ -97,6 +98,7 @@ export class WorkspaceService {
 
   public resetDirectory(scope: string): string {
     delete this.config[scope]
+    if(scope==='markdown-editor')delete this.config.markdown
     this.saveConfig()
     return this.getDefaultDirectory(scope)
   }
@@ -236,13 +238,7 @@ export class WorkspaceService {
   }
 
   private resolveSafePath(scope: string, relativePath: string): string {
-    const baseDir = path.resolve(this.getDirectory(scope))
-    const resolved = path.resolve(baseDir, relativePath)
-    const rel = path.relative(baseDir, resolved)
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw new Error('[Security] 禁止跨越工作目录访问外部路径')
-    }
-    return resolved
+    return workspaceChild(this.getDirectory(scope),relativePath)
   }
 
   private writeContent(targetPath: string, content: string): void {
@@ -339,8 +335,9 @@ export class WorkspaceService {
 
   private getHistoryDir(scope: string, relativePath: string): string {
     const dir = this.getDirectory(scope)
+    this.resolveSafePath(scope, relativePath)
     const safeName = relativePath.replace(/[\\/:*?"<>|]/g, '_')
-    const historyDir = path.join(dir, '.history', safeName)
+    const historyDir = workspaceChild(dir, path.join('.history', safeName), true)
     if (!fs.existsSync(historyDir)) {
       fs.mkdirSync(historyDir, { recursive: true })
     }
@@ -418,7 +415,7 @@ export class WorkspaceService {
           content
         }
 
-        const filePath = path.join(historyDir, `${latestSnap.id}.json`)
+        const filePath = workspaceChild(historyDir,latestSnap.id+'.json',true)
         await this.writeSnapshot(filePath, updatedData)
 
         return {
@@ -456,7 +453,7 @@ export class WorkspaceService {
       content
     }
 
-    const filePath = path.join(historyDir, `${snapId}.json`)
+    const filePath = workspaceChild(historyDir,snapId+'.json',true)
     await this.writeSnapshot(filePath, snapshotData)
 
     // 容量保护：最多保留 50 个快照，自动清理多余的 auto 类型旧快照，保留 milestone
@@ -465,7 +462,7 @@ export class WorkspaceService {
       while (autoSnaps.length > 40) {
         const oldest = autoSnaps.shift()
         if (oldest) {
-          const oldFile = path.join(historyDir, `${oldest.id}.json`)
+          const oldFile = workspaceChild(historyDir,oldest.id+'.json',true)
           if (fs.existsSync(oldFile)) {
             try {
               await fs.promises.unlink(oldFile)
@@ -488,8 +485,9 @@ export class WorkspaceService {
 
   public async listSnapshots(scope: string, relativePath: string): Promise<WorkspaceSnapshotItem[]> {
     const dir = this.getDirectory(scope)
+    this.resolveSafePath(scope, relativePath)
     const safeName = relativePath.replace(/[\\/:*?"<>|]/g, '_')
-    const historyDir = path.join(dir, '.history', safeName)
+    const historyDir = workspaceChild(dir, path.join('.history', safeName), true)
     if (!fs.existsSync(historyDir)) return []
 
     try {
@@ -498,8 +496,10 @@ export class WorkspaceService {
 
       for (const f of files) {
         try {
-          const fullPath = path.join(historyDir, f)
+          if(!/^[A-Za-z0-9_-]{1,128}\.json$/.test(f))continue
+          const fullPath = workspaceChild(historyDir,f,true)
           const data = JSON.parse(await fs.promises.readFile(fullPath, 'utf-8'))
+          if(data.id!==f.slice(0,-5))continue
           list.push({
             id: data.id,
             timestamp: data.timestamp,
@@ -521,8 +521,10 @@ export class WorkspaceService {
 
   public getSnapshot(scope: string, relativePath: string, snapshotId: string): string {
     const dir = this.getDirectory(scope)
+    this.resolveSafePath(scope, relativePath)
     const safeName = relativePath.replace(/[\\/:*?"<>|]/g, '_')
-    const filePath = path.join(dir, '.history', safeName, `${snapshotId}.json`)
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(snapshotId)) throw Error('无效的快照 ID')
+    const filePath = workspaceChild(dir,path.join('.history',safeName,snapshotId+'.json'),true)
     if (!fs.existsSync(filePath)) {
       throw new Error(`快照不存在: ${snapshotId}`)
     }
@@ -532,8 +534,10 @@ export class WorkspaceService {
 
   public deleteSnapshot(scope: string, relativePath: string, snapshotId: string): boolean {
     const dir = this.getDirectory(scope)
+    this.resolveSafePath(scope, relativePath)
     const safeName = relativePath.replace(/[\\/:*?"<>|]/g, '_')
-    const filePath = path.join(dir, '.history', safeName, `${snapshotId}.json`)
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(snapshotId)) throw Error('无效的快照 ID')
+    const filePath = workspaceChild(dir,path.join('.history',safeName,snapshotId+'.json'),true)
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath)
       return true

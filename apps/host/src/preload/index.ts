@@ -107,8 +107,8 @@ const hostAPI = {
   getWorkspaceDirectories: () => ipcRenderer.invoke('host:workspace:get-all'),
   setWorkspaceDirectory: (scope: string, dirPath: string) =>
     ipcRenderer.invoke('host:workspace:set-directory', { scope, dirPath }),
-  selectWorkspaceDirectory: (defaultPath?: string) =>
-    ipcRenderer.invoke('host:workspace:select-directory', defaultPath),
+  selectWorkspaceDirectory: (scope:string, defaultPath?: string) =>
+    ipcRenderer.invoke('host:workspace:select-directory', scope, defaultPath),
   resetWorkspaceDirectory: (scope: string) =>
     ipcRenderer.invoke('host:workspace:reset-directory', scope),
   openWorkspaceDirectory: (scope: string) =>

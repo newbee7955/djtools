@@ -319,18 +319,8 @@ export class ConfigBackupService {
     // 2. 恢复对象存储配置
     if (options.modules.objectStorage !== false && data.objectStorage && Array.isArray(data.objectStorage)) {
       const objSvc = ObjectStorageService.getInstance()
-      if (isOverwrite) {
-        await objSvc.saveProfiles(data.objectStorage)
-        details.objectStorageCount = data.objectStorage.length
-      } else {
-        const existing = await objSvc.getProfiles()
-        const mergedMap = new Map<string, ObjectStorageProfile>()
-        for (const p of existing) mergedMap.set(p.id, p)
-        for (const p of data.objectStorage) mergedMap.set(p.id, p)
-        const mergedList = Array.from(mergedMap.values())
-        await objSvc.saveProfiles(mergedList)
-        details.objectStorageCount = mergedList.length
-      }
+      await objSvc.saveProfiles(data.objectStorage,isOverwrite)
+      details.objectStorageCount = data.objectStorage.length
       importedModules.push('objectStorage')
     }
 
