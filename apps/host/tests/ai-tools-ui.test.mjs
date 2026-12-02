@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import { createServer } from 'vite'
 import tailwindcss from 'tailwindcss'
 const require = createRequire(import.meta.url)
-const { chromium } = require('C:/Users/Admin/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const root = resolve(import.meta.dirname, '../../..')
 const panel = resolve(root, 'apps/host/src/renderer/src/components/AiToolsPanel.tsx')
 let server, browser, base
@@ -17,7 +17,7 @@ before(async () => {
     if (id === '/ui-panel.tsx') return existsSync(panel) ? panel : '\0ui-baseline'
   }, load(id) { if (id === '\0ui-baseline') return 'export default function Panel(){return null}' } }] })
   await server.listen(); base = `http://127.0.0.1:${server.httpServer.address().port}`
-  browser = await chromium.launch({ headless: true, executablePath: process.env.AI_UI_CHROMIUM || 'C:/Users/Admin/AppData/Local/ms-playwright/chromium-1169/chrome-win/chrome.exe' })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.AI_UI_CHROMIUM || process.env.CHROMIUM_PATH })
 })
 after(async () => { await browser?.close(); await server?.close() })
 async function open(options = {}, theme = 'light') {

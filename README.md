@@ -226,6 +226,8 @@ djtools/
 
 ### 本地开发与构建
 
+Windows 开发和测试可使用 Node.js 24 LTS。本地界面回归使用 Playwright Chromium。首次运行浏览器测试前执行 `npx playwright install chromium`。已有安装可通过 `PLAYWRIGHT_MODULE` 和 `CHROMIUM_PATH` 指定。
+
 ```bash
 # 1. 安装全部 Monorepo 依赖
 npm install
@@ -236,6 +238,8 @@ npm run dev
 # 3. 运行核心单元测试
 node --test apps/host/tests/*.mjs
 node --test services/remote-assist-signal/tests/*.mjs
+
+# 远控架构、回环性能及验证范围见 docs/desktop-1.2-validation.md
 
 # 4. 构建宿主主程序
 npm run build:host
