@@ -160,7 +160,7 @@ export class DeviceIdentityStore {
         fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8')
         fs.renameSync(tmpPath, resolvedPath)
       } catch (err) {
-        console.error('[DeviceIdentityStore] 写入存储文件失败:', err)
+        throw new Error('无法保存本机远控配置', { cause: err })
       }
     }
   }
@@ -232,34 +232,26 @@ export class DeviceIdentityStore {
 
     if (stored && stored.encryptedPrivateKey && stored.publicKey && stored.deviceCode) {
       try {
-        let privBase64: string
+        if (!safeStorage?.isEncryptionAvailable()) throw new Error('系统凭据存储不可用')
+        const storedBytes = Buffer.from(stored.encryptedPrivateKey, 'base64')
+        let keyText: string
         if (stored.privateKeyProtected === false) {
-          // 明确标记为明文存储 (safeStorage 不可用时的降级)
-          privBase64 = Buffer.from(stored.encryptedPrivateKey, 'base64').toString('utf8')
-          if (safeStorage?.isEncryptionAvailable()) {
-            stored.encryptedPrivateKey = safeStorage.encryptString(privBase64).toString('base64')
-            stored.privateKeyProtected = true
-            this.writeStoredPayload(stored)
-          }
-        } else if (stored.privateKeyProtected === true) {
-          if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
-            throw new Error('safeStorage 当前不可用，无法解密受保护的私钥')
-          }
-          privBase64 = safeStorage.decryptString(Buffer.from(stored.encryptedPrivateKey, 'base64'))
+          keyText = storedBytes.toString('utf8')
         } else {
-          // 兼容旧数据 (无标记)：优先按 safeStorage 解密，失败再按明文处理
-          if (safeStorage && safeStorage.isEncryptionAvailable()) {
-            privBase64 = safeStorage.decryptString(Buffer.from(stored.encryptedPrivateKey, 'base64'))
-          } else {
-            privBase64 = Buffer.from(stored.encryptedPrivateKey, 'base64').toString('utf8')
+          try { keyText = safeStorage.decryptString(storedBytes) }
+          catch (error) {
+            if (stored.privateKeyProtected === true) throw error
+            keyText = storedBytes.toString('utf8')
           }
         }
-
-        const privKey = crypto.createPrivateKey({
-          key: Buffer.from(privBase64, 'base64'),
-          format: 'der',
-          type: 'pkcs8'
-        })
+        const privKey = crypto.createPrivateKey({ key: Buffer.from(keyText, 'base64'), format: 'der', type: 'pkcs8' })
+        const pub = crypto.createPublicKey(privKey).export({ format: 'der', type: 'spki' })
+        if (privKey.asymmetricKeyType !== 'ed25519' || pub.toString('base64') !== stored.publicKey ||
+            deriveDeviceCodeFromPublicKey(pub) !== stored.deviceCode) throw new Error('本机身份密钥与设备代码不匹配')
+        if (stored.privateKeyProtected !== true) {
+          this.writeStoredPayload({ ...stored, encryptedPrivateKey: safeStorage.encryptString(keyText).toString('base64'),
+            privateKeyProtected: true })
+        }
 
         const identity: DeviceIdentity = {
           rawDeviceId: stored.rawDeviceId,
@@ -288,26 +280,15 @@ export class DeviceIdentityStore {
     const pubBase64 = pubDer.toString('base64')
     const privBase64 = privDer.toString('base64')
 
-    const protectedBySafeStorage = Boolean(safeStorage && safeStorage.isEncryptionAvailable())
-    let encryptedPrivateKey: string
-    if (protectedBySafeStorage) {
-      encryptedPrivateKey = safeStorage!.encryptString(privBase64).toString('base64')
-    } else {
-      encryptedPrivateKey = Buffer.from(privBase64, 'utf8').toString('base64')
+    if (safeStorage?.isEncryptionAvailable()) {
+      this.writeStoredPayload({
+        rawDeviceId, deviceCode, publicKey: pubBase64,
+        encryptedPrivateKey: safeStorage.encryptString(privBase64).toString('base64'),
+        privateKeyProtected: true,
+        signalingUrl: stored?.signalingUrl,
+        preferredFps: stored?.preferredFps
+      })
     }
-
-    const newPayload: StoredIdentityPayload = {
-      rawDeviceId,
-      deviceCode,
-      publicKey: pubBase64,
-      encryptedPrivateKey,
-      privateKeyProtected: protectedBySafeStorage,
-      // 保留既有配置，避免重新生成身份时丢失安全码/信令地址
-      signalingUrl: stored?.signalingUrl,
-      preferredFps: stored?.preferredFps
-    }
-
-    if (protectedBySafeStorage) this.writeStoredPayload(newPayload)
 
     const identity: DeviceIdentity = {
       rawDeviceId,

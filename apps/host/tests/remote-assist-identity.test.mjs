@@ -144,3 +144,32 @@ test('DeviceIdentityStore: uses an ephemeral identity when safeStorage is unavai
   assert.equal(kv.has('remote_assist_device_identity_v1'), false)
 })
 
+test('migration recovers an unmarked legacy identity and wraps its verified key with system protection', async () => {
+  const kv = new MemoryStore()
+  const key = 'remote_assist_device_identity_v1'
+  const pair = crypto.generateKeyPairSync('ed25519')
+  const pub = pair.publicKey.export({ format: 'der', type: 'spki' })
+  const priv = pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')
+  const legacy = { rawDeviceId: 'fixture', publicKey: pub.toString('base64'), deviceCode: deriveDeviceCodeFromPublicKey(pub),
+    encryptedPrivateKey: Buffer.from(priv).toString('base64') }
+  kv.set(key, { ...legacy })
+  const protectedStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (value) => Buffer.from('wrapped:' + value),
+    decryptString(value) {
+      const text = value.toString()
+      if (!text.startsWith('wrapped:')) throw new Error('not a wrapped key')
+      return text.slice(8)
+    }
+  }
+  const create = () => new DeviceIdentityStore({ kvStore: kv, safeStorage: protectedStorage }).getOrCreate()
+  assert.equal((await create()).publicKey, legacy.publicKey)
+  assert.equal(kv.get(key).privateKeyProtected, true)
+  assert.notEqual(kv.get(key).encryptedPrivateKey, legacy.encryptedPrivateKey)
+  assert.equal((await create()).deviceCode, legacy.deviceCode)
+  const mismatched = { ...legacy, publicKey: crypto.generateKeyPairSync('ed25519').publicKey.export({ format:'der', type:'spki' }).toString('base64') }
+  kv.set(key, mismatched)
+  await assert.rejects(create)
+  assert.equal(kv.get(key).encryptedPrivateKey, mismatched.encryptedPrivateKey)
+})
+
