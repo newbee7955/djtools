@@ -54,6 +54,8 @@
 
 7 个需要同步升级的插件随安装包提供。已安装的官方旧版本启动时可离线迁移，保留禁用状态。新用户可在插件市场选择安装。内置插件包括远程协助、剪贴板历史、局域网快传、对象存储、时光相册、屏幕贴图和视频下载器。
 
+对象存储迁移逐条处理两个插件的旧缓存。曾保存的带路径端点按旧版实际使用的主机和端口还原，可用档案立即可用。冲突及损坏的条目单独加密保存，本机恢复入口提供脱敏清单。[旧档案恢复说明](storage-profile-recovery.md)
+
 运行 `npm run build:host` 后，使用本机 Playwright、Chromium 和 `node scripts/measure-remote-assist.cjs` 可复跑合成测量。通过 `REMOTE_QUALITY`、`REMOTE_FPS`、`REMOTE_FILE_MIB` 和 `REMOTE_ROUTE` 切换条件。强制中继需要提供回环 TURN 服务端口及凭据。
 
 公网使用要求桌面两端与信令服务配套升级，配置可验证证书和本部署的 TURN 参数。正式在线更新需要发行者为实际安装包签发清单。工程内提供 `scripts/sign-app-update.mjs` 和独立校验模式。真实双机、Wi-Fi、跨运营商中继、物理键鼠、硬件编码和混合 DPI 多屏仍需现场测量。[远控架构](remote-assistance-security.md) · [信令部署](../services/remote-assist-signal/README.md)
