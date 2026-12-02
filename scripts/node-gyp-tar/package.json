@@ -1,0 +1,10 @@
+{
+  "name": "@doujiao/node-gyp-tar",
+  "version": "1.0.0",
+  "description": "Development-only tar stream adapter for node-gyp 12 header installation",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "tar": "8.0.5"
+  }
+}

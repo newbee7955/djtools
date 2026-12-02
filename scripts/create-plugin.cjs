@@ -47,12 +47,12 @@ function createPlugin(pluginId, pluginName, icon = '🧩') {
     devDependencies: {
       '@types/react': '^18.3.18',
       '@types/react-dom': '^18.3.5',
-      '@vitejs/plugin-react': '^4.3.4',
+      '@vitejs/plugin-react': '^5.2.0',
       autoprefixer: '^10.4.20',
       postcss: '^8.4.49',
       tailwindcss: '^3.4.17',
       typescript: '^5.7.3',
-      vite: '^5.4.11'
+      vite: '~7.3.8'
     }
   }
   fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify(packageJson, null, 2), 'utf-8')
@@ -67,7 +67,7 @@ function createPlugin(pluginId, pluginName, icon = '🧩') {
     description: `支持 ${finalName} 资源解析、高清提取与批量下载`,
     icon: icon,
     engines: {
-      doujiao: '>=0.2.0 <0.3.0',
+      doujiao: '>=1.2.0 <2.0.0',
       pluginApi: '^1.0.0'
     },
     entrypoints: {
@@ -76,8 +76,8 @@ function createPlugin(pluginId, pluginName, icon = '🧩') {
     permissions: [
       {
         capability: 'network.request',
-        hosts: ['*'],
-        methods: ['GET', 'POST']
+        hosts: ['www.w3schools.com'],
+        methods: ['GET']
       },
       {
         capability: 'download.enqueue',
@@ -227,7 +227,7 @@ export default function App(): JSX.Element {
   const handleDownload = async () => {
     if (!parsedItem) return
     const sdk = getSDK()
-    const taskId = await sdk.download.enqueue({
+    const { taskId } = await sdk.download.enqueue({
       url: parsedItem.mediaUrl,
       filename: \`\${parsedItem.title}.mp4\`,
       extra: {
