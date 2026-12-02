@@ -148,6 +148,19 @@ test('pause expiry wakes an idle monitor, invalid settings leave consent intact,
   assert.equal((await fresh.history.getSettings()).enabled, false)
   assert.deepEqual(await fresh.history.getHistory(), [])
 })
+test('a pause that expires during persistence reattaches only after its stored flag clears', async t => {
+  const base = Date.now()
+  let calls = 0, advancing = false
+  const h = open(t, await root(t), () => advancing && calls++ > 0 ? base + 1000 : base)
+  await h.history.configure({ enabled: true })
+  advancing = true
+  const paused = await h.history.pause(0.001)
+  assert.ok(!paused.watching || paused.pausedUntil === 0)
+  for (let i = 0; i < 100 && !h.listener; i++) await new Promise(r => setTimeout(r, 5))
+  assert.equal(typeof h.listener, 'function')
+  assert.equal((await h.history.getSettings()).pausedUntil, 0)
+})
+
 test('a sequence replaced during content read is never retained; plugin disable detaches immediately', async t => {
   const directory = await root(t)
   let notify, reads = 0, seq = 1

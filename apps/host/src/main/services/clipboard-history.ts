@@ -202,7 +202,8 @@ export class ClipboardHistory extends EventEmitter {
     this.unavailable = false
     this.emit('settings-changed')
     this.armAlarm()
-    if (this.closed || !this.pluginEnabled || !this.settings.enabled || this.settings.pausedUntil > this.now()) return
+    // The alarm clears the persisted flag before reattaching, even if the write outlasted the pause.
+    if (this.closed || !this.pluginEnabled || !this.settings.enabled || this.settings.pausedUntil !== 0) return
     const epoch = this.generation
     const failed = () => {
       if (epoch !== this.generation) return
