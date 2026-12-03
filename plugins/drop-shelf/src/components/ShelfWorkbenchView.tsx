@@ -1,19 +1,13 @@
 import React, { useState, useEffect } from 'react'
 import type { ShelfItem, ShelfConfig } from '@doujiao/plugin-sdk'
+import { useShelf } from '../useShelf'
 
 export const ShelfWorkbenchView: React.FC = () => {
-  const [items, setItems] = useState<ShelfItem[]>([])
+  const { items, config, setConfig, inputShortcut, setInputShortcut } = useShelf()
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [toastMsg, setToastMsg] = useState<string>('')
   const [isPacking, setIsPacking] = useState<boolean>(false)
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false)
-  const [config, setConfig] = useState<ShelfConfig>({
-    shortcut: 'Alt+Shift+D',
-    copyFiles: true,
-    autoDock: true,
-    dockSide: 'right'
-  })
-  const [inputShortcut, setInputShortcut] = useState<string>('Alt+Shift+D')
 
   const showToast = (msg: string) => {
     setToastMsg(msg)
@@ -45,27 +39,7 @@ export const ShelfWorkbenchView: React.FC = () => {
     return '📄'
   }
 
-  const loadData = async () => {
-    try {
-      const list = await window.doujiaoSDK?.shelf?.getItems()
-      if (list) setItems(list)
-
-      const cfg = await window.doujiaoSDK?.shelf?.getConfig?.()
-      if (cfg) {
-        setConfig(cfg)
-        setInputShortcut(cfg.shortcut)
-      }
-    } catch (e) {
-      console.error('加载暂存项或配置失败:', e)
-    }
-  }
-
   useEffect(() => {
-    loadData()
-    const unbind = window.doujiaoSDK?.shelf?.onShelfChanged((list) => {
-      setItems(list)
-    })
-
     const handleKeyDown = async (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
         const target = e.target as HTMLElement | null
@@ -90,11 +64,10 @@ export const ShelfWorkbenchView: React.FC = () => {
     window.addEventListener('paste', handleWindowPaste)
 
     return () => {
-      unbind?.()
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('paste', handleWindowPaste)
     }
-  }, [config])
+  }, [config.copyFiles])
 
   const handleClipboardPasteEvent = async (e: ClipboardEvent) => {
     const files = e.clipboardData?.files

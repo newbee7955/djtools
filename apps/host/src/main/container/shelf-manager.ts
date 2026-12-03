@@ -1,4 +1,6 @@
 import { systemClipboard } from '../services/system-clipboard.ts'
+import { PluginManager } from '../plugins/plugin-manager'
+import { PluginViewContainerManager } from './plugin-view'
 import { pluginHandler, registerAuxiliaryPlugin, authorizePlugin, canDeliver, canDeliverHost } from '../ipc/plugin-sender'
 import {grantFile,requireFile} from '../ipc/file-grants'
 import {
@@ -32,6 +34,8 @@ export class ShelfManager {
   private shelfWindow: BrowserWindow | null = null
   private shelfItems: ShelfItem[] = []
   private ipcRegistered = false
+  private enabled = false
+  private registeredShortcut?: string
   private storageFile: string = ''
   private configFile: string = ''
   private isCollapsed = false
@@ -82,7 +86,24 @@ export class ShelfManager {
   public init(mainWindow: BrowserWindow): void {
     this.mainWindow = mainWindow
     this.registerIpc()
+    this.syncAvailability()
+  }
+
+  public syncAvailability(): void {
+    if (!PluginManager.getInstance().isPluginAvailable('drop-shelf')) {
+      this.shutdown()
+      return
+    }
+    this.enabled = true
     this.registerShortcuts()
+  }
+
+  public shutdown(): void {
+    this.enabled = false
+    this.unregisterShortcuts()
+    if (this.shelfWindow && !this.shelfWindow.isDestroyed()) this.shelfWindow.destroy()
+    this.shelfWindow = null
+    this.isCollapsed = false
   }
 
   public getConfig(): ShelfConfig {
@@ -113,17 +134,22 @@ export class ShelfManager {
     } catch (err) {
       console.error('[ShelfManager] 保存暂存岛配置失败:', err)
     }
-    return { ...this.config }
+    const config = this.getConfig()
+    this.notifyShelfViews('plugin:shelf:config-changed', config)
+    return config
   }
 
-  public registerShortcuts(): void {
+  private registerShortcuts(): void {
+    if (!this.enabled || this.registeredShortcut) return
     try {
       const sc = this.config.shortcut || 'Alt+Shift+D'
       const ok = globalShortcut.register(sc, () => {
         console.log(`[ShelfManager] 快捷键触发暂存岛窗口: ${sc}`)
         this.toggleWindow()
       })
-      if (!ok) {
+      if (ok) {
+        this.registeredShortcut = sc
+      } else {
         console.warn(`[ShelfManager] 注册快捷键 ${sc} 失败 (可能被占用)`)
       }
     } catch (err) {
@@ -131,11 +157,12 @@ export class ShelfManager {
     }
   }
 
-  public unregisterShortcuts(): void {
+  private unregisterShortcuts(): void {
+    if (!this.registeredShortcut) return
     try {
-      const sc = this.config.shortcut || 'Alt+Shift+D'
-      globalShortcut.unregister(sc)
+      globalShortcut.unregister(this.registeredShortcut)
     } catch {}
+    this.registeredShortcut = undefined
   }
 
   private persistItems(): void {
@@ -154,8 +181,15 @@ export class ShelfManager {
     if (this.mainWindow && canDeliverHost(this.mainWindow)) {
       this.mainWindow.webContents.send('plugin:shelf:changed', list)
     }
-    if (this.shelfWindow && !this.shelfWindow.isDestroyed() && canDeliver(this.shelfWindow.webContents,'plugin:shelf:get-items')) {
-      this.shelfWindow.webContents.send('plugin:shelf:changed', list)
+    this.notifyShelfViews('plugin:shelf:changed', list)
+  }
+
+  private notifyShelfViews(event: 'plugin:shelf:changed' | 'plugin:shelf:config-changed', value: ShelfItem[] | ShelfConfig): void {
+    const permission = event === 'plugin:shelf:changed' ? 'plugin:shelf:get-items' : 'plugin:shelf:get-config'
+    const workbench = PluginViewContainerManager.getInstance().getPluginContents('drop-shelf')
+    const drawer = this.shelfWindow && !this.shelfWindow.isDestroyed() ? this.shelfWindow.webContents : null
+    for (const view of [workbench, drawer]) {
+      if (view && canDeliver(view, permission)) view.send(event, value)
     }
   }
 
@@ -342,6 +376,7 @@ export class ShelfManager {
   }
 
   public setCollapsed(collapsed: boolean): boolean {
+    if (!this.enabled) return false
     if (!this.shelfWindow || this.shelfWindow.isDestroyed()) {
       this.isCollapsed = collapsed
       this.createShelfWindow()
@@ -372,6 +407,7 @@ export class ShelfManager {
   }
 
   public toggleWindow(visible?: boolean): boolean {
+    if (!this.enabled) return false
     if (!this.shelfWindow || this.shelfWindow.isDestroyed()) {
       this.createShelfWindow()
     }
@@ -457,8 +493,9 @@ export class ShelfManager {
       this.shelfWindow?.webContents.send('plugin:shelf:collapse-changed', this.isCollapsed)
     })
 
-    this.shelfWindow.on('closed', () => {
-      this.shelfWindow = null
+    const drawer = this.shelfWindow
+    drawer.on('closed', () => {
+      if (this.shelfWindow === drawer) this.shelfWindow = null
     })
   }
 

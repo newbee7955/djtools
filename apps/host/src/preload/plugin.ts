@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   DoujiaoSDK,
+  ShelfConfig,
   NetworkRequestOptions,
   DownloadTaskRequest,
   DownloadProgressInfo,
@@ -392,6 +393,11 @@ const sdk: DoujiaoSDK = {
     selectFiles: () => ipcRenderer.invoke('plugin:shelf:select-files'),
     getConfig: () => ipcRenderer.invoke('plugin:shelf:get-config'),
     setConfig: (config: any) => ipcRenderer.invoke('plugin:shelf:set-config', config),
+    onConfigChanged: (callback: (config: ShelfConfig) => void) => {
+      const handler = (_: Electron.IpcRendererEvent, config: ShelfConfig) => callback(config)
+      ipcRenderer.on('plugin:shelf:config-changed', handler)
+      return () => { ipcRenderer.removeListener('plugin:shelf:config-changed', handler) }
+    },
     setCollapsed: (collapsed: boolean) => ipcRenderer.invoke('plugin:shelf:set-collapsed', collapsed),
     isCollapsed: () => ipcRenderer.invoke('plugin:shelf:is-collapsed'),
     setTabY: (y: number) => ipcRenderer.invoke('plugin:shelf:set-tab-y', y),

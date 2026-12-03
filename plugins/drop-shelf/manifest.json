@@ -3,11 +3,11 @@
   "id": "drop-shelf",
   "publisher": "doujiao-official",
   "name": "桌面文件暂存岛",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "桌面边缘轻量滑出式文件暂存岛，支持任意文件/图片/文本拖入驻留、原生拖拽甩出、一键ZIP打包与跨屏接力",
   "icon": "🏝️",
   "engines": {
-    "doujiao": ">=0.4.0",
+    "doujiao": ">=1.2.2 <2.0.0",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {

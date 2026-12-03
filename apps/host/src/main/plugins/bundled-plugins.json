@@ -19,6 +19,28 @@
     "sha256": "0d56bb47fb7b267d8ef8af183e7206e030703ee92b434b3df7e93fa89da50675"
   },
   {
+    "id": "drop-shelf",
+    "version": "1.0.1",
+    "publisher": "doujiao-official",
+    "name": "桌面文件暂存岛",
+    "description": "桌面边缘轻量滑出式文件暂存岛，支持任意文件/图片/文本拖入驻留、原生拖拽甩出、一键ZIP打包与跨屏接力",
+    "icon": "🏝️",
+    "permissions": [
+      {
+        "capability": "drop.shelf"
+      },
+      {
+        "capability": "clipboard.history"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.2.2 <2.0.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 61191,
+    "sha256": "880b4819c87af46fce45982210d57a66b93305a80b556a4cfe6a3ed7005352ac"
+  },
+  {
     "id": "lan-transfer",
     "version": "1.1.0",
     "publisher": "doujiao-official",

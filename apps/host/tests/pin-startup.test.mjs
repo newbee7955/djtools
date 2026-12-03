@@ -12,16 +12,17 @@ const compile = async (path) => ts.transpileModule(
   await readFile(new URL(path, import.meta.url), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
 ).outputText
-const [mainCode, pinCode, pluginViewCode, preloadCode] = await Promise.all([
+const [mainCode, pinCode, shelfCode, pluginViewCode, preloadCode] = await Promise.all([
   compile('../src/main/index.ts'),
   compile('../src/main/container/pin-manager.ts'),
+  compile('../src/main/container/shelf-manager.ts'),
   compile('../src/main/container/plugin-view.ts'),
   compile('../src/preload/plugin.ts')
 ])
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
-function harness({ migrateStorage = () => {} } = {}) {
+function harness({ migrateStorage = () => {}, shelfEnabled = true } = {}) {
   const handlers = new Map(), shortcuts = new Map(), windows = [], shellLoads = [], intervals = new Set()
   let clipboardImage = null, readyTask, finishRuntime, quitting = false
   const runtimeStarted = new Promise((resolve) => { finishRuntime = resolve })
@@ -60,8 +61,12 @@ function harness({ migrateStorage = () => {} } = {}) {
     setVisibleOnAllWorkspaces() {}
     setOpacity(value) { this.opacity = value }
     setIgnoreMouseEvents(value) { this.ignoreMouse = value }
-    show() {}
-    hide() {}
+    show() { this.visible = true }
+    hide() { this.visible = false }
+    isVisible() { return !!this.visible }
+    getBounds() { return this.options }
+    setBounds(bounds) { Object.assign(this.options, bounds) }
+    destroy() { this.close() }
     focus() {}
     getContentBounds() { return { x: 0, y: 0, width: 1240, height: 820 } }
     getPosition() { return [this.options.x, this.options.y] }
@@ -75,7 +80,7 @@ function harness({ migrateStorage = () => {} } = {}) {
   const app = new EventEmitter()
   Object.assign(app, {
     commandLine: { appendSwitch() {} },
-    setName() {}, getAppPath: () => '/app', requestSingleInstanceLock: () => true,
+    setName() {}, getAppPath: () => '/app', getPath: () => '/profile', requestSingleInstanceLock: () => true,
     whenReady: () => ({ then: (callback) => { readyTask = Promise.resolve().then(callback); return readyTask } }),
     quit() {}
   })
@@ -84,19 +89,23 @@ function harness({ migrateStorage = () => {} } = {}) {
   })
   const electron = {
     app, BrowserWindow: FakeWindow, WebContentsView: FakeView, Notification: {},
-    ipcMain: { handle: (channel, handler) => {
+    ipcMain: { on: (channel, handler) => electron.ipcMain.handle(channel, handler), handle: (channel, handler) => {
       assert.equal(handlers.has(channel), false, 'Duplicate IPC handler: ' + channel)
       handlers.set(channel, handler)
     } },
     globalShortcut: { register: (key, callback) => { shortcuts.set(key, callback); return true }, unregister: (key) => shortcuts.delete(key) },
     clipboard: { readImage: () => image(clipboardImage), readBuffer: () => Buffer.alloc(0), readText: () => '', readHTML: () => '' },
     nativeImage: { createFromDataURL: image },
-    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ scaleFactor: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
+    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayMatching: () => electron.screen.getDisplayNearestPoint(),
+      getDisplayNearestPoint: () => ({ scaleFactor: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
   }
   const singleton = (instance) => ({ getInstance: () => instance })
   const tray = { getTrayIconPath: () => '/icon.png', init() {}, destroy() {}, getIsQuitting: () => quitting, setQuitting: (value) => { quitting = value } }
   const noop = () => {}
   const modules = {
+    '../plugins/plugin-manager': { PluginManager: singleton({ isPluginAvailable: id => id === 'drop-shelf' && shelfEnabled }) },
+    '../ipc/file-grants': {},
+    './shelf-zip.ts': {},
     '../services/system-clipboard.ts': {systemClipboard: () => electron.clipboard},
     './container/remote-consent': {cancelRemoteConsent: noop},
     electron,
@@ -133,7 +142,7 @@ function harness({ migrateStorage = () => {} } = {}) {
       require: (name) => {
         if (name in modules) return modules[name]
         if (name === 'path' || name === 'child_process') return require(name)
-        if (name === 'fs') return { existsSync: () => true }
+        if (name === 'fs') return { existsSync: file => !file.endsWith('.json'), writeFileSync: noop }
         throw new Error('Unexpected dependency: ' + name)
       }
     })
@@ -142,9 +151,14 @@ function harness({ migrateStorage = () => {} } = {}) {
   modules['./plugin-view'] = modules['./container/plugin-view'] = run(pluginViewCode)
   const container = modules['./container/plugin-view'].PluginViewContainerManager.getInstance()
   modules['./container/pin-manager'] = run(pinCode)
+  modules['./container/shelf-manager'] = run(shelfCode)
   run(mainCode)
   return {
     handlers, shortcuts, windows, shellLoads, intervals, app, container,
+    enableShelf(enabled) {
+      shelfEnabled = enabled
+      modules['./container/shelf-manager'].ShelfManager.getInstance().syncAvailability()
+    },
     async openPlugin(id) { await container.showPlugin(id); return container.getActivePluginView().view },
     setClipboard: (value) => { clipboardImage = value },
     invoke(channel, ...args) {
@@ -161,6 +175,53 @@ function harness({ migrateStorage = () => {} } = {}) {
     }
   }
 }
+
+test('shelf actions are ready at first render and both shelf surfaces receive changes', async () => {
+  const h = harness()
+  await h.completeStartup()
+  for (const op of ['get-items', 'select-files', 'paste-clipboard', 'set-config', 'toggle-window', 'start-drag']) {
+    assert.ok(h.shellLoads[0].has('plugin:shelf:' + op), op + ' must be registered before the shell loads')
+  }
+  const workbench = await h.openPlugin('drop-shelf')
+  const other = await h.openPlugin('notepad')
+  const item = h.invoke('plugin:shelf:add-item', { content: 'shelf fixture' })
+  const drawer = h.windows[1]
+  assert.equal(drawer.url, 'doujiao-plugin://drop-shelf/index.html?mode=drawer')
+  assert.equal(h.invoke('plugin:shelf:get-items')[0].id, item.id)
+  assert.equal(workbench.webContents.messages.at(-1)[1][0].id, item.id)
+  h.invoke('plugin:shelf:remove-items', [item.id])
+  for (const wc of [workbench.webContents, drawer.webContents]) {
+    assert.deepEqual(wc.messages.at(-1), ['plugin:shelf:changed', []])
+  }
+  const config = h.invoke('plugin:shelf:set-config', { copyFiles: false })
+  for (const wc of [workbench.webContents, drawer.webContents]) {
+    assert.deepEqual(wc.messages.at(-1), ['plugin:shelf:config-changed', { ...config }])
+  }
+  assert.equal(other.webContents.messages.length, 0)
+  await h.quit()
+  assert.equal(h.shortcuts.has('Alt+Shift+D'), false)
+  assert.equal(drawer.isDestroyed(), true)
+})
+
+test('only an enabled shelf owns its shortcut and drawer, including after re-enabling', async () => {
+  const h = harness({ shelfEnabled: false })
+  await h.completeStartup()
+  assert.equal(h.shortcuts.has('Alt+Shift+D'), false)
+  assert.equal(h.invoke('plugin:shelf:toggle-window'), false)
+  h.enableShelf(true)
+  h.shortcuts.get('Alt+Shift+D')()
+  assert.ok(h.windows[1].isVisible())
+  h.invoke('plugin:shelf:set-config', { shortcut: 'Alt+Shift+J' })
+  assert.equal(h.shortcuts.has('Alt+Shift+D'), false)
+  assert.ok(h.shortcuts.has('Alt+Shift+J'))
+  h.enableShelf(false)
+  assert.equal(h.shortcuts.has('Alt+Shift+J'), false)
+  assert.ok(h.windows[1].isDestroyed())
+  h.enableShelf(true)
+  h.shortcuts.get('Alt+Shift+J')()
+  assert.ok(h.windows[2].isVisible())
+  await h.quit()
+})
 
 test('closing the only migration window keeps startup alive until the main window has opened', async () => {
   const h = harness({ migrateStorage(app) {

@@ -597,6 +597,7 @@ export interface DoujiaoSDK {
     getConfig?(): Promise<ShelfConfig>;
     setConfig?(config: Partial<ShelfConfig>): Promise<ShelfConfig>;
     onShelfChanged(callback: (items: ShelfItem[]) => void): () => void;
+    onConfigChanged?(callback: (config: ShelfConfig) => void): () => void;
     setCollapsed?(collapsed: boolean): Promise<boolean>;
     isCollapsed?(): Promise<boolean>;
     setTabY?(y: number): Promise<boolean>;

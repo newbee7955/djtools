@@ -7,6 +7,7 @@ import { existsSync } from 'fs'
 import { dirname, join } from 'path'
 import { PluginViewContainerManager } from '../container/plugin-view'
 import { MoreMenuPopoverManager } from '../container/more-menu-popover'
+import { ShelfManager } from '../container/shelf-manager'
 import { DownloadTaskManager } from '../tasks/download-manager'
 import { PluginManager } from '../plugins/plugin-manager'
 import { getDouyinLoginStatus, openDouyinLoginWindow } from '../auth/douyin-auth'
@@ -25,6 +26,11 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   moreMenuManager.init(mainWindow)
   const taskManager = DownloadTaskManager.getInstance()
   const pluginManager = PluginManager.getInstance()
+
+  function refreshPluginState(pluginId?: string) {
+    if (pluginId === 'drop-shelf') ShelfManager.getInstance().syncAvailability()
+    AppTrayManager.getInstance().rebuildContextMenu()
+  }
 
   // 1. 切换视图：展示插件沙箱
   handle('host:plugins:show', async (_, pluginId: string) => {
@@ -100,7 +106,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
       if (result.pluginId) {
         containerManager.destroyPluginView(result.pluginId)
       }
-      AppTrayManager.getInstance().rebuildContextMenu()
+      refreshPluginState(result.pluginId)
       return result
     } catch (err: any) {
       console.error('[HostApi] 安装插件失败:', err)
@@ -112,7 +118,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   handle('host:plugins:uninstall', async (_, pluginId: string) => {
     containerManager.destroyPluginView(pluginId)
     const success = pluginManager.uninstallPlugin(pluginId)
-    AppTrayManager.getInstance().rebuildContextMenu()
+    refreshPluginState(pluginId)
     return { success }
   })
 
@@ -125,7 +131,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
           containerManager.destroyPluginView(pluginId)
         }
         const res = pluginManager.togglePlugin(pluginId, enabled)
-        AppTrayManager.getInstance().rebuildContextMenu()
+        refreshPluginState(pluginId)
         return res
       } catch (err: any) {
         console.error(`[HostApi] 切换插件状态失败 (${pluginId}):`, err)
@@ -148,7 +154,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
         containerManager.destroyPluginView(pluginId)
         const { RegistryClient } = await import('../plugins/registry-client')
         const res = await RegistryClient.getInstance().installFromRegistry(pluginId, version)
-        AppTrayManager.getInstance().rebuildContextMenu()
+        refreshPluginState(pluginId)
         return res
       } catch (err: any) {
         console.error(`[HostApi] 市场安装插件 ${pluginId} 失败:`, err)
@@ -171,7 +177,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
         containerManager.destroyPluginView(pluginId)
         const { RegistryClient } = await import('../plugins/registry-client')
         const res = await RegistryClient.getInstance().installFromRegistry(pluginId, version)
-        AppTrayManager.getInstance().rebuildContextMenu()
+        refreshPluginState(pluginId)
         return res
       } catch (err: any) {
         console.error(`[HostApi] 更新插件 ${pluginId} 失败:`, err)

@@ -8,6 +8,7 @@ import { registerPluginScheme, registerPluginProtocol } from './protocol'
 import { setupSecurityGuards } from './security'
 import { PluginViewContainerManager } from './container/plugin-view'
 import { PinManager } from './container/pin-manager'
+import { ShelfManager } from './container/shelf-manager'
 import { registerPluginIpcBridge } from './ipc/bridge'
 import { registerHostIpc } from './ipc/host-api'
 import { ProxyManager } from './network/proxy-manager'
@@ -111,8 +112,9 @@ function createWindow(): BrowserWindow {
   const containerManager = PluginViewContainerManager.getInstance()
   containerManager.init(win)
 
-  // 在加载宿主界面前注册贴图 IPC 与快捷键，确保插件首次调用即可使用。
+  // 工作台首次加载就会读取状态，必须先注册贴图和暂存岛的 IPC。
   PinManager.getInstance().init(win)
+  ShelfManager.getInstance().init(win)
 
   registerHostIpc(win)
   registerAiToolsIpc(win)
@@ -294,6 +296,7 @@ app.on('before-quit', (event) => {
     cancelRemoteConsent()
     PinManager.getInstance().unregisterShortcuts()
     PinManager.getInstance().closeAllPins()
+    ShelfManager.getInstance().shutdown()
     globalShortcut.unregister('CommandOrControl+Alt+Shift+Esc')
     await Promise.allSettled([
       stopAiToolsRuntime(),

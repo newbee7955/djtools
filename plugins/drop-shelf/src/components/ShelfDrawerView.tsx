@@ -1,21 +1,15 @@
 import React, { useState, useEffect } from 'react'
 import type { ShelfItem, ShelfConfig } from '@doujiao/plugin-sdk'
+import { useShelf } from '../useShelf'
 
 export const ShelfDrawerView: React.FC = () => {
-  const [items, setItems] = useState<ShelfItem[]>([])
+  const { items, config, setConfig, inputShortcut, setInputShortcut } = useShelf()
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false)
   const [isDragOver, setIsDragOver] = useState<boolean>(false)
   const [toastMsg, setToastMsg] = useState<string>('')
   const [isPacking, setIsPacking] = useState<boolean>(false)
   const [showSettings, setShowSettings] = useState<boolean>(false)
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false)
-  const [config, setConfig] = useState<ShelfConfig>({
-    shortcut: 'Alt+Shift+D',
-    copyFiles: true,
-    autoDock: true,
-    dockSide: 'right'
-  })
-  const [inputShortcut, setInputShortcut] = useState<string>('Alt+Shift+D')
 
   const showToast = (msg: string) => {
     setToastMsg(msg)
@@ -47,35 +41,23 @@ export const ShelfDrawerView: React.FC = () => {
     return '📄'
   }
 
-  const loadData = async () => {
-    try {
-      const list = await window.doujiaoSDK?.shelf?.getItems()
-      if (list) setItems(list)
-
-      const cfg = await window.doujiaoSDK?.shelf?.getConfig?.()
-      if (cfg) {
-        setConfig(cfg)
-        setInputShortcut(cfg.shortcut)
-      }
-
-      const col = await window.doujiaoSDK?.shelf?.isCollapsed?.()
-      if (col !== undefined) {
-        setIsCollapsed(col)
-      }
-    } catch (e) {
-      console.error('加载暂存项或配置失败:', e)
+  useEffect(() => {
+    const shelf = window.doujiaoSDK?.shelf
+    let loading = true
+    const unbind = shelf?.onCollapseChanged?.((collapsed) => {
+      loading = false
+      setIsCollapsed(collapsed)
+    })
+    shelf?.isCollapsed?.().then((collapsed) => {
+      if (loading) setIsCollapsed(collapsed)
+    }).catch((err) => console.error('加载折叠状态失败:', err))
+    return () => {
+      loading = false
+      unbind?.()
     }
-  }
+  }, [])
 
   useEffect(() => {
-    loadData()
-    const unbindShelf = window.doujiaoSDK?.shelf?.onShelfChanged((list) => {
-      setItems(list)
-    })
-    const unbindCollapse = window.doujiaoSDK?.shelf?.onCollapseChanged?.((col) => {
-      setIsCollapsed(col)
-    })
-
     // 键盘 Ctrl+V 快捷键与 paste 事件监听
     const handleKeyDown = async (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
@@ -101,12 +83,10 @@ export const ShelfDrawerView: React.FC = () => {
     window.addEventListener('paste', handleWindowPaste)
 
     return () => {
-      unbindShelf?.()
-      unbindCollapse?.()
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('paste', handleWindowPaste)
     }
-  }, [config])
+  }, [config.copyFiles])
 
   // 处理剪贴板粘贴事件
   const handleClipboardPasteEvent = async (e: ClipboardEvent) => {
