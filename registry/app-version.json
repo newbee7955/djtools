@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.2.1/djtools-Setup-1.2.1.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.2.2/djtools-Setup-1.2.2.exe"
   ],
-  "version": "1.2.1",
+  "version": "1.2.2",
   "releaseDate": "2026-12-03",
   "productName": "豆角工具箱",
-  "changelog": "修复 1080p 远程协助在发送端降为 960×540 的问题，分别显示采集、发送与解码尺寸及实际帧率。\n控制端新增局域网低延迟播放模式。在 Windows 同机全屏 1080p/60 回环测试中，点击到画面变化的中位数为 26.6 毫秒，P95 为 34.0 毫秒。\n从 1.1.0 升级还包含远控身份核验、文件与剪贴板分方向授权、插件权限及在线更新验签。自建信令的用户请同步升级服务和两端客户端。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.2.1/djtools-Setup-1.2.1.exe",
-  "size": 173702596,
-  "sha256": "17ecdc16329adf2a3995417f3925d74d38b1fb3bdcd0ad24abe9e6da64c0be6f",
-  "signature": "J2YUwrD66lLiN/ZlchYyLoUrt6+n8AA0xpyPscZx1+k0E+c4H3OCCPxdTKMK0ZvxjFt5PWDidXbx4c+byXfGBw=="
+  "changelog": "修复桌面文件暂存岛无法打开浮窗、选择文件、粘贴或保存设置的问题。可用 Alt+Shift+D 展开或折叠抽屉。\n工作台和抽屉会同步更新暂存列表与设置，打开后不再反复读取配置。禁用插件时，抽屉会关闭并释放快捷键。\n已安装的官方暂存岛会随本次宿主升级自动更新至 1.0.1，保留原有暂存记录和启用状态。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.2.2/djtools-Setup-1.2.2.exe",
+  "size": 173764345,
+  "sha256": "23e8c346d7d8251d3888a5fb4ef5468c55f0b9cef130fc18a597dd60485c9349",
+  "signature": "0MtL/ZDlCygFsehursnnVG98JTNvMHLWhcUxtqZdUeVr5L5K7G6lIHuUXZIUm88gDuScu+tmEljVNg/rmQflDA=="
 }
