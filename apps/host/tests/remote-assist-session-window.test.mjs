@@ -233,7 +233,7 @@ test('控制端不显示本地十字光标，并启用低延迟采集/接收设�
   assert.match(source,/body\[data-permission="control"\] video \{cursor:none\}/)
   assert.match(source,/remoteCursorHidden \? 'never' : 'always'/)
   assert.match(source,/contentHint = 'motion'/)
-  assert.match(source,/degradationPreference = 'maintain-framerate'/)
+  assert.match(source,/degradationPreference = profile\?\.degradationPreference \?\? 'maintain-framerate'/)
   assert.match(source,/playoutDelayHint = 0/)
   assert.match(source,/jitterBufferTarget = 0/)
   assert.match(source,/let desiredQuality = '1080p'/)
@@ -420,7 +420,7 @@ test('会话窗口强制硬件 H264 并设置低延迟编码参数', async () =>
   assert.match(source, /startBitrateKbps/)
   assert.match(source, /function mungeLowLatencySdp\(/)
   assert.match(source, /x-google-start-bitrate/)
-  assert.match(source, /x-google-min-bitrate/)
+  assert.match(source, /withVideoStartBitrate\(preferH264InSdp\(sdp\),currentStartBitrateKbps\(\)\)/)
   assert.match(source, /mungeLowLatencySdp\(/)
 })
 

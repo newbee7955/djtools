@@ -183,17 +183,21 @@ test('the tray exposes opt-in and timed pause and rebuilds its menu on automatic
   const dir = await root(t), h = open(t, dir)
   const { EventEmitter } = require('node:events')
   let menu = []
+  let restartResponse=1, launches=[], quits=0
   class Tray extends EventEmitter { setToolTip() { } setContextMenu(value) { menu = value } isDestroyed() { return false } destroy() { } }
   const modules = {
-    electron: { Tray, nativeImage: { createFromPath: () => ({}) }, Menu: { buildFromTemplate: items => items }, app: { getAppPath: () => dir, getPath: () => dir } },
-    './plugins/plugin-manager': { PluginManager: { getInstance: () => ({ isPluginAvailable: id => id === 'clipboard-history' }) } },
+    electron: { Tray, nativeImage: { createFromPath: () => ({}) }, Menu: { buildFromTemplate: items => items },
+      dialog:{showMessageBox:async()=>({response:restartResponse})}, app: { getAppPath: () => dir, getPath: () => dir,
+        commandLine:{getSwitchValue:()=>''},relaunch:options=>launches.push(options),quit:()=>{quits++} } },
+    './plugins/plugin-manager': { PluginManager: { getInstance: () => ({ isPluginAvailable: id => ['clipboard-history','remote-assist'].includes(id) }) } },
+    './services/remote-assist/playout-mode.ts':await import('../src/main/services/remote-assist/playout-mode.ts'),
     './services/clipboard-service': { ClipboardHistoryService: { getInstance: () => h.history } },
     child_process: { execSync: () => '' }
   }
   const source = await readFile(new URL('../src/main/tray.ts', import.meta.url), 'utf8')
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  vm.runInNewContext(js, { exports, require: id => modules[id] || require(id), process: { resourcesPath: dir }, __dirname: dir, console })
+  vm.runInNewContext(js, { exports, require: id => modules[id] || require(id), process: { resourcesPath: dir,argv:['app.exe','--profile=test'] }, __dirname: dir, console })
   const tray = exports.AppTrayManager.getInstance(); tray.init({}); t.after(() => tray.destroy())
   const submenu = () => menu.find(item => item.label?.startsWith('剪贴板历史'))?.submenu || []
   async function waitFor(find) { for (let i = 0; i < 100; i++) { const hit = find(); if (hit) return hit; await new Promise(r => setTimeout(r, 5)) } assert.fail('missing tray control') }
@@ -204,4 +208,12 @@ test('the tray exposes opt-in and timed pause and rebuilds its menu on automatic
   await h.history.pause(.0004)
   await waitFor(() => submenu().find(item => item.label === '暂停 15 分钟'))
   assert.equal((await h.history.getSettings()).watching, true)
+  const playback=menu.find(item=>item.label?.includes('进入局域网低延迟'))
+  await playback.click()
+  assert.deepEqual(launches,[])
+  assert.equal(quits,0)
+  restartResponse=0
+  await playback.click()
+  assert.deepEqual(Array.from(launches[0].args),['--profile=test','--force-fieldtrials=WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/'])
+  assert.equal(quits,1)
 })

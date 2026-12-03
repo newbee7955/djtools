@@ -4,7 +4,14 @@
 // REMOTE_ROUTE=relay requires a local TURN UDP listener at 127.0.0.1:REMOTE_TURN_PORT and
 // REMOTE_TURN_USERNAME / REMOTE_TURN_PASSWORD. Both selected candidates must be verified loopback relays.
 // REMOTE_RENDERER_DIR may point to an existing build's apps/host/out/renderer directory.
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
+// REMOTE_STRICT_PROFILE=1 gates results on actual dimensions, frame counts and pixel changes.
+// REMOTE_RUNTIME=electron selects the shipped engine. REMOTE_PLAYOUT_MODE=adaptive|low-delay controls its playout buffer.
+// REMOTE_NATIVE_VIEWPORT=1 additionally requires a native-sized fitted video. REMOTE_FULLSCREEN=1 uses the product fullscreen button.
+const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const strictProfile = process.env.REMOTE_STRICT_PROFILE === '1'
+const electronRuntime = process.env.REMOTE_RUNTIME === 'electron'
+const playoutMode = process.env.REMOTE_PLAYOUT_MODE || 'adaptive'
+if (!['adaptive','low-delay'].includes(playoutMode)) throw Error('REMOTE_PLAYOUT_MODE must be adaptive or low-delay')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
@@ -34,6 +41,7 @@ if (routeMode === 'relay') {
 }
 
 function installBridge(options) {
+  if (location.origin !== 'http://127.0.0.1') return
   const controller = new URL(location.href).searchParams.get('role') === 'controller'
   const comm = new BroadcastChannel('synthetic-signal')
   const signals = []
@@ -48,7 +56,7 @@ function installBridge(options) {
   const prepare = () => {
     window.benchmarkStart = performance.now()
     return {isController:controller,permission:'control',iceMode:options.relay?'relay-only':'direct-only',iceServers:options.iceServers,
-      preferredFps:60,displayId:controller ? undefined:'51',canSendFiles:options.files,clipboardEnabled:false,peerDeviceCode:'合成设备'}
+      preferredFps:60,playoutMode:options.playoutMode,displayId:controller ? undefined:'51',canSendFiles:options.files,clipboardEnabled:false,peerDeviceCode:'合成设备'}
   }
   const Pc = window.RTCPeerConnection
   window.RTCPeerConnection = class extends Pc {
@@ -63,6 +71,12 @@ function installBridge(options) {
   }
   Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:async()=>{
     if (controller) throw Error('Unexpected capture')
+    if (options.strictProfile) {
+      const track=window.makeMeasurementTrack(()=>red)
+      window.syntheticTrack=track
+      paint=()=>{}
+      return new MediaStream([track])
+    }
     const canvas = document.createElement('canvas')
     canvas.width=1920;canvas.height=1080
     const g=canvas.getContext('2d')
@@ -109,7 +123,11 @@ function installBridge(options) {
     },
     onSignal:f=>{handler=f;signals.splice(0).forEach(s=>f(s))},
     setConnected:noop,setPreferredFps:noop,reportStats:noop,setRemoteCursorHidden:noop,releaseInput:noop,
-    sendInput:e=>{if(!controller && e.type==='pointer-button' && e.pressed) {red=!red;paint()}},
+    sendInput:e=>{if(!controller && e.type==='pointer-button' && e.pressed) {
+      red=!red
+      if (options.strictProfile) window.measurementInputs.push({received:performance.timeOrigin+performance.now()})
+      paint()
+    }},
     disconnect:reason=>{window.benchmarkError=reason},
     transfer:{notifyReady:mtu=>notice('ready',mtu),notifyClosed:()=>notice('closed'),markInteraction:()=>notice('input'),
       reportBackpressure:amount=>{if(amount!==buffered){buffered=amount;notice('buffer',amount)}},
@@ -134,17 +152,25 @@ async function selectedLoopback(expectedType) {
 
 async function measure() {
   await fs.access(path.join(out,'remote-assist/index.html'))
-  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH || undefined,args:[
+  const requireNativeSize = process.env.REMOTE_NATIVE_VIEWPORT === '1'
+  const viewport = requireNativeSize
+    ? {width:1920, height:1200}
+    : {width:1600, height:900}
+  const {playoutLaunchArgs}=require('../apps/host/src/main/services/remote-assist/playout-mode.ts')
+  const flags=playoutLaunchArgs([
     '--force-webrtc-ip-handling-policy=default','--allow-loopback-in-peer-connection','--webrtc-local-ips-allowed-urls=*',
     '--disable-features=WebRtcHideLocalIpsWithMdns,MediaRouter,DialMediaRouteProvider','--use-fake-device-for-media-stream',
     '--disable-background-networking','--disable-component-update','--disable-sync','--dns-prefetch-disable',
-    '--host-resolver-rules=MAP * ~NOTFOUND','--proxy-server=http://127.0.0.1:9','--mute-audio','--disable-gpu',
-    '--disable-accelerated-video-encode','--disable-accelerated-video-decode','--disable-renderer-backgrounding',
-    '--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--autoplay-policy=no-user-gesture-required']})
+    '--host-resolver-rules=MAP * ~NOTFOUND','--proxy-server=http://127.0.0.1:9','--mute-audio',
+    ...(!electronRuntime || process.env.REMOTE_SOFTWARE==='1' ? ['--disable-gpu','--disable-accelerated-video-encode','--disable-accelerated-video-decode'] : []),
+    '--disable-renderer-backgrounding','--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','--autoplay-policy=no-user-gesture-required'],playoutMode==='low-delay')
+  const browser=electronRuntime ? await require('./measure-remote-electron.cjs')(playwright,flags,viewport) :
+    await playwright.chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH || undefined,args:flags})
   let fileLoad
   try {
-    const context=await browser.newContext({permissions:['camera'],viewport:{width:1600,height:900}})
-    await context.addInitScript(installBridge,{relay:routeMode==='relay',iceServers,files:fileMiB>0})
+    const context=await browser.newContext({permissions:['camera'],viewport})
+    if (strictProfile) await context.addInitScript(require('./measure-remote-profile.cjs').installClockedSource)
+    await context.addInitScript(installBridge,{relay:routeMode==='relay',iceServers,files:fileMiB>0,strictProfile,playoutMode})
     await context.route('**/*',async route=>{
       const u=new URL(route.request().url())
       if (u.origin!=='http://127.0.0.1') return route.abort()
@@ -162,13 +188,46 @@ async function measure() {
     await host.waitForFunction(()=>!!window.syntheticTrack)
     await control.goto(url+'controller')
     const video=control.locator('#remoteVideo')
-    await control.waitForFunction(()=>document.getElementById('remoteVideo').videoWidth>0 || window.benchmarkError)
+    await control.waitForFunction(()=>document.getElementById('remoteVideo').videoWidth>0 || window.benchmarkError).catch(async error=>{
+      const state=await control.evaluate(()=>{
+        const video=document.querySelector('#remoteVideo'),pc=window.measurementPeer
+        return {visibility:document.visibilityState,ready:video?.readyState,paused:video?.paused,track:video?.srcObject?.getVideoTracks()[0]?.readyState,connection:pc?.connectionState}
+      })
+      throw Error('Receiver did not present the first frame: '+JSON.stringify(state),{cause:error})
+    })
     const error=await control.evaluate(()=>window.benchmarkError)
     if(error)throw Error(error)
     await control.evaluate(selectedLoopback,routeMode==='relay'?'relay':'host')
     await control.selectOption('#qualitySelect',quality)
     await control.selectOption('#fpsSelect',String(frameRate))
-    await control.waitForFunction(({width,height})=>document.querySelector('#qualityStatus').textContent===width+'×'+height &&
+    if (strictProfile) {
+      if (requireNativeSize && process.env.REMOTE_FULLSCREEN === '1') {
+        await control.locator('#fullscreenBtn').click()
+        await control.waitForFunction(()=>document.body.classList.contains('fs-active'))
+      }
+      if (fileLoad) await fileLoad.start()
+      const result=await require('./measure-remote-profile.cjs').measureProfile(host,control,{width,height,fps:frameRate,samples:count})
+      const layout=await video.evaluate(el=>{
+        const box=el.getBoundingClientRect()
+        const scale=Math.min(box.width/el.videoWidth,box.height/el.videoHeight)*devicePixelRatio
+        return {viewport:[innerWidth,innerHeight],devicePixelRatio,fit:getComputedStyle(el).objectFit,
+          videoPixels:[Math.round(el.videoWidth*scale),Math.round(el.videoHeight*scale)]}
+      })
+      result.fullCadence=result.qualified
+      if (requireNativeSize && (layout.videoPixels[0]<width || layout.videoPixels[1]<height)) {
+        result.qualified=false
+        result.reason='Video presentation area was smaller than the decoded frame'
+      }
+      const route=await control.evaluate(selectedLoopback,routeMode==='relay'?'relay':'host')
+      const files=fileLoad ? await fileLoad.finish() : {fileMiB:0}
+      console.log(JSON.stringify({engine:electronRuntime?'Electron':'Chromium',electron:electronRuntime?require('electron/package.json').version:undefined,
+        chromium:browser.version(),playoutMode,route,files,layout,
+        source:'clocked synthetic I420 track',target:{width,height,fps:frameRate},samples:count,...result},null,2))
+      if (!result.qualified) throw Error(result.reason)
+      return
+    }
+    await control.waitForFunction(({width,height})=>(document.querySelector('#qualityStatus').dataset.profileStatus==='applied' ||
+      document.querySelector('#qualityStatus').textContent===width+'×'+height) &&
       document.querySelector('#remoteVideo').videoWidth>0 && document.querySelector('#remoteVideo').videoWidth<=width &&
       document.querySelector('#remoteVideo').videoHeight>0 && document.querySelector('#remoteVideo').videoHeight<=height &&
       /^\d+ fps$/.test(document.querySelector('#fpsStatus').textContent) && document.querySelector('#displayBadge').textContent.includes('51'),{width,height},{timeout:9000}).catch(async () => {

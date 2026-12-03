@@ -1,11 +1,11 @@
-import { preferH264InSdp } from '../../main/services/remote-assist/sdp-h264.ts'
-import { QUALITY_PROFILES, createProfileControl, recentVideoStats, redactDiagnostics, readAppliedSettings } from './media.js'
+import { preferH264InSdp, withVideoStartBitrate } from '../../main/services/remote-assist/sdp-h264.ts'
+import { QUALITY_PROFILES, createProfileControl, recentVideoStats, redactDiagnostics, readAppliedSettings, senderMeasurements } from './media.js'
 import { openNativeCapture } from './native-frames.js'
 
 export function startSession(config) {
     const {isController,permission,clipboardEnabled,iceMode} = config
     const connectStarted = performance.now()
-    let metrics = {}
+    const metrics = isController ? {playoutMode:config.playoutMode==='low-delay'?'low-delay':'adaptive'} : {}
     let previousVideo = new Map()
     let activeNative = null
     let disposed = false
@@ -31,7 +31,6 @@ export function startSession(config) {
     let desiredQuality = '1080p';
     let controllerDesiredQuality = '1080p';
     // 画质档位的中文标签：控制端状态栏回显用（原始/高清/流畅/省流）
-    const QUALITY_LABELS = { native: '原始', '1080p': '高清 1080p', '720p': '流畅 720p', '540p': '省流 540p' };
     // 受控端：最近一次成功应用的档位，用于跳过重复应用（避免无谓的采集重启）
     let appliedQuality = 'native';
     const initialPreferredFps = config.preferredFps || 60;
@@ -244,7 +243,7 @@ export function startSession(config) {
       if (!sender || typeof sender.getParameters !== 'function') return Promise.resolve();
       try {
         const encParams = sender.getParameters();
-        encParams.degradationPreference = 'maintain-framerate';
+        encParams.degradationPreference = profile?.degradationPreference ?? 'maintain-framerate';
         if (!encParams.encodings || encParams.encodings.length === 0) {
           encParams.encodings = [{}];
         }
@@ -273,18 +272,7 @@ export function startSession(config) {
 
     function mungeLowLatencySdp(sdp) {
       if (!sdp || typeof sdp !== 'string') return sdp;
-      sdp = preferH264InSdp(sdp);
-      const startKbps = currentStartBitrateKbps();
-      const minKbps = Math.max(300, Math.round(startKbps / 2));
-      const parts = sdp.split('m=');
-      for (let i = 1; i < parts.length; i++) {
-        if (parts[i].indexOf('video') !== 0) continue;
-        parts[i] = parts[i].replace(/a=fmtp:([0-9]+) (.*)/g, function (m, id, rest) {
-          if (rest.indexOf('x-google-start-bitrate') !== -1) return m;
-          return 'a=fmtp:' + id + ' ' + rest + ';x-google-min-bitrate=' + minKbps + ';x-google-start-bitrate=' + startKbps;
-        });
-      }
-      return parts.join('m=');
+      return withVideoStartBitrate(preferH264InSdp(sdp),currentStartBitrateKbps());
     }
 
     function applyRemoteCursorHidden(hidden) {
@@ -308,6 +296,7 @@ export function startSession(config) {
         await localVideoTrack.applyConstraints(browserConstraints(profile,fps)).then(()=>readAppliedSettings(localVideoTrack,profile,fps))
       await applyLowLatencyEncoding(localVideoSender,profile,fps)
       const reports=await pc.getStats()
+      metrics.captureWidth=configured.width; metrics.captureHeight=configured.height
       collectMediaStats(reports)
       appliedQuality=profileId;appliedFps=fps
       return {...lastEncodeStats,...metrics,width:configured.width,height:configured.height,
@@ -316,10 +305,17 @@ export function startSession(config) {
 
     function showProfile(report) {
       const quality = document.getElementById('qualityStatus'), fps = document.getElementById('fpsStatus')
+      if (report.status==='applied') Object.assign(metrics,senderMeasurements(report,true))
       const state = report.status==='timeout' ? '切换超时' : report.status==='failed' ? '切换失败' : ''
-      if (quality) quality.textContent = state || (report.width && report.height ? report.width+'×'+report.height : QUALITY_LABELS[report.profileId])
-      if (fps) fps.textContent = state || (report.fps != null ? report.fps+' fps' : '等待帧率')
-      if (report.status==='applied') Object.assign(metrics,redactDiagnostics(report))
+      if (quality) {quality.dataset.profileStatus=report.status; quality.textContent=state || '等待读取解码尺寸'}
+      if (fps) fps.textContent=state || '等待帧率'
+      showDeliveredProfile()
+    }
+    function showDeliveredProfile() {
+      const quality=document.getElementById('qualityStatus'), fps=document.getElementById('fpsStatus')
+      if (quality?.dataset?.profileStatus!=='applied') return
+      if (metrics.decodedWidth && metrics.decodedHeight) quality.textContent=metrics.decodedWidth+'×'+metrics.decodedHeight
+      if (fps && Number.isFinite(metrics.decodedFps)) fps.textContent=metrics.decodedFps+' fps'
     }
     control=createProfileControl({initialFps:desiredFps,apply:isController ? undefined : applyProfile,onReport:showProfile})
 
@@ -695,7 +691,10 @@ export function startSession(config) {
       }
       if (fpsText) text += ' ● ' + fpsText;
       if (metrics.capturePath) text+=' ● 采集 '+metrics.capturePath
-      if (metrics.width && metrics.height) text+=' '+metrics.width+'×'+metrics.height
+      if (metrics.playoutMode==='low-delay') text+=' ● 低延迟播放'
+      if (metrics.captureWidth && metrics.captureHeight) text+=' '+metrics.captureWidth+'×'+metrics.captureHeight
+      if (metrics.encodedWidth && metrics.encodedHeight) text+=' ● 发送 '+metrics.encodedWidth+'×'+metrics.encodedHeight
+      if (metrics.decodedWidth && metrics.decodedHeight) text+=' ● 解码 '+metrics.decodedWidth+'×'+metrics.decodedHeight
       if (metrics.firstFrameMs != null) text+=' ● 首帧 '+metrics.firstFrameMs+'ms'
       if (metrics.dropped != null) text+=' ● 近期解码丢帧 '+metrics.dropped
       if (metrics.captureDropped != null) text+=' ● 采集累计丢帧 '+metrics.captureDropped
@@ -719,8 +718,13 @@ export function startSession(config) {
         const delta=recentVideoStats(report,previousVideo.get(report.id))
         recent.set(report.id,report)
         const fps=delta.fps ?? report.framesPerSecond
-        if (Number.isFinite(fps)) {fpsText=fps+' fps';metrics.encodedFps=fps}
-        if (report.frameWidth) {metrics.width=report.frameWidth;metrics.height=report.frameHeight}
+        if (Number.isFinite(fps)) {fpsText=fps+' fps';metrics[isController?'decodedFps':'encodedFps']=fps}
+        if (report.frameWidth) {
+          metrics.width=report.frameWidth; metrics.height=report.frameHeight
+          metrics[isController?'decodedWidth':'encodedWidth']=report.frameWidth
+          metrics[isController?'decodedHeight':'encodedHeight']=report.frameHeight
+        }
+        if (isController) showDeliveredProfile()
         if (delta.dropped!==undefined) metrics.dropped=delta.dropped
         if (isController) videoDelayMs=delta.delayMs
         else {
@@ -1095,7 +1099,7 @@ export function startSession(config) {
               if (video && allowed.includes(data.cursor)) video.style.cursor=data.cursor
             }
             if (data.action==='media-stats') {
-              const report=redactDiagnostics(data)
+              const report=senderMeasurements(data)
               Object.assign(metrics,report)
               Object.assign(lastEncodeStats,report)
             }
@@ -1337,7 +1341,7 @@ export function startSession(config) {
           const value = qualitySelect.value;
           // 立即给出「切换中」反馈，并记录待确认档位（受控端回执前一直等待）
           const status=document.getElementById('qualityStatus')
-          if(status) status.textContent='切换中...'
+          if(status) {status.dataset.profileStatus='pending';status.textContent='切换中...'}
           desiredQuality=value
           control.request(desiredQuality,desiredFps)
         })
@@ -1347,6 +1351,8 @@ export function startSession(config) {
         fpsSelect.value=String(desiredFps)
         fpsSelect.addEventListener('change',()=>{
           const status=document.getElementById('fpsStatus')
+          const qualityStatus=document.getElementById('qualityStatus')
+          if (qualityStatus) qualityStatus.dataset.profileStatus='pending'
           if(status) status.textContent='切换中...'
           desiredFps=Number(fpsSelect.value)
           window.remoteAssistSession.setPreferredFps?.(desiredFps)

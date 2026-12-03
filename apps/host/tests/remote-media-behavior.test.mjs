@@ -70,6 +70,21 @@ test('recent video counters use differences and reset across a changed RTP strea
   assert.deepEqual(media.recentVideoStats({...current,id:'other'}, previous), {})
 })
 
+test('peer capture and encoding reports cannot overwrite receiver measurements or the local first frame', () => {
+  assert.equal(typeof media.senderMeasurements,'function')
+  const local = {decodedWidth:960,decodedHeight:540,decodedFps:59,width:960,height:540,firstFrameMs:130}
+  const capture = media.senderMeasurements({width:1920,height:1080,capturePath:'browser',firstFrameMs:3},true)
+  const encoded = media.senderMeasurements({width:1280,height:720,encodedFps:60,decodedWidth:42,firstFrameMs:7})
+  assert.deepEqual({...local,...capture,...encoded},{...local,captureWidth:1920,captureHeight:1080,capturePath:'browser',encodedWidth:1280,encodedHeight:720,encodedFps:60})
+  assert.deepEqual(media.redactDiagnostics({...local,...capture,...encoded}),{...local,...capture,...encoded})
+})
+
+test('1080p prioritizes the selected desktop resolution; lower profiles keep their motion preference', () => {
+  assert.equal(media.QUALITY_PROFILES['1080p'].degradationPreference,'maintain-resolution')
+  for (const id of ['native','720p','540p'])
+    assert.equal(media.QUALITY_PROFILES[id].degradationPreference ?? 'maintain-framerate','maintain-framerate')
+})
+
 test('redacted diagnostics admit known statistics and exclude all identities, paths and ICE secrets', () => {
   assert.equal(typeof media.redactDiagnostics,'function')
   const r=media.redactDiagnostics({firstFrameMs:31,capturePath:'dxgi',connectionMode:'relay',width:1280,

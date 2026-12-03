@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { preferH264InSdp } from '../src/main/services/remote-assist/sdp-h264.ts'
+import * as videoSdp from '../src/main/services/remote-assist/sdp-h264.ts'
 
 const sample = [
   'v=0',
@@ -30,6 +31,18 @@ test('preferH264InSdp leaves audio m-line unchanged', () => {
   const out = preferH264InSdp(sample)
   const audioLine = out.split('\r\n').find((line) => line.startsWith('m=audio'))
   assert.equal(audioLine, 'm=audio 9 UDP/TLS/RTP/SAVPF 111')
+})
+
+test('the negotiated VP8 payload gets its start rate with no fmtp; auxiliary codecs and audio are untouched', () => {
+  assert.equal(typeof videoSdp.withVideoStartBitrate,'function')
+  const original = sample.replace('a=rtpmap:111 opus/48000/2','a=rtpmap:111 opus/48000/2\r\na=fmtp:111 useinbandfec=1')
+  const sdp = videoSdp.withVideoStartBitrate(original,5000)
+  assert.match(sdp,/a=fmtp:96 x-google-start-bitrate=5000\r\n/)
+  assert.match(sdp,/a=fmtp:102 packetization-mode=1;profile-level-id=42e01f;x-google-start-bitrate=5000\r\n/)
+  assert.match(sdp,/a=fmtp:97 apt=96\r\n/)
+  assert.equal(sdp.split('m=video')[0],original.split('m=video')[0])
+  assert.doesNotMatch(sdp,/x-google-min-bitrate/)
+  assert.equal(videoSdp.withVideoStartBitrate(sdp,5000),sdp)
 })
 
 test('preferH264InSdp is a no-op when H264 is absent', () => {

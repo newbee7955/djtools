@@ -1,3 +1,28 @@
+/** Seed the media encoder on its own payload. VP8 often has no format parameters at all. */
+export function withVideoStartBitrate(sdp: string, kbps: number): string {
+  if (!sdp || !Number.isSafeInteger(kbps) || kbps <= 0) return sdp
+  const newline = sdp.includes('\r\n') ? '\r\n' : '\n'
+  return sdp.split(/(?=^m=)/m).map(section => {
+    if (!section.startsWith('m=video ')) return section
+    const lines = section.split(newline)
+    const media = new Map<string, number>()
+    const formats = new Map<string, number>()
+    for (const [i, line] of lines.entries()) {
+      const video = /^a=rtpmap:(\d+) (?:H264|H265|VP8|VP9|AV1)\//i.exec(line)
+      if (video) media.set(video[1],i)
+      const params = /^a=fmtp:(\d+) /.exec(line)
+      if (params) formats.set(params[1],i)
+    }
+    for (const [pt, mapIndex] of media) {
+      const index = formats.get(pt)
+      const hint = 'x-google-start-bitrate=' + kbps
+      if (index === undefined) lines[mapIndex] += newline + 'a=fmtp:' + pt + ' ' + hint
+      else if (!/\bx-google-start-bitrate=/i.test(lines[index])) lines[index] += ';' + hint
+    }
+    return lines.join(newline)
+  }).join('')
+}
+
 /**
  * 把 H264 payload type 挪到 video m-line 最前，并带上对应 RTX。
  * setCodecPreferences 在 recvonly transceiver 上经常被 Chromium 忽略，SDP 重排更可靠。

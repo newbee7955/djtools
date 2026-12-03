@@ -1,10 +1,11 @@
-import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron'
+import { app, BrowserWindow, dialog, Menu, Tray, nativeImage } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { execSync } from 'child_process'
 import type { ClipboardHistorySettings } from '@doujiao/plugin-sdk'
 import { ClipboardHistoryService } from './services/clipboard-service'
 import { PluginManager } from './plugins/plugin-manager'
+import { lowLatencyPlayout, playoutLaunchArgs } from './services/remote-assist/playout-mode.ts'
 
 export class AppTrayManager {
   private static instance: AppTrayManager
@@ -13,6 +14,7 @@ export class AppTrayManager {
   private isQuitting = false
   private clipboardSettings?: ClipboardHistorySettings
   private removeClipboardListener?: () => void
+  private choosingPlayout = false
 
   private constructor() {}
 
@@ -194,6 +196,15 @@ export class AppTrayManager {
       featureItems.push({label:prefs.pausedUntil ? '剪贴板历史（已暂停）':'剪贴板历史',submenu})
     }
 
+    const trials=app.commandLine.getSwitchValue('force-fieldtrials')
+    const lowDelay=lowLatencyPlayout(trials)
+    if (lowDelay || isPluginAvailable('remote-assist')) {
+      featureItems.push({
+        label: lowDelay ? '远控播放 · 恢复自适应缓冲…' : '远控播放 · 进入局域网低延迟模式…',
+        click: () => this.switchPlayout(!lowDelay, trials).catch(error=>console.error('[Tray] 切换远控播放模式失败',error))
+      })
+    }
+
     if (featureItems.length > 0) {
       template.push({ type: 'separator' }, ...featureItems)
     }
@@ -220,6 +231,26 @@ export class AppTrayManager {
     )
 
     this.tray.setContextMenu(Menu.buildFromTemplate(template))
+  }
+
+  private async switchPlayout(enable: boolean, trials: string): Promise<void> {
+    if (this.choosingPlayout || this.isQuitting) return
+    this.choosingPlayout=true
+    try {
+      const {response}=await dialog.showMessageBox({
+        type:'question', title:'远控视频播放', defaultId:1, cancelId:1,
+        message:enable ? '重新启动并使用局域网低延迟模式？' : '重新启动并恢复自适应缓冲？',
+        detail:(enable ? '此次启动中的 WebRTC 视频将尽快呈现。局域网适合此模式，网络抖动时可能跳帧。' : '接收端将根据网络抖动调节视频缓冲。')+
+          '请先保存工作。重启会结束当前会话和传输。',
+        buttons:['重新启动','取消']
+      })
+      if (response!==0 || this.isQuitting) return
+      app.relaunch({args:playoutLaunchArgs(process.argv.slice(1),enable,trials)})
+      this.isQuitting=true
+      app.quit()
+    } finally {
+      this.choosingPlayout=false
+    }
   }
 
   public init(mainWindow: BrowserWindow): void {

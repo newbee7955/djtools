@@ -1,6 +1,6 @@
 export const QUALITY_PROFILES = {
   native: { maxWidth: null, maxHeight: null, maxBitrate: null, startBitrateKbps: 6000 },
-  '1080p': { maxWidth: 1920, maxHeight: 1080, maxBitrate: 8000000, startBitrateKbps: 5000 },
+  '1080p': { maxWidth: 1920, maxHeight: 1080, maxBitrate: 8000000, startBitrateKbps: 5000, degradationPreference:'maintain-resolution' },
   '720p': { maxWidth: 1280, maxHeight: 720, maxBitrate: 4000000, startBitrateKbps: 3000 },
   '540p': { maxWidth: 960, maxHeight: 540, maxBitrate: 2000000, startBitrateKbps: 1500 }
 }
@@ -84,10 +84,11 @@ export function recentVideoStats(current, previous) {
 
 export function redactDiagnostics(data) {
   const out = {}
-  for (const key of ['firstFrameMs','width','height','fps','encodedFps','targetFps','encodeMs','rttMs','videoDelayMs','dropped','captureDropped','queuedBytes']) {
+  for (const key of ['firstFrameMs','width','height','fps','captureWidth','captureHeight','encodedWidth','encodedHeight','encodedFps','decodedWidth','decodedHeight','decodedFps','targetFps','encodeMs','rttMs','videoDelayMs','dropped','captureDropped','queuedBytes']) {
     if (Number.isFinite(data[key]) && data[key] >= 0) out[key] = Math.round(data[key])
   }
   if (['browser','dxgi'].includes(data.capturePath)) out.capturePath = data.capturePath
+  if (['low-delay','adaptive'].includes(data.playoutMode)) out.playoutMode=data.playoutMode
   if (['p2p-lan','p2p-wan','relay'].includes(data.connectionMode)) out.connectionMode = data.connectionMode
   if (['H264','VP8','VP9','AV1','H265'].includes(String(data.codec).toUpperCase())) out.codec = String(data.codec).toUpperCase()
   if (['cpu','bandwidth','other','none'].includes(data.qualityLimitationReason)) out.qualityLimitationReason = data.qualityLimitationReason
@@ -96,6 +97,17 @@ export function redactDiagnostics(data) {
     out.encoderImplementation = known.test(data.encoderImplementation) ? data.encoderImplementation : 'unknown'
   }
   return out
+}
+
+export function senderMeasurements(report, profileAcknowledgement = false) {
+  // In 1.2.0 the profile acknowledgement used width/height for capture, and periodic reports for encoding.
+  const dimensions = profileAcknowledgement ? ['captureWidth','captureHeight'] : ['encodedWidth','encodedHeight']
+  const fields = { ...report, [dimensions[0]]:report[dimensions[0]] ?? report.width,
+    [dimensions[1]]:report[dimensions[1]] ?? report.height }
+  const result = {}
+  for (const key of ['captureWidth','captureHeight','capturePath','captureDropped','encodedWidth','encodedHeight','encodedFps',
+    'encodeMs','codec','encoderImplementation','qualityLimitationReason']) result[key]=fields[key]
+  return redactDiagnostics(result)
 }
 
 export async function readAppliedSettings(track,profile,fps,deadlineMs=3500) {

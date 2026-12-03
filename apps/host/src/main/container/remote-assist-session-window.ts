@@ -14,6 +14,7 @@ import { DisplayMediaController } from '../services/remote-assist/display-media-
 import { TransferService } from '../services/remote-assist/transfer/transfer-service.ts'
 import type { TransferSession, FrameTransport, TransferPolicy } from '../services/remote-assist/transfer/transfer-session.ts'
 import { DxgiCapturerHelper } from '../services/remote-assist/dxgi-capturer-helper.ts'
+import { lowLatencyPlayout } from '../services/remote-assist/playout-mode.ts'
 export interface SessionWindowOptions {
   role: RemoteAssistRole
   sessionId: string
@@ -336,6 +337,7 @@ export class RemoteAssistSessionWindow {
         canSendFiles:canSend && this.options.outgoingTransferPolicy?.receiveFiles === true,
         iceMode:['relay-only','direct-only'].includes(process.env.DOUJIAO_REMOTE_ICE_MODE || '') ? process.env.DOUJIAO_REMOTE_ICE_MODE : 'auto',
         preferredFps: this.options.service.getPreferredFps(),
+         playoutMode: lowLatencyPlayout(app.commandLine.getSwitchValue('force-fieldtrials')) ? 'low-delay' : 'adaptive',
         iceServers:this.options.iceServers?.length ? this.options.iceServers : [
           {urls:'stun:stun.miwifi.com:3478'}, {urls:'stun:stun.chat.bilibili.com:3478'}, {urls:'stun:stun.cloudflare.com:3478'}
         ]
