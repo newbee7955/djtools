@@ -1,4 +1,4 @@
-import { PhotoExif } from '../types/album'
+import type { PhotoExif } from '../types/album'
 
 /**
  * Pure JavaScript zero-dependency EXIF parser
@@ -25,7 +25,7 @@ export function parseExifFromDataUrl(dataUrl: string): PhotoExif {
 }
 
 export function parseExifFromBytes(bytes: Uint8Array): PhotoExif {
-  const result: PhotoExif = {}
+  const result: PhotoExif = { gpsChecked:true }
   if (bytes.length < 14) return result
 
   // JPEG SOI check: 0xFF, 0xD8
@@ -109,8 +109,26 @@ function readTiffData(
       case 0x0131: // Software
         exif.software = readString(view, valOffset, _count)
         break
+      case 0x8825: { // GPSInfoIFDPointer is a LONG stored inline in IFD0.
+        if (_type !== 4 || _count !== 1) break
+        let ns='', ew='', lat:number|undefined, lon:number|undefined
+        readIFD(view,get32(valOffset),(key,type,n,at)=>{
+          if(type===2 && n===2) {
+            if(key===1) ns=readString(view,at,n)
+            if(key===3) ew=readString(view,at,n)
+          }
+          if(type!==5 || n!==3 || at+24>view.byteLength) return
+          const [d,m,s]=[0,8,16].map(off=>get32(at+off)/get32(at+off+4))
+          if(![d,m,s].every(Number.isFinite) || m>=60 || s>=60) return
+          if(key===2) lat=d+m/60+s/3600
+          if(key===4) lon=d+m/60+s/3600
+        })
+        if(lat!==undefined && lon!==undefined && lat<=90 && lon<=180 && /^[NS]$/.test(ns) && /^[EW]$/.test(ew))
+          exif.gps={lat:ns==='S'?-lat:lat,lon:ew==='W'?-lon:lon}
+        break
+      }
       case 0x8769: // Exif SubIFD offset
-        subIfdOffsets.push(valOffset)
+        if (_type===4 && _count===1) subIfdOffsets.push(get32(valOffset))
         break
     }
   })

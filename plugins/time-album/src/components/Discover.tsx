@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { PhotoItem, PersonProfile } from '../types/album'
 import { parseFilters, photoKey, rank } from '../lib/discovery'
 import { embed, imageBytes, stopModel } from '../lib/visual'
@@ -8,97 +8,212 @@ import { PhotoThumbnail } from './PhotoThumbnail'
 import { Organize } from './Organize'
 import './discover.css'
 
+const Memories = lazy(() => import('./Memories').then((m) => ({ default: m.Memories })))
+const VideoSearch = lazy(() => import('./VideoSearch').then((m) => ({ default: m.VideoSearch })))
+
 export interface Library {
-  photos:PhotoItem[]
-  people:PersonProfile[]
-  scope:string
-  view:(p:PhotoItem,list:PhotoItem[])=>void
+  photos: PhotoItem[]
+  people: PersonProfile[]
+  scope: string
+  view: (p: PhotoItem, list: PhotoItem[]) => void
 }
 
-export function Grid({photos,view}:{photos:PhotoItem[],view:Library['view']}) {
-  const [limit,more] = useState(120)
-  return <>
-    <div className="discover-grid">
-      {photos.slice(0,limit).map(p=><button key={p.id} title={p.name+' · '+p.dateStr} className="group aspect-square overflow-hidden rounded-xl bg-muted" onClick={()=>view(p,photos)}>
-        <PhotoThumbnail photo={p}/>
-      </button>)}
-    </div>
-    {limit<photos.length && <button className="chip" onClick={()=>more(limit+120)}>显示更多 · 余 {photos.length-limit} 张</button>}
-  </>
+export function Grid({ photos, view }: { photos: PhotoItem[]; view: Library['view'] }) {
+  const [limit, more] = useState(120)
+  return (
+    <>
+      <div className="discover-grid">
+        {photos.slice(0, limit).map((p) => (
+          <button
+            key={p.id}
+            title={p.name + ' · ' + p.dateStr}
+            className="group aspect-square overflow-hidden rounded-xl bg-muted"
+            onClick={() => view(p, photos)}
+          >
+            <PhotoThumbnail photo={p} />
+          </button>
+        ))}
+      </div>
+      {limit < photos.length && (
+        <button className="chip" onClick={() => more(limit + 120)}>
+          显示更多 · 余 {photos.length - limit} 张
+        </button>
+      )}
+    </>
+  )
 }
 
-type Query = { label:string, text?:string, vector?:Float32Array, refId?:string }
-type Panel = { reference?:PhotoItem }
-export function Discover(props:Library & {open:Panel|null, close:()=>void}) {
-  const {photos,scope,open,people,view,close} = props
-  const index = useFeatureIndex('vision-v1:'+scope,photos,async p=>embed(await imageBytes(p.thumbnailUrl||p.dataUrl!)))
-  const [tab,setTab] = useState('搜图')
-  const [input,setInput] = useState('')
-  const [query,setQuery] = useState<Query>()
-  const [busy,setBusy] = useState(false)
-  const [error,setError] = useState('')
+type Query = { label: string; text?: string; vector?: Float32Array; refId?: string }
+type Panel = { reference?: PhotoItem }
+export function Discover(props: Library & { open: Panel | null; close: () => void }) {
+  const { photos, scope, open, people, view, close } = props
+  const index = useFeatureIndex('vision-v1:' + scope, photos, async (p) =>
+    embed(await imageBytes(p.thumbnailUrl || p.dataUrl!))
+  )
+  const [tab, setTab] = useState('搜图')
+  const [input, setInput] = useState('')
+  const [query, setQuery] = useState<Query>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
   const token = useRef(0)
-  async function search(ref?:PhotoItem,file?:File) {
+  async function search(ref?: PhotoItem, file?: File) {
     const current = ++token.current
     const label = ref?.name || file?.name || input.trim()
-    if(!label) return
-    setBusy(true);setError('');setQuery(undefined)
+    if (!label) return
+    setBusy(true)
+    setError('')
+    setQuery(undefined)
     index.run(true)
     try {
-      let vector:Float32Array|undefined
-      let text:string|undefined
-      if(ref) vector=index.items?.get(photoKey(ref)) ?? await embed(await imageBytes(ref.thumbnailUrl||ref.dataUrl!))
-      else if(file){
-        const url=URL.createObjectURL(file)
-        try {vector=await embed(await imageBytes(await createThumbnail(url)))} finally {URL.revokeObjectURL(url)}
+      let vector: Float32Array | undefined
+      let text: string | undefined
+      if (ref)
+        vector =
+          index.items?.get(photoKey(ref)) ?? (await embed(await imageBytes(ref.thumbnailUrl || ref.dataUrl!)))
+      else if (file) {
+        const url = URL.createObjectURL(file)
+        try {
+          vector = await embed(await imageBytes(await createThumbnail(url)))
+        } finally {
+          URL.revokeObjectURL(url)
+        }
       } else {
-        text=input.trim()
-        const visual=parseFilters(text,people).text
-        if(visual) vector=await embed(visual)
+        text = input.trim()
+        const visual = parseFilters(text, people).text
+        if (visual) vector = await embed(visual)
       }
-      if(token.current===current) setQuery({label,text,vector,refId:ref?.id})
-    } catch(e){if(token.current===current) setError(String(e))}
-    finally {if(token.current===current) setBusy(false)}
+      if (token.current === current) setQuery({ label, text, vector, refId: ref?.id })
+    } catch (e) {
+      if (token.current === current) setError(String(e))
+    } finally {
+      if (token.current === current) setBusy(false)
+    }
   }
-  useEffect(()=>{if(open?.reference){setTab('搜图');void search(open.reference)}},[open])
-  useEffect(()=>()=>{token.current++;stopModel()},[])
-  const list = useMemo(()=>{
-    if(!open || !query) return []
-    const filter = parseFilters(query.text||'',people)
+  useEffect(() => {
+    if (open?.reference) {
+      setTab('搜图')
+      void search(open.reference)
+    }
+  }, [open])
+  useEffect(
+    () => () => {
+      token.current++
+      stopModel()
+    },
+    []
+  )
+  const list = useMemo(() => {
+    if (!open || !query) return []
+    const filter = parseFilters(query.text || '', people)
     const candidates = photos.filter(filter.accept)
-    return query.vector ? rank(candidates,index.items??new Map(),query.vector,query.refId).slice(0,100) : candidates
-  },[open,query,photos,people,index.items,index.revision])
-  if(!open) return null
-  return <section className="discover fixed inset-0 z-40 bg-background text-foreground overflow-auto" role="dialog" aria-label="探索相册">
-    <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b bg-background px-6 py-4">
-      <div className="flex items-center gap-3"><button className="chip" onClick={close}>← 相册</button><strong>智能搜图</strong></div>
-      <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        本地图像索引 {index.count} / {photos.length}
-        <button className="chip" onClick={()=>index.run(!index.running)}>{index.running?'暂停索引':index.count?'继续索引':'建立索引'}</button>
+    return query.vector
+      ? rank(candidates, index.items ?? new Map(), query.vector, query.refId).slice(0, 100)
+      : candidates
+  }, [open, query, photos, people, index.items, index.revision])
+  if (!open) return null
+  return (
+    <section
+      className="discover fixed inset-0 z-40 bg-background text-foreground overflow-auto"
+      role="dialog"
+      aria-label="探索相册"
+    >
+      <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b bg-background px-6 py-4">
+        <div className="flex items-center gap-3">
+          <button className="chip" onClick={close}>
+            ← 相册
+          </button>
+          <strong>智能搜图</strong>
+        </div>
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          本地图像索引 {index.count} / {photos.length}
+          <button className="chip" onClick={() => index.run(!index.running)}>
+            {index.running ? '暂停索引' : index.count ? '继续索引' : '建立索引'}
+          </button>
+        </div>
+      </header>
+      <div className="mx-auto max-w-6xl px-6 py-5 space-y-4">
+        {index.error && <p role="alert">索引已暂停，继续索引可重试。{index.error}</p>}
+        <nav className="flex flex-wrap gap-2">
+          {['搜图', '重复与优选', '场景', '照片文字', '多人合照', '地图', '旅行', '成长', '视频'].map(
+            (name) => (
+              <button
+                key={name}
+                className={'chip ' + (name === tab ? 'primary' : '')}
+                onClick={() => {
+                  setTab(name)
+                  if (name === '场景') index.run(true)
+                }}
+              >
+                {name}
+              </button>
+            )
+          )}
+        </nav>
+        <div className="text-sm space-y-4">
+          <Organize library={props} tab={tab} index={index} />
+          <Suspense fallback={<p>正在加载…</p>}>
+            {['地图', '旅行', '成长'].includes(tab) && <Memories library={props} tab={tab} />}
+            {tab === '视频' && <VideoSearch scope={scope} />}
+          </Suspense>
+        </div>
+        {tab === '搜图' && (
+          <>
+            <form
+              className="flex flex-wrap gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void search()
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                if (e.dataTransfer.files[0]) void search(undefined, e.dataTransfer.files[0])
+              }}
+            >
+              <input
+                type="search"
+                className="min-w-44 flex-1"
+                placeholder="描述画面，比如 2025 年海边的日落"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+              />
+              <label className="chip">
+                以图搜图
+                <input
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) void search(undefined, f)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+              <button className="chip primary" disabled={!input.trim()}>
+                搜索
+              </button>
+            </form>
+            {error && <p role="alert">{error}</p>}
+            <div className="text-sm text-muted-foreground" role="status">
+              {busy
+                ? '正在本机分析查询…'
+                : query
+                  ? query.label +
+                    ' · ' +
+                    (query.vector ? '按相似度排列，最多显示 100 张' : '符合条件') +
+                    ' · ' +
+                    list.length +
+                    ' 张'
+                  : '可输入人物名、年份和画面描述，也可以把参考图片拖到搜索框。首次搜索会在本机建立索引，已完成的照片可立即搜索。'}
+              {index.running && index.count < photos.length && (
+                <p>后台处理中，未生成缩略图的照片会稍后加入。可随时返回相册。</p>
+              )}
+            </div>
+            <Grid photos={list} view={view} />
+          </>
+        )}
       </div>
-    </header>
-    <div className="mx-auto max-w-6xl px-6 py-5 space-y-4">
-      {index.error && <p role="alert">索引已暂停，继续索引可重试。{index.error}</p>}
-      <nav className="flex flex-wrap gap-2">
-        {['搜图','重复与优选','场景','照片文字','多人合照'].map(name=>
-          <button key={name} className={'chip '+(name===tab?'primary':'')} onClick={()=>{setTab(name);if(name==='场景') index.run(true)}}>{name}</button>)}
-      </nav>
-      <Organize library={props} tab={tab} index={index}/>
-      {tab==='搜图' && <>
-      <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();void search()}}
-        onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(e.dataTransfer.files[0]) void search(undefined,e.dataTransfer.files[0])}}>
-        <input type="search" className="min-w-44 flex-1" placeholder="描述画面，比如 2025 年海边的日落" value={input} onChange={e=>setInput(e.target.value)}/>
-        <label className="chip">以图搜图<input type="file" accept="image/*" hidden onChange={e=>{const f=e.target.files?.[0];if(f) void search(undefined,f);e.target.value=''}}/></label>
-        <button className="chip primary" disabled={!input.trim()}>搜索</button>
-      </form>
-      {error && <p role="alert">{error}</p>}
-      <div className="text-sm text-muted-foreground" role="status">
-        {busy?'正在本机分析查询…':query ? query.label+' · '+(query.vector?'按相似度排列，最多显示 100 张':'符合条件')+' · '+list.length+' 张' :
-        '可输入人物名、年份和画面描述，也可以把参考图片拖到搜索框。首次搜索会在本机建立索引，已完成的照片可立即搜索。'}
-        {index.running && index.count<photos.length && <p>后台处理中，未生成缩略图的照片会稍后加入。可随时返回相册。</p>}
-      </div>
-      <Grid photos={list} view={view}/>
-      </>}
-    </div>
-  </section>
+    </section>
+  )
 }

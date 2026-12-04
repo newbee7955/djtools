@@ -1,4 +1,6 @@
 export interface PhotoExif {
+  gps?: { lat:number, lon:number }
+  gpsChecked?: boolean
   cameraMake?: string
   cameraModel?: string
   lensModel?: string
