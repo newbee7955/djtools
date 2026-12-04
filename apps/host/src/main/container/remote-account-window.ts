@@ -1,6 +1,7 @@
-import { BrowserWindow, ipcMain, screen } from 'electron'
+import { BrowserWindow, ipcMain, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { confirmRemoteAction, requestRemoteConsent } from './remote-consent.ts'
+import { AccountActionError, type HumanPurpose } from '../services/remote-assist/account-client.ts'
 import { remoteAccountHtml } from './remote-account-html.ts'
 import { RemoteAssistService } from '../services/remote-assist/remote-assist-service.ts'
 
@@ -22,6 +23,7 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
   win.setContentProtection(true)
   active = win
   let busy = false
+  let humanPurpose:HumanPurpose|undefined
   const channel = 'remote-account:action'
   win.webContents.on('will-navigate',event=>event.preventDefault())
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
@@ -35,7 +37,7 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
     busy = true
     try {
       // A remotely controlled desktop must never authorize new controllers or change account credentials.
-      if (['grant','code','complete','login','bind','trusted-connect'].includes(action)) service.requireLocalAccountUser()
+      if (['grant','code','complete','login','bind','unbind','human-page','trusted-connect'].includes(action)) service.requireLocalAccountUser()
       switch (action) {
         case 'status': {
           const info = await service.getDeviceInfo()
@@ -43,11 +45,21 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
         }
         case 'login': {
           service.stopAccountAccess('account-changed')
-          const email=await account.login(origin,data.email,data.password)
+          const email=await account.login(origin,data.email,data.password,data.humanProof)
+          humanPurpose=undefined
           await account.resumeBinding(origin)
           return email
         }
-        case 'code': return await account.sendCode(origin,data.mode,data.email,data.invite)
+        case 'code': {
+          await account.sendCode(origin,data.mode,data.email,data.invite,data.humanProof)
+          humanPurpose=undefined
+          return true
+        }
+        case 'human-page': {
+          if (!humanPurpose || data.purpose!==humanPurpose) throw new Error('当前操作没有待完成的验证')
+          await shell.openExternal(account.humanUrl(origin,humanPurpose))
+          return true
+        }
         case 'complete': return await account.complete(origin,data.mode,data.email,data.code,data.password)
         case 'logout': service.stopAccountAccess('logout'); return await account.logout(origin)
         case 'bind': return await account.bind(origin)
@@ -69,8 +81,21 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
           service.requireLocalAccountUser(epoch)
           return await service.trustController(origin,peer.publicKey,data.permission,String(monitor.id))
         }
+        case 'unbind': {
+          const epoch=service.requireLocalAccountUser()
+          const row=(await account.devices(origin)).find(d=>d.publicKey===data.publicKey)
+          if(!row) throw new Error('此设备已解绑，请刷新列表')
+          if(!await confirmRemoteAction(win,{heading:'从账号移除此设备？',subject:row.name+' · '+row.deviceCode,
+            detail:'此设备的免确认授权将撤销，相关账号远控会话将断开。要再次使用，需要在设备上重新绑定。',action:'解绑设备'})) throw new Error('已取消解绑')
+          authorized();service.requireLocalAccountUser(epoch)
+          return await service.unbindDevice(origin,row.publicKey)
+        }
         case 'revoke': {
-          if(!await confirmRemoteAction(win,{heading:'撤销此设备授权？',detail:'使用此授权的会话会断开，以后需要重新授权。',action:'撤销授权'})) throw new Error('已取消撤销')
+          const [devices,grants]=await Promise.all([account.devices(origin),account.grants(origin)])
+          const grant=grants.find(g=>g.grantId===data.grantId)
+          if(!grant) throw new Error('授权已撤销，请刷新列表')
+          const label=(key:string)=>{const d=devices.find(row=>row.publicKey===key);return d?d.name+' ('+d.deviceCode+')':key.slice(-18)}
+          if(!await confirmRemoteAction(win,{heading:'撤销此设备授权？',subject:label(grant.controllerKey)+' → '+label(grant.targetKey),detail:'使用此授权的会话会断开，以后需要重新授权。',action:'撤销授权'})) throw new Error('已取消撤销')
           authorized()
           return await service.revokeTrust(origin,data.grantId)
         }
@@ -89,11 +114,18 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
           const current = await account.devices(origin)
           if (!current.some(row=>row.online && row.kind==='windows' && row.publicKey===target.publicKey && row.deviceCode===target.deviceCode)) throw new Error('设备状态已变化，请刷新')
           authorized()
-          await service.requestSession(target.deviceCode,grant.permission,data.pair || undefined,grant)
+          await service.requestSession(target.deviceCode,grant.permission,data.pair || undefined,grant,target.publicKey)
           return true
         }
         default: throw new Error('未知账号操作')
       }
+    } catch(error) {
+      if (error instanceof AccountActionError) {
+        if(error.code==='HUMAN_REQUIRED')humanPurpose=error.purpose
+        if(error.code==='SESSION_EXPIRED')service.stopAccountAccess('login-expired')
+        return {accountError:error.code,purpose:error.purpose}
+      }
+      throw error
     } finally { busy = false }
   })
   win.once('closed',()=>{ ipcMain.removeHandler(channel); if (active===win) active=undefined })

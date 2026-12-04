@@ -1,1 +1,4 @@
 .monitor/
+.account-admin/
+.env
+.env.local

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { hash, verify } from '@node-rs/argon2'
 import type { Pool, PoolClient } from 'pg'
 import { deriveDeviceCodeFromPublicKey, normalizeDeviceCode } from '../identity.ts'
+import { HumanCheck, type HumanOptions } from './human.ts'
 import { loginBucket, networkPrefix, weakPassword } from './security.ts'
 import { verifyProof } from '../wire-auth.ts'
 import { accessRoute, ACCESS_ROUTES } from './access.ts'
@@ -16,10 +17,14 @@ export type Presence = (code: string) => { publicKey?: string, connectionId?: st
 export interface AccountOptions {
   db: Pool
   secret: Buffer
+  humanOptions?:HumanOptions
   registration: 'invite' | 'public' | 'closed'
   invite?: string
   sendCode: (email: string, purpose: Purpose, code: string) => Promise<void>
   globalMailHourly?: number
+  maxDevices?: number
+  maxSessions?: number
+  auditRetentionDays?: number
   trustedProxy?: string
 }
 export class AccountError extends Error {
@@ -44,16 +49,21 @@ const equal = (a: string, b: string) => timingSafeEqual(Buffer.from(digest(a), '
 const opaque = () => randomBytes(32).toString('base64url')
 const passwordOptions = { algorithm: 2, memoryCost: 19456, timeCost: 2, parallelism: 1 }
 export const PUBLIC_ROUTES = new Set(['POST register/code','POST register/complete','POST reset/code','POST reset/complete','POST login'])
-export const MEMBER_ROUTES = new Set(['GET me','POST logout','POST devices/challenge','POST devices/bind','GET devices'])
+export const MEMBER_ROUTES = new Set(['GET me','POST logout','POST devices/challenge','POST devices/bind','GET devices','POST devices/unbind'])
 
 export class AccountService {
+  readonly human?:HumanCheck
   readonly options: AccountOptions
   private dummyHash = ''
   private notifications?: LeaseNotifications
   private sweep?: NodeJS.Timeout
   constructor(options: AccountOptions) {
     if (options.secret.length < 32) throw Error('ACCOUNT_SECRET must contain at least 32 bytes')
+    for (const n of [options.maxDevices,options.maxSessions,options.auditRetentionDays]) {
+      if (n!==undefined && (!Number.isSafeInteger(n) || n<1 || n>1_000_000)) throw Error('Account limits must be positive integers up to 1000000')
+    }
     this.options = options
+    if(options.humanOptions)this.human=new HumanCheck(options,options.humanOptions)
   }
   async start(onRevoke?: (revocation: Revocation) => void) {
     const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8')
@@ -61,6 +71,7 @@ export class AccountService {
       await db.query('SELECT pg_advisory_xact_lock(542661834)')
       await db.query(schema)
     })
+    await this.prune()
     this.dummyHash = await hash(opaque(), passwordOptions)
     if (onRevoke) {
       this.notifications = new LeaseNotifications(this.options.db,onRevoke)
@@ -75,9 +86,10 @@ export class AccountService {
   }
   private async prune() {
     await this.transaction(async db => {
+      await db.query("DELETE FROM ra_audit WHERE created_at < now()-$1 * interval '1 day'",[this.options.auditRetentionDays ?? 90])
       await db.query("DELETE FROM ra_login_failures WHERE last_failure < now()-interval '24 hours'")
       await db.query("DELETE FROM ra_leases WHERE LEAST(controller_until,target_until)<=clock_timestamp()")
-      for (const table of ['ra_challenges', 'ra_sessions', 'ra_email_codes', 'ra_limits']) {
+      for (const table of ['ra_challenges', 'ra_sessions', 'ra_email_codes', 'ra_limits','ra_human_proofs']) {
         await db.query('DELETE FROM ' + table + ' WHERE expires_at <= now()')
       }
     })
@@ -95,14 +107,18 @@ export class AccountService {
     } finally { client.release() }
   }
   private mac(...parts: string[]) { return createHmac('sha256', this.options.secret).update(JSON.stringify(parts)).digest('hex') }
-  private async throttle(scope: string, key: string, limit: number, seconds: number) {
-    const result = await this.options.db.query(
+  private async reserve(db:Db,scope:string,key:string,limit:number,seconds:number):Promise<number> {
+    const result = await db.query(
       `INSERT INTO ra_limits (bucket,hits,expires_at) VALUES($1,1,now()+$2 * interval '1 second')
        ON CONFLICT (bucket) DO UPDATE SET hits=CASE WHEN ra_limits.expires_at<=now() THEN 1 ELSE ra_limits.hits+1 END,
        expires_at=CASE WHEN ra_limits.expires_at<=now() THEN EXCLUDED.expires_at ELSE ra_limits.expires_at END
        WHERE ra_limits.expires_at<=now() OR ra_limits.hits < $3 RETURNING hits`, [this.mac('limit',scope,key), seconds, limit])
-    if (!result.rowCount) deny(429, 'RATE_LIMITED')
-    return result.rows[0].hits as number
+    return result.rows[0]?.hits ?? 0
+  }
+  private async throttle(scope:string,key:string,limit:number,seconds:number) {
+    const hits=await this.reserve(this.options.db,scope,key,limit,seconds)
+    if(!hits)deny(429,'RATE_LIMITED')
+    return hits
   }
   async audit(db: Db, action: string, outcome: string, id?: string, actor?: string, subject?: string) {
     await db.query('INSERT INTO ra_audit(account_id, action, outcome, actor, subject) VALUES($1,$2,$3,$4,$5)',
@@ -118,6 +134,7 @@ export class AccountService {
         await this.throttle('public-ip', ip, 100, 900)
         await this.throttle('public-network', networkPrefix(ip), 300, 900)
         email = emailAddress(body.email)
+        if(await this.human?.required(route,ip,email,body.humanProof))deny(428,'HUMAN_REQUIRED')
         if (route === 'POST login') return await this.login(email, passwordValue(body.password, false))
         const purpose = route.includes('register/') ? 'register' : 'reset'
         if (route.endsWith('/code')) return await this.requestCode(email, purpose, body.invite, ip)
@@ -126,7 +143,8 @@ export class AccountService {
       if (!/^[A-Za-z0-9_-]{43}$/.test(bearer)) deny(401, 'UNAUTHORIZED')
       const tokenHash = digest(bearer)
       return await this.transaction(async db => {
-        const session = await this.auth(db, tokenHash,['POST logout','POST devices/bind','POST devices/challenge'].includes(route))
+        const changesDevices=route==='POST devices/bind' || route==='POST devices/unbind'
+        const session = await this.auth(db,tokenHash,changesDevices || route==='POST logout' || route==='POST devices/challenge',changesDevices)
         email = session.email
         accountId = session.id
         if (ACCESS_ROUTES.has(route)) {
@@ -144,6 +162,12 @@ export class AccountService {
           return { challenge }
         } else if (route === 'POST devices/bind') {
           await this.bind(db, session, body)
+        } else if (route === 'POST devices/unbind') {
+          if (typeof body.publicKey!=='string' || body.publicKey.length!==60) deny(400,'INVALID_DEVICE')
+          const removed=await db.query('DELETE FROM ra_devices WHERE account_id=$1 AND public_key=$2',[session.id,body.publicKey])
+          if (!removed.rowCount) deny(403,'DEVICE_UNAVAILABLE')
+          await this.audit(db,action,'ok',session.id,email,body.publicKey)
+          return {ok:true}
         } else if (route === 'GET devices') {
           const rows = (await db.query('SELECT public_key,device_code,name,kind,last_seen_at FROM ra_devices WHERE account_id=$1 ORDER BY created_at,public_key', [session.id])).rows
           return { devices: rows.map(row => {
@@ -162,14 +186,22 @@ export class AccountService {
       throw e
     }
   }
-  async auth(db: Db, tokenHash: string, exclusive=false): Promise<Session> {
-    const row = (await db.query(`SELECT a.id,a.email,s.token_hash,s.device_key FROM ra_sessions s JOIN ra_accounts a ON a.id=s.account_id
+  async auth(db: Db, tokenHash: string, exclusive=false, changesDevices=false): Promise<Session> {
+    // Keep account -> session lock order consistent with reset/disable/login. Serialize
+    // ownership changes so competing first binds cannot both see an available slot.
+    const account=(await db.query(`SELECT a.id,a.email FROM ra_sessions s JOIN ra_accounts a ON a.id=s.account_id
       WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND a.disabled_at IS NULL
-      FOR SHARE OF a FOR ${exclusive?'UPDATE':'SHARE'} OF s`, [tokenHash])).rows[0]
+      FOR ${changesDevices?'UPDATE':'SHARE'} OF a`,[tokenHash])).rows[0]
+    if (!account) return deny(401,'UNAUTHORIZED')
+    const row=(await db.query(`SELECT token_hash,device_key FROM ra_sessions WHERE token_hash=$1 AND account_id=$2
+      AND expires_at>clock_timestamp() FOR ${exclusive?'UPDATE':'SHARE'}`,[tokenHash,account.id])).rows[0]
     if (!row) return deny(401, 'UNAUTHORIZED')
-    return row
+    return {...account,...row}
   }
-  private async requestCode(email: string, purpose: Purpose, invite: unknown, ip: string) {
+  async adminReset(email: string) {
+    return this.requestCode(emailAddress(email),'reset',undefined,'local-admin',true)
+  }
+  private async requestCode(email: string, purpose: Purpose, invite: unknown, ip: string, administrative=false) {
     const { options } = this
     if (purpose === 'register' && options.registration !== 'public' &&
         (options.registration !== 'invite' || !options.invite || typeof invite !== 'string' || !equal(invite, options.invite))) deny(403, 'REGISTRATION_RESTRICTED')
@@ -178,16 +210,22 @@ export class AccountService {
     await this.throttle(purpose+'-resend', email, 1, 60)
     await this.throttle('mail-address', email, 3, 3600)
     const budget = this.options.globalMailHourly ?? 500
-    if (await this.throttle('mail-global','all',budget,3600) === budget) {
-      console.warn('[accounts] global hourly email budget exhausted')
-      await this.audit(this.options.db,'mail.budget','exhausted')
-    }
+
     const code = String(randomInt(1_000_000)).padStart(6, '0')
     const fingerprint = this.mac('email-code', email, purpose, code)
     const send = await this.transaction(async db => {
       const user = (await db.query('SELECT id,disabled_at FROM ra_accounts WHERE email=$1 FOR SHARE', [email])).rows[0]
       const eligible = purpose === 'register' ? !user : user && !user.disabled_at
       if (eligible) {
+        const hits=await this.reserve(db,'mail-global','all',budget,3600)
+        if(!hits){
+          if(administrative)deny(429,'MAIL_BUDGET_EXHAUSTED')
+          return false
+        }
+        if(hits===budget){
+          await this.audit(db,'mail.budget','exhausted')
+          console.warn('[accounts] global hourly email budget exhausted')
+        }
         await db.query(`INSERT INTO ra_email_codes(email,purpose,code_hash,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes')
           ON CONFLICT(email,purpose) DO UPDATE SET code_hash=EXCLUDED.code_hash,expires_at=EXCLUDED.expires_at,attempts=0`, [email,purpose,fingerprint])
       }
@@ -215,6 +253,8 @@ export class AccountService {
     if (typeof body.code !== 'string' || !/^\d{6}$/.test(body.code)) deny(400, 'INVALID_CODE')
     const fingerprint = this.mac('email-code', email, purpose, body.code)
     const success = await this.transaction(async db => {
+      // Administrative invalidation and reset-code issuance acquire account before code.
+      if (purpose==='reset') await db.query('SELECT id FROM ra_accounts WHERE email=$1 FOR UPDATE',[email])
       const result = await db.query(`UPDATE ra_email_codes SET attempts=attempts+1 WHERE email=$1 AND purpose=$2 AND expires_at>now()
         AND attempts<5 RETURNING code_hash`, [email,purpose])
       if (!result.rowCount || !equal(result.rows[0].code_hash, fingerprint)) return false
@@ -226,7 +266,7 @@ export class AccountService {
       if (!rows.rowCount) return false
       const id = rows.rows[0].id
       if (purpose === 'reset') {
-        await db.query('DELETE FROM ra_sessions WHERE account_id=$1', [id])
+        // The password-change trigger atomically revokes sessions, grants and leases.
         await db.query('DELETE FROM ra_login_failures WHERE account_key=$1', [loginBucket(this.options.secret,email)])
       }
       await this.audit(db, purpose+'.complete','ok',id,email)
@@ -253,30 +293,44 @@ export class AccountService {
           [key,count,restart,minutes])
         return 401
       }
+      await db.query('DELETE FROM ra_login_failures WHERE account_key=$1', [key])
+      const active=(await db.query('SELECT count(*)::int AS n FROM ra_sessions WHERE account_id=$1 AND expires_at>clock_timestamp()',[row.id])).rows[0].n
+      if (active >= (this.options.maxSessions ?? 64)) return 'full'
       const token = opaque()
       await db.query('UPDATE ra_accounts SET last_login_at=now() WHERE id=$1', [row.id])
       await db.query("INSERT INTO ra_sessions(token_hash,account_id,expires_at) VALUES($1,$2,now()+interval '30 days')", [digest(token),row.id])
-      await db.query('DELETE FROM ra_login_failures WHERE account_key=$1', [loginBucket(this.options.secret,email)])
       await this.audit(db, 'login','ok',row.id,email)
       return { token, email }
     })
     if (result === 429) return deny(429,'RATE_LIMITED')
+    if (result === 'full') return deny(429,'SESSION_LIMIT_REACHED')
     if (result === 401) return deny(401,'INVALID_CREDENTIALS')
     return result
   }
   private async bind(db: Db, session: Session, b: Input) {
-    const { deviceCode, challenge, publicKey, signature, kind, name } = b
+    const { deviceCode, challenge, publicKey, signature, kind, name, existingOnly } = b
+    if(existingOnly!==undefined && typeof existingOnly!=='boolean')deny(400,'INVALID_DEVICE')
     if (typeof deviceCode !== 'string' || !/^\d{9}$/.test(normalizeDeviceCode(deviceCode)) ||
         typeof challenge !== 'string' || !/^[\w-]{43}$/.test(challenge) || typeof publicKey !== 'string' ||
         (kind !== 'windows' && kind !== 'android') || typeof name !== 'string' || !name.trim() || name.length > 80 ||
         /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name)) return deny(400, 'INVALID_DEVICE')
-    if (!verifyProof(JSON.stringify(['doujiao-account-bind-v1',challenge,deviceCode,kind]),publicKey,signature) ||
+    if (!verifyProof(JSON.stringify([existingOnly?'doujiao-account-reprove-v1':'doujiao-account-bind-v1',challenge,deviceCode,kind]),publicKey,signature) ||
         Buffer.from(publicKey,'base64').toString('base64') !== publicKey ||
         normalizeDeviceCode(deriveDeviceCodeFromPublicKey(publicKey)) !== normalizeDeviceCode(deviceCode)) deny(403, 'INVALID_PROOF')
     if (session.device_key && session.device_key !== publicKey) deny(409, 'SESSION_DEVICE_MISMATCH')
+    const owner=(await db.query('SELECT account_id FROM ra_devices WHERE public_key=$1',[publicKey])).rows[0]
+    if (owner && owner.account_id!==session.id) deny(409,'DEVICE_UNAVAILABLE')
+    if (!owner) {
+      if(existingOnly)deny(409,'DEVICE_UNAVAILABLE')
+      const count=(await db.query('SELECT count(*)::int AS n FROM ra_devices WHERE account_id=$1',[session.id])).rows[0].n
+      if (count >= (this.options.maxDevices ?? 100)) deny(429,'DEVICE_LIMIT_REACHED')
+    }
     const consumed = await db.query('DELETE FROM ra_challenges WHERE token_hash=$1 AND challenge_hash=$2 AND expires_at>now()', [session.token_hash,digest(challenge)])
     if (!consumed.rowCount) deny(403, 'INVALID_CHALLENGE')
-    const result = await db.query(`INSERT INTO ra_devices(public_key,device_code,account_id,name,kind) VALUES($1,$2,$3,$4,$5)
+    const result = existingOnly ? await db.query(
+      'UPDATE ra_devices SET name=$1 WHERE public_key=$2 AND account_id=$3 AND kind=$4 RETURNING public_key',
+      [name.trim(),publicKey,session.id,kind]
+    ) : await db.query(`INSERT INTO ra_devices(public_key,device_code,account_id,name,kind) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT (public_key) DO UPDATE SET name=EXCLUDED.name WHERE ra_devices.account_id=EXCLUDED.account_id AND ra_devices.kind=EXCLUDED.kind
       RETURNING public_key`, [publicKey,normalizeDeviceCode(deviceCode),session.id,name.trim(),kind])
     if (!result.rowCount) deny(409, 'DEVICE_UNAVAILABLE')

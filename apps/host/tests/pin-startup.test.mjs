@@ -365,10 +365,15 @@ test('workbench slider and close button update through the real preload and host
     await h.invoke('plugin:pin:from-clipboard')
     const ipcRenderer = new EventEmitter()
     ipcRenderer.invoke = async (channel, ...args) => h.invoke(channel, ...args)
+    const pairing = {}
+    vm.runInNewContext(await compile('../src/preload/remote-pairing.ts'), {
+      exports: pairing, require: name => { assert.equal(name,'electron'); return {ipcRenderer} }
+    })
     let sdk
     vm.runInNewContext(preloadCode, {
       exports: {}, window: { location: { hostname: 'screen-pin' } }, console,
       require: (name) => {
+        if (name === './remote-pairing') return pairing
         assert.equal(name, 'electron')
         return { ipcRenderer, contextBridge: { exposeInMainWorld: (_name, value) => { sdk = value } } }
       }

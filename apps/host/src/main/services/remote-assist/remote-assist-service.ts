@@ -45,6 +45,7 @@ export interface RemoteAssistServiceOptions {
   signalingClient?: SignalingClient
   inputHelper?: RemoteInputHelper
   displayName?: string
+  leaseClock?: {wall():number;mono():number}
   account?: AccountClient
   accountDesktop?: { unlocked():boolean; displayAvailable(id:string):boolean }
   handshakeTimeoutMs?: number
@@ -64,6 +65,8 @@ interface PendingIncomingRequest {
 }
 
 export class RemoteAssistService {
+  private leaseClock: NonNullable<RemoteAssistServiceOptions['leaseClock']>
+  private manualTarget?: {sessionId:string;publicKey:string}
   private accountRun?: AccountRun
   private accountEpoch=0
   public requireLocalAccountUser(epoch?:number) {
@@ -156,6 +159,7 @@ export class RemoteAssistService {
     this.signalingClient = options.signalingClient || new SignalingClient()
     this.inputHelper = options.inputHelper
     this.displayName = options.displayName || os.hostname() || 'Doujiao Device'
+    this.leaseClock=options.leaseClock ?? {wall:Date.now,mono:()=>performance.now()}
     this.accountDesktop = options.accountDesktop ?? {
       unlocked: () => ['active','idle'].includes(require('electron').powerMonitor.getSystemIdleState(1)),
       displayAvailable: id => require('electron').screen.getAllDisplays().some((d:{id:number})=>String(d.id)===id)
@@ -286,6 +290,14 @@ export class RemoteAssistService {
     await this.account.revokeGrant(origin,grantId)
   }
 
+  public async unbindDevice(origin:string,publicKey:string) {
+    this.account.ensureOrigin(origin)
+    const own=publicKey===this.identity?.publicKey
+    if (own || this.accountRun?.peerKey===publicKey) this.stopAccountAccess('device-unbound')
+    const local=this.localGrants(origin)
+    if (local.length) this.identityStore.setLocalAccountGrants(origin,own?[]:local.filter(g=>g.controllerKey!==publicKey))
+    await this.account.unbind(origin,publicKey)
+  }
   public pauseTrustedAccess(origin:string) {
     this.stopAccountAccess('paused-by-user')
     this.identityStore.setLocalAccountGrants(origin,[])
@@ -294,25 +306,41 @@ export class RemoteAssistService {
   private accountUsable(run:AccountRun):boolean {
     try {
       if (this.accountRun!==run || this.account.origin()!==run.origin || this.signalingClient.getStatus()!=='connected' || !this.accountUnlocked() ||
-          (run.expiresAt && run.expiresAt<=Date.now())) return false
+          this.leaseExpired(run)) return false
       if (run.role==='controller') return true
       const grant=this.identityStore.getLocalAccountGrants(run.origin).find(g=>g.grantId===run.grantId && g.controllerKey===run.controllerKey && g.targetKey===run.targetKey)
       return !!grant && permits(grant.permission,run.permission) && grant.displayId===run.displayId && this.accountDesktop.displayAvailable(grant.displayId)
     } catch { return false }
   }
-  private deadline(run:AccountRun,expiresAt:number) {
-    if (!this.accountUsable(run) || !Number.isSafeInteger(expiresAt) || expiresAt<=Date.now()) throw new Error('会话租约已失效')
-    run.expiresAt=Math.min(expiresAt,Date.now()+30_000)
+  private leaseExpired(run:AccountRun) {
+    return (run.expiresAt!==0 && this.leaseClock.wall()>=run.expiresAt) ||
+      (run.monoDeadline!==undefined && this.leaseClock.mono()>=run.monoDeadline)
+  }
+  private leaseStillLive() {
+    if(!this.accountRun || !this.leaseExpired(this.accountRun)) return true
+    this.stopAccountAccess('lease-expired')
+    return false
+  }
+  private leaseRequestStart() { return {wall:this.leaseClock.wall(),mono:this.leaseClock.mono()} }
+  private deadline(run:AccountRun,expiresAt:number,start:{wall:number;mono:number}) {
+    if (!this.accountUsable(run) || !Number.isSafeInteger(expiresAt)) throw new Error('会话租约已失效')
+    const now=this.leaseClock.mono()
+    // Network transit consumes lease lifetime. A wall-clock rollback cannot move its earlier monotonic bound.
+    const limit=Math.min(start.mono+30_000,start.mono+expiresAt-start.wall,now+expiresAt-this.leaseClock.wall())
+    if(limit<=now || now<start.mono) throw new Error('会话租约已失效')
+    run.expiresAt=expiresAt
+    run.monoDeadline=limit
     clearTimeout(run.hardTimer)
-    run.hardTimer=setTimeout(()=>{if(this.accountRun===run)this.stopAccountAccess('lease-expired')},Math.max(0,run.expiresAt-Date.now()))
+    run.hardTimer=setTimeout(()=>{if(this.accountRun===run)this.stopAccountAccess('lease-expired')},Math.max(0,Math.floor(limit-now)))
     run.hardTimer.unref?.()
   }
   private async reviewLease(run:AccountRun) {
     if (!this.accountUsable(run)) throw new Error('当前设备不可使用此授权')
+    const start=this.leaseRequestStart()
     const result=await this.account.checkLease(run.origin,run.leaseId,run.sessionId)
     if(result.sessionId!==run.sessionId || result.controllerKey!==run.controllerKey || result.targetKey!==run.targetKey ||
        result.grantId!==run.grantId || result.permission!==run.permission) throw new Error('会话授权与设备或权限不符')
-    this.deadline(run,result.expiresAt)
+    this.deadline(run,result.expiresAt,start)
   }
   private monitorLease(run:AccountRun) {
     run.poll=setInterval(()=>{
@@ -338,10 +366,11 @@ export class RemoteAssistService {
     this.sessionGrant={permission,incoming:transferPolicy(),outgoing:transferPolicy()}
     this.setState('requesting',{sessionId,role:'controller',permission,peerDeviceCode,startedAt:Date.now()})
     try {
+      const start=this.leaseRequestStart()
       const lease=await this.account.createLease(origin,grant.grantId,sessionId,permission)
       if(this.accountRun!==run){void this.account.endLease(origin,lease.leaseId).catch(()=>{});throw new Error('连接已取消')}
       run.leaseId=lease.leaseId
-      this.deadline(run,lease.expiresAt)
+      this.deadline(run,lease.expiresAt,start)
       await this.reviewLease(run)
       this.monitorLease(run)
       this.signalingClient.sendSignal('session-request',peerDeviceCode,{sessionId,accountLeaseId:run.leaseId,permission,fromDisplayName:this.displayName,
@@ -377,6 +406,7 @@ export class RemoteAssistService {
   }
 
   public getSessionGrant(sessionId: string): SessionGrant | undefined {
+    if (!this.leaseStillLive()) return undefined
     if (sessionId !== this.state.sessionId || !this.sessionGrant) return undefined
     return structuredClone(this.sessionGrant)
   }
@@ -406,6 +436,7 @@ export class RemoteAssistService {
       return
     }
 
+    if (phase==='idle') this.manualTarget=undefined
     const previousPhase = this.state.phase
     if (phase==='awaiting-consent' && phase!==previousPhase) this.accountEpoch++
 
@@ -535,7 +566,8 @@ export class RemoteAssistService {
     targetDeviceCode: string,
     permission: RemoteAssistPermission,
     targetSafetyCode?: string,
-    grant?: SessionGrant
+    grant?: SessionGrant,
+    expectedPublicKey?:string
   ): Promise<RemoteAssistSessionStatus> {
     await this.initialize()
     if (this.state.phase !== 'idle' || this.disconnecting || this.approving) throw new Error('已有远控会话或请求正在进行')
@@ -545,6 +577,7 @@ export class RemoteAssistService {
     this.signalingClient.clearOutboundQueue()
     const formattedTarget = formatDeviceCode(targetDeviceCode)
     const sessionId = `s_${crypto.randomUUID()}`
+    this.manualTarget=expectedPublicKey?{sessionId,publicKey:expectedPublicKey}:undefined
     const nonce = crypto.randomBytes(16).toString('hex')
     const now = Date.now()
 
@@ -657,6 +690,7 @@ export class RemoteAssistService {
   }
 
   private sendNativeInput(event: RemoteAssistInputEvent): void {
+    if(!this.leaseStillLive())return
     try { this.inputHelper?.send(event) }
     catch { this.inputUnavailable() }
   }
@@ -717,7 +751,8 @@ export class RemoteAssistService {
    * 校验入站信令确实来自当前会话对端设备
    */
   private isFromCurrentPeer(envelope: RemoteAssistSignalEnvelope): boolean {
-    if (!this.state.peerDeviceCode || (this.accountRun && envelope.verifiedPeerKey!==this.accountRun.peerKey)) return false
+    const expectedKey=this.accountRun?.peerKey ?? (this.manualTarget?.sessionId===this.state.sessionId?this.manualTarget.publicKey:undefined)
+    if (!this.state.peerDeviceCode || (expectedKey && envelope.verifiedPeerKey!==expectedKey)) return false
     return normalizeDeviceCode(envelope.from) === normalizeDeviceCode(this.state.peerDeviceCode)
   }
 
@@ -787,7 +822,7 @@ export class RemoteAssistService {
   }
 
   private handleIncomingSignal(envelope: RemoteAssistSignalEnvelope): void {
-    if (this.disconnecting) return
+    if (this.disconnecting || !this.leaseStillLive()) return
     switch (envelope.type) {
       case 'account-lease-revoked': {
         const run=this.accountRun
@@ -938,6 +973,7 @@ export class RemoteAssistService {
   }
 
   public sendWebRtcSignal(type: 'offer' | 'answer' | 'ice-candidate', payload: any): void {
+    if (!this.leaseStillLive()) return
     const { peerDeviceCode, sessionId } = this.state
     if (!peerDeviceCode) {
       console.warn('[RemoteAssistService] 未指定对端设备代码，丢弃 WebRTC 信号:', type)
@@ -950,6 +986,7 @@ export class RemoteAssistService {
   }
 
   public setConnected(): void {
+    if (!this.leaseStillLive()) return
     if (this.state.phase === 'connecting') {
       this.setState('connected')
     }

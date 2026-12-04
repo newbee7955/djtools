@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS ra_audit (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ra_audit_account ON ra_audit(account_id,id DESC);
+CREATE INDEX IF NOT EXISTS ra_audit_created ON ra_audit(created_at);
 CREATE TABLE IF NOT EXISTS ra_login_failures (
   account_key text PRIMARY KEY, failures int NOT NULL DEFAULT 0,
   window_start timestamptz NOT NULL DEFAULT now(), last_failure timestamptz NOT NULL DEFAULT now(), retry_at timestamptz
@@ -84,3 +85,5 @@ CREATE OR REPLACE TRIGGER ra_account_access_changed AFTER UPDATE OF password_has
   FOR EACH ROW WHEN (OLD.password_hash IS DISTINCT FROM NEW.password_hash OR
     (NEW.disabled_at IS NOT NULL AND OLD.disabled_at IS DISTINCT FROM NEW.disabled_at))
   EXECUTE FUNCTION ra_revoke_account_access();
+
+CREATE TABLE IF NOT EXISTS ra_human_proofs (key text PRIMARY KEY, expires_at timestamptz NOT NULL);

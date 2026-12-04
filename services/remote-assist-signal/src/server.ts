@@ -4,6 +4,8 @@
  */
 
 import http from 'node:http'
+import { listenAccountAdmin } from './admin-control-socket.ts'
+import { accountAdministration } from './account/administration.ts'
 import { configuredAccounts, serveAccount } from './account/http.ts'
 import type { AccountService } from './account/service.ts'
 import crypto from 'node:crypto'
@@ -21,6 +23,7 @@ export interface SignalServerOptions {
   authToken?: string
   idleTimeoutMs?: number
   accounts?: AccountService
+  adminSocket?: string
   monitorSocket?: string
 }
 
@@ -298,6 +301,8 @@ export class SignalServer {
   private server: http.Server
   private registry = new SessionRegistry()
   private accounts?: AccountService
+  private adminSocket?: string
+  private adminControl?: http.Server
   private monitorSocket?: string
   private monitor?: http.Server
   private negotiations = new Negotiations()
@@ -314,6 +319,7 @@ export class SignalServer {
     // Desktop clients send a heartbeat every 25 seconds. Allow three missed beats plus jitter.
     this.idleTimeoutMs = options.idleTimeoutMs ?? 90_000
     this.accounts = options.accounts
+    this.adminSocket = options.adminSocket
     this.monitorSocket = options.monitorSocket
     this.turnSecret = options.turnSecret || process.env.TURN_SECRET
     this.turnHost = options.turnHost || process.env.TURN_HOST || 'turn.doujiao.dev'
@@ -553,6 +559,10 @@ export class SignalServer {
             payload:{leaseId:r.leaseId,sessionId:r.sessionId}})
       }
     })
+    if(this.adminSocket){
+      if(!this.accounts)throw Error('Account service required for account administration')
+      this.adminControl=await listenAccountAdmin(this.adminSocket,accountAdministration(this.accounts,code=>this.registry.get(code)))
+    }
     if (this.monitorSocket) {
       try {
         this.monitor = await listenMonitor(this.monitorSocket, () => ({
@@ -574,6 +584,8 @@ export class SignalServer {
 
   public stop(): Promise<void> {
     this.accounts?.stop()
+    this.adminControl?.close()
+    this.adminControl?.closeAllConnections()
     this.monitor?.close()
     this.monitor?.closeAllConnections()
     for (const conn of this.activeConnections) {
@@ -598,7 +610,7 @@ export class SignalServer {
 // 独立进程启动支持
 if (process.argv[1] && (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js'))) {
   const port = Number(process.env.PORT || 8080)
-  const server = new SignalServer({ port, accounts: configuredAccounts(), bindHost: process.env.SIGNAL_BIND_HOST, monitorSocket: process.env.SIGNAL_MONITOR_SOCKET })
+  const server = new SignalServer({ port, adminSocket:process.env.ACCOUNT_ADMIN_SOCKET, accounts: configuredAccounts(), bindHost: process.env.SIGNAL_BIND_HOST, monitorSocket: process.env.SIGNAL_MONITOR_SOCKET })
   server.start().then((p) => {
     console.log(`[SignalServer] 豆角远程协助信令服务已启动，监听端口: ${p}`)
   })

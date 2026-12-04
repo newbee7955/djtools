@@ -9,12 +9,14 @@ button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-vi
 #origin{font-family:monospace;overflow-wrap:anywhere}section{border-top:1px solid var(--line);padding-top:8px;margin-top:14px}label{display:grid;gap:4px;margin:8px 0}nav,.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.primary{background:#245bc2;color:white}
 #message{min-height:25px;color:var(--accent);overflow-wrap:anywhere}.device{padding:8px 0;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}.device span{overflow-wrap:anywhere}small{display:block;color:var(--mute)}
 </style></head><body><h1>账号与设备</h1><p>当前账号服务　<strong id="origin"></strong><small>请先核对服务地址，再输入邮箱、密码或验证码。</small></p>
-<section id="guest"><nav><button id="loginTab">登录</button><button id="registerTab">注册</button><button id="resetTab">重设密码</button></nav>
+<button id="pause">停止本机全部免确认访问</button><section id="guest"><nav><button id="loginTab">登录</button><button id="registerTab">注册</button><button id="resetTab">重设密码</button></nav>
 <h2 id="formTitle">邮箱登录</h2>
 <label>邮箱<input id="email" type="email" autocomplete="username" maxlength="254" required></label>
 <label id="inviteRow" hidden>邀请码（服务要求时填写）<input id="invite" maxlength="512" autocomplete="off"></label>
 <div id="codeRow" hidden><label>邮件验证码<input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label><button id="send">发送验证码</button></div>
 <label><span id="pwLabel">密码</span><input id="password" type="password" autocomplete="current-password" maxlength="512"></label>
+<div id="humanRow" hidden><p>本次操作需要验证。在浏览器完成后，将一次性凭证粘贴到这里，再重新提交。</p>
+<button id="openHuman">打开当前服务的验证页</button><label>人机验证凭证<input id="humanProof" maxlength="24" autocomplete="off" spellcheck="false"></label></div>
 <button class="primary" id="submit">登录</button></section>
 <section id="member" hidden><div class="actions"><strong id="user"></strong><button id="logout">退出登录</button></div>
 <h2>我的设备</h2><p id="thisDevice"></p><div class="actions"><button id="bind">将本机绑定到账号</button><button id="refresh">刷新设备列表</button></div><div id="devices"></div>
@@ -23,5 +25,5 @@ button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-vi
 <section id="access" hidden><h2>受信设备</h2><p>只向你控制的设备授权。双方登录且本机解锁时，指定设备可以直接连接所选屏幕。文件和剪贴板始终关闭。</p>
 <div id="trustList"></div><label>允许哪台设备连接本机<select id="controller"></select></label>
 <label>共享显示器<select id="display"></select></label><label>最高权限<select id="ceiling"><option value="view">仅查看</option><option value="control">查看及键鼠控制</option></select></label>
-<div class="actions"><button id="trust">授权此设备</button><button id="pause">停止本机全部免确认访问</button></div></section>
+<div class="actions"><button id="trust">授权此设备</button></div></section>
 </section><p id="message" role="status" aria-live="polite"></p></body></html>`

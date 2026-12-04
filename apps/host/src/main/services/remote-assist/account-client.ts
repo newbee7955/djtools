@@ -26,6 +26,20 @@ interface ClientOptions {
   displayName: string
   fetch?: typeof fetch
 }
+export type HumanPurpose='login'|'register'|'reset'
+export class AccountActionError extends Error {
+  readonly code:'HUMAN_REQUIRED'|'SESSION_EXPIRED'
+  readonly purpose?:HumanPurpose
+  constructor(code:'HUMAN_REQUIRED'|'SESSION_EXPIRED',purpose?:HumanPurpose) {
+    super(code==='HUMAN_REQUIRED'?'请先完成人机验证，再重试此操作':'登录已过期或已被撤销，请重新登录。')
+    this.code=code;this.purpose=purpose
+  }
+}
+function proofBody(proof?:string) {
+  if (proof===undefined || proof==='') return {}
+  if (typeof proof!=='string' || !/^[a-f0-9]{24}$/.test(proof)) throw new Error('请粘贴验证页显示的 24 位凭证')
+  return {humanProof:proof}
+}
 function validEmail(email: unknown): email is string {
   return typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
@@ -64,6 +78,11 @@ export class AccountClient {
   ensureOrigin(origin: string) {
     if (origin !== this.origin()) throw new Error('信令服务已更改，请关闭并重新打开账号窗口')
   }
+  humanUrl(origin:string,purpose:HumanPurpose) {
+    this.ensureOrigin(origin)
+    if (!origin.startsWith('https://') || !['login','register','reset'].includes(purpose)) throw new Error('验证页需要与当前服务同源的 HTTPS 地址')
+    return origin+'/v1/account/human?purpose='+purpose
+  }
   private async request(origin: string, route: string, body?: Record<string,unknown>, token?: string) {
     this.ensureOrigin(origin)
     const headers: Record<string,string> = { Accept:'application/json' }
@@ -75,8 +94,20 @@ export class AccountClient {
     })
     this.ensureOrigin(origin)
     if (!response.ok) {
-      await response.body?.cancel()
-      if (token && response.status === 401) this.options.store.clearAccountSession(origin,token)
+      const purpose:HumanPurpose|undefined = route==='login'?'login':route==='register/code'?'register':route==='reset/code'?'reset':undefined
+      if (response.status===428 && purpose) {
+        const result=await json(response)
+        this.ensureOrigin(origin)
+        if (result?.error==='HUMAN_REQUIRED') throw new AccountActionError('HUMAN_REQUIRED',purpose)
+      } else if(response.status===409 && route==='devices/bind' && body?.existingOnly===true){
+        const problem=await json(response)
+        this.ensureOrigin(origin)
+        if(problem?.error==='DEVICE_UNAVAILABLE')return {} // Concurrent removal wins. Explicit enrollment is still available.
+      } else { await response.body?.cancel() }
+      if (token && response.status === 401) {
+        this.options.store.clearAccountSession(origin,token)
+        throw new AccountActionError('SESSION_EXPIRED')
+      }
       const errors: Record<number,string> = {400:'信息格式或验证码有误',401:'登录信息无效或已过期',403:'验证码、邀请信息或操作权限无效',404:'此服务未启用该账号功能',409:'账号或设备已存在绑定',429:'操作过于频繁，请稍后再试',503:'账号或邮件服务暂不可用'}
       throw new Error(errors[response.status] || ('账号服务请求失败（HTTP ' + response.status + '）'))
     }
@@ -84,21 +115,22 @@ export class AccountClient {
     this.ensureOrigin(origin)
     return result
   }
-  async sendCode(origin: string, mode:'register'|'reset', email:string, invite?:string) {
+  async sendCode(origin: string, mode:'register'|'reset', email:string, invite?:string, humanProof?:string) {
     credentials(email)
     if (invite && (typeof invite !== 'string' || invite.length > 512)) throw new Error('无效邀请码')
-    await this.request(origin, codeMode(mode)+'/code',{email,...(mode==='register' && invite ? {invite} : {})})
+    await this.request(origin, codeMode(mode)+'/code',{email,...proofBody(humanProof),...(mode==='register' && invite ? {invite} : {})})
   }
   async complete(origin:string, mode:'register'|'reset', email:string, code:string, password:string) {
     credentials(email,password)
+    if ([...password].length<15 || Buffer.byteLength(password)>256) throw new Error('新密码至少需要 15 个字符，且不能超过 256 字节')
     if (!/^\d{6}$/.test(code)) throw new Error('请输入六位邮件验证码')
     await this.request(origin,codeMode(mode)+'/complete',{email,code,password})
   }
-  async login(origin:string,email:string,password:string) {
+  async login(origin:string,email:string,password:string,humanProof?:string) {
     credentials(email,password)
     this.ensureOrigin(origin)
     this.options.store.requireAccountEncryption()
-    const data=await this.request(origin,'login',{email,password})
+    const data=await this.request(origin,'login',{email,password,...proofBody(humanProof)})
     if (!validEmail(data.email) || !validToken(data.token)) throw new Error('账号服务返回的登录信息无效')
     this.options.store.saveAccountSession(origin,data.token)
     return data.email as string
@@ -106,7 +138,7 @@ export class AccountClient {
   private token(origin:string) {
     this.ensureOrigin(origin)
     const token=this.options.store.getAccountSession(origin)
-    if (!validToken(token)) throw new Error('请先登录')
+    if (!validToken(token)) throw new AccountActionError('SESSION_EXPIRED')
     return token
   }
   async me(origin:string):Promise<string|null> {
@@ -135,6 +167,9 @@ export class AccountClient {
           !(row.lastSeenAt===null || Number.isSafeInteger(row.lastSeenAt))) throw new Error('服务返回了无效的设备记录')
       return {deviceCode:row.deviceCode,publicKey:row.publicKey,name:row.name,kind:row.kind,online:row.online,lastSeenAt:row.lastSeenAt}
     })
+  }
+  async unbind(origin:string,publicKey:string) {
+    await this.request(origin,'devices/unbind',{publicKey},this.token(origin))
   }
   async grants(origin:string):Promise<DeviceGrant[]> {
     const {grants}=await this.request(origin,'grants',undefined,this.token(origin))
@@ -165,15 +200,15 @@ export class AccountClient {
   async resumeBinding(origin:string) {
     // Only re-prove an identity the account already owns. New bindings remain explicit.
     const identity=await this.options.store.getOrCreate()
-    if ((await this.devices(origin)).some(row=>row.publicKey===identity.publicKey && row.kind==='windows')) await this.bind(origin)
+    if ((await this.devices(origin)).some(row=>row.publicKey===identity.publicKey && row.kind==='windows')) await this.bind(origin,true)
   }
-  async bind(origin:string) {
+  async bind(origin:string,existingOnly=false) {
     const token=this.token(origin)
     const identity=await this.options.store.getOrCreate()
     const {challenge}=await this.request(origin,'devices/challenge',{},token)
     if (!validToken(challenge) || this.token(origin)!==token) throw new Error('绑定验证无效，请重试')
     const kind='windows', deviceCode=identity.deviceCode.replace(/\s/g,'')
-    const signature=identity.sign(JSON.stringify(['doujiao-account-bind-v1',challenge,deviceCode,kind]))
-    await this.request(origin,'devices/bind',{challenge,deviceCode,publicKey:identity.publicKey,signature,name:this.options.displayName,kind},token)
+    const signature=identity.sign(JSON.stringify([existingOnly?'doujiao-account-reprove-v1':'doujiao-account-bind-v1',challenge,deviceCode,kind]))
+    await this.request(origin,'devices/bind',{...(existingOnly?{existingOnly:true}:{}),challenge,deviceCode,publicKey:identity.publicKey,signature,name:this.options.displayName,kind},token)
   }
 }

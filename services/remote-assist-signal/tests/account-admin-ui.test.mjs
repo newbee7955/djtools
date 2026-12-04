@@ -1,0 +1,36 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createAdminServer} from '../src/admin-server.ts'
+import {createManagement,makeOperator} from '../src/admin-management.ts'
+test('administrator can look up an account, open its devices and confirm a destructive action in the browser',{skip:!process.env.CHROMIUM_PATH,timeout:30000},async t=>{
+ const {chromium}=await import('playwright'),id='32113421-0982-46a5-a695-fe6e4493b86e',calls=[]
+ const pass='local-test manager secret only'
+ const ops=createManagement([await makeOperator('local','manager',pass)],async(op,args)=>{
+  calls.push(op)
+  if(op==='accounts')return {rows:[{id,email:'alice@example.test',devices:1,verified_at:new Date()}]}
+  if(op==='devices')return {devices:[{name:'Lab PC',kind:'windows',device_code:'123456789',public_key:'demo',online:true}],grants:[],leases:[]}
+  return {ok:true}
+ })
+ const srv=createAdminServer(async()=>({devices:[],sessions:[]}),async()=>({rows:[]}),ops)
+ await new Promise(r=>srv.listen(0,'127.0.0.1',r));t.after(()=>srv.close())
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});t.after(()=>browser.close())
+ const p=await browser.newPage({viewport:{width:580,height:820}}),errors=[]
+ p.on('pageerror',e=>errors.push(String(e)));p.setDefaultTimeout(5000)
+ await p.goto('http://127.0.0.1:'+srv.address().port+'/manage')
+ await p.getByLabel('管理员名称').fill('local');await p.getByLabel('管理员密码',{exact:true}).fill(pass)
+ await p.getByRole('button',{name:'登录',exact:true}).click()
+ await p.getByText('alice@example.test',{exact:true}).waitFor()
+ await p.getByRole('button',{name:'设备与授权'}).click()
+ await p.getByText('Lab PC',{exact:true}).waitFor()
+ await p.getByRole('button',{name:'解绑设备'}).click()
+ assert.ok(!calls.includes('unbind'))
+ await p.getByRole('button',{name:'取消'}).click()
+ await p.getByRole('button',{name:'解绑设备'}).click()
+ await p.getByLabel('再次输入管理员密码').fill(pass);await p.getByRole('button',{name:'确认执行'}).click()
+ await p.getByText('操作已完成。',{exact:true}).waitFor()
+ assert.equal(calls.filter(op=>op==='unbind').length,1)
+ await p.getByRole('button',{name:'退出管理'}).click()
+ await p.getByRole('heading',{name:'管理员登录'}).waitFor()
+ assert.equal(await p.getByText('Lab PC',{exact:true}).count(),0)
+ assert.deepEqual(errors,[])
+})

@@ -10,15 +10,28 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
   const select = (id:string)=>el<HTMLSelectElement>(id)
   let access:{grants:{grantId:string;controllerKey:string;targetKey:string;permission:'view'|'control'}[];local:{grantId:string}[];displays:{id:string;name:string}[]}|undefined
   let ownKey='',localKey='',selectedKey=''
-  const api = (op:string, data?:unknown)=>ipcRenderer.invoke('remote-account:action',op,data)
-  let mode:'login'|'register'|'reset'='login', localCode='', selected='', busy=false
+  let humanPurpose=''
+  const clearHuman=()=>{humanPurpose='';input('humanProof').value='';show('humanRow',false)}
+  const api = async(op:string,data?:unknown)=>{
+    const result=await ipcRenderer.invoke('remote-account:action',op,data)
+    if(result?.accountError==='HUMAN_REQUIRED'){
+      humanPurpose=result.purpose;input('humanProof').value='';show('humanRow',true)
+      throw new Error('当前服务需要人机验证，请完成后重试。')
+    }
+    if(result?.accountError==='SESSION_EXPIRED'){
+      session(null);form('login')
+      throw new Error('登录已过期或被撤销，请重新登录。')
+    }
+    return result
+  }
+  let mode:'login'|'register'|'reset'='login', selected='', busy=false
   el('origin').textContent = model.origin
   function form(next:typeof mode) {
-    mode=next
+    mode=next;clearHuman()
     show('codeRow',mode!=='login'); show('inviteRow',mode==='register')
     el('formTitle').textContent={login:'邮箱登录',register:'验证邮箱并注册',reset:'用邮箱重设密码'}[mode]
     el('submit').textContent={login:'登录',register:'完成注册',reset:'重设密码'}[mode]
-    el('pwLabel').textContent=mode==='login'?'密码':'新密码'
+    el('pwLabel').textContent=mode==='login'?'密码':'新密码（至少 15 个字符，建议使用独特的长口令）'
     input('password').autocomplete=mode==='login'?'current-password':'new-password'
     input('password').value=''; input('code').value=''; input('invite').value=''
     el('message').textContent=''
@@ -41,7 +54,7 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
     const list=el('devices'); list.replaceChildren()
     selected=''; input('pair').value=''; show('connectRow',false)
     localKey=rows.find(row=>row.publicKey===ownKey)?.publicKey || ''
-    try { access=await api('access') } catch { access=undefined }
+    try { access=await api('access') } catch(error) { access=undefined; if(el('member').hidden) throw error }
     show('access',!!access)
     if(access){
       const list=el('trustList');list.replaceChildren()
@@ -77,27 +90,29 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
           selected=row.deviceCode; input('pair').value=''; el('target').textContent='连接 '+row.name; show('connectRow',true); input('pair').focus()}
         div.append(select)
       }
-      list.append(div)
+      const unbind=document.createElement('button');unbind.textContent='解绑'
+      unbind.onclick=()=>void run(async()=>{await api('unbind',{publicKey:row.publicKey});await devices();el('message').textContent='设备已解绑。'})
+      div.append(unbind);list.append(div)
     }
     el('message').textContent=''
   }
   async function status() {
     const model=await api('status'); session(model.email)
     ownKey=model.publicKey
-    localCode=String(model.deviceCode).replace(/\s/g,'')
     el('thisDevice').textContent='本机　'+model.displayName+' · '+model.deviceCode
     if (model.email) await devices()
     else el('message').textContent=''
   }
   for (const next of ['login','register','reset'] as const) button(next+'Tab').onclick=()=>form(next)
+  button('openHuman').onclick=()=>void run(async()=>{await api('human-page',{purpose:humanPurpose});el('message').textContent='在浏览器完成验证后，将凭证粘贴回来。'})
   button('send').onclick=()=>void run(async()=>{
-    await api('code',{mode,email:input('email').value.trim(),invite:input('invite').value})
+    await api('code',{mode,email:input('email').value.trim(),invite:input('invite').value,humanProof:input('humanProof').value.trim()});clearHuman()
     el('message').textContent='如果邮箱符合条件，验证码将发送至邮箱，请同时检查垃圾邮件。'
   })
   button('submit').onclick=()=>void run(async()=>{
     const email=input('email').value.trim(), password=input('password').value
     if (mode==='login') {
-      session(await api('login',{email,password})); input('password').value=''
+      session(await api('login',{email,password,humanProof:input('humanProof').value.trim()}));clearHuman(); input('password').value=''
       await status()
     } else {
       await api('complete',{mode,email,password,code:input('code').value.trim()})
@@ -109,7 +124,11 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
     el('message').textContent='已退出账号。'
   })
   button('trust').onclick=()=>void run(async()=>{await api('grant',{controllerKey:select('controller').value,displayId:select('display').value,permission:select('ceiling').value});await devices();el('message').textContent='授权已保存。'})
-  button('pause').onclick=()=>void run(async()=>{await api('pause');await devices();el('message').textContent='本机免确认访问已停止。要恢复，请重新逐台授权。'})
+  button('pause').onclick=()=>void run(async()=>{
+    await api('pause')
+    if(!el('member').hidden) { try{await devices()}catch{/* Local access was successfully disabled even if offline. */} }
+    el('message').textContent='本机免确认访问已停止。要恢复，请重新逐台授权。'
+  })
   button('oneClick').onclick=()=>void run(async()=>{
     const permission=select('permission').value
     const grant=access?.grants.find(g=>g.targetKey===selectedKey && g.controllerKey===localKey)

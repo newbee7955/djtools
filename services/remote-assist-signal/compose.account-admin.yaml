@@ -1,0 +1,14 @@
+# Combine the base, account, monitor and this overlay. This does not publish an HTTP admin port.
+services:
+  signal:
+    environment:
+      ACCOUNT_ADMIN_SOCKET: /run/account-admin/control.sock
+    volumes:
+      - ./.account-admin/run:/run/account-admin
+  admin:
+    environment:
+      ACCOUNT_ADMIN_SOCKET: /run/account-admin/control.sock
+      ACCOUNT_ADMIN_OPERATORS: /run/operators.json
+    volumes:
+      - ./.account-admin/run:/run/account-admin:ro
+      - ./.account-admin/operators.json:/run/operators.json:ro

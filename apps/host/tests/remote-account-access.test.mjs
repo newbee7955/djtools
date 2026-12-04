@@ -6,7 +6,7 @@ import { DeviceIdentityStore } from '../src/main/services/remote-assist/device-i
 import { SignalingClient } from '../src/main/services/remote-assist/signaling-client.ts'
 import { MockWebSocket, peer, other } from './remote-signaling-fixture.mjs'
 const tick=()=>new Promise(r=>setImmediate(r))
-async function setup(){
+async function setup(leaseClock){
  let ws, unlocked=true, display=true, ending=0, stopping=0,check
  const grantId=randomUUID(),leaseId=randomUUID(),sessionId='s_'+randomUUID(),origin='https://signal.test'
  const store=new DeviceIdentityStore({safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()}})
@@ -17,7 +17,7 @@ async function setup(){
  const account={origin:()=>origin,checkLease:async()=>check?check():data,endLease:async()=>{ending++},
    grants:async()=>[local],createLease:async()=>({leaseId,expiresAt:Date.now()+29000})}
  const signalingClient=new SignalingClient({signalingUrl:'wss://signal.test/v1/signal',createWebSocket:u=>ws=new MockWebSocket(u)})
- const service=new RemoteAssistService({identityStore:store,signalingClient,account,accountDesktop:{unlocked:()=>unlocked,displayAvailable:k=>display&&k==='42'},
+ const service=new RemoteAssistService({identityStore:store,signalingClient,account,leaseClock,accountDesktop:{unlocked:()=>unlocked,displayAvailable:k=>display&&k==='42'},
    inputHelper:{onUnavailable(){},async start(){},async releaseAll(){},async stop(){stopping++}}})
  service.setAccountIndicator(async()=>true)
  await service.initialize(); await signalingClient.connect()
@@ -101,4 +101,43 @@ test('remote sessions cannot create trust on the controlled PC or re-use an open
  let calls=0;h.account.createGrant=async()=>{calls++;return h.grantId}
  await assert.rejects(()=>h.service.trustController(h.origin,peer.publicKey,'control','42'))
  assert.equal(calls,0);h.close()
+})
+test('manual directory connection pins every peer signal to selected public key while typed-code connections retain existing behavior',async()=>{
+ const h=await setup()
+ const signals=[];h.service.onWebRtcSignal(e=>signals.push(e.type))
+ // Exercise the service after websocket authentication. The unit inputs model two
+ // authenticated key identities under the same short display code.
+ const wire=(key,type,sid,payload={})=>h.service.handleIncomingSignal({v:1,type,from:peer.deviceCode,verifiedPeerKey:key,timestamp:Date.now(),
+   payload:{sessionId:sid,...payload}})
+ const state=await h.service.requestSession(peer.deviceCode,'view',undefined,undefined,peer.publicKey)
+ const sid=state.sessionId
+ wire(other.publicKey,'session-response',sid,{accepted:true,permission:'view'})
+ assert.equal(h.service.getState().phase,'requesting')
+ wire(peer.publicKey,'session-response',sid,{accepted:true,permission:'view'})
+ assert.equal(h.service.getState().phase,'connecting')
+ for(const t of ['offer','answer','ice-candidate','disconnect'])wire(other.publicKey,t,sid)
+ assert.deepEqual(signals,[]);assert.equal(h.service.getState().phase,'connecting')
+ wire(peer.publicKey,'offer',sid);assert.deepEqual(signals,['offer']);await h.service.disconnect()
+ const legacy=await h.service.requestSession(peer.deviceCode,'view')
+ wire(other.publicKey,'session-response',legacy.sessionId,{accepted:true,permission:'view'})
+ assert.equal(h.service.getState().phase,'connecting')
+ await h.service.disconnect();h.close()
+})
+test('late lease reply after a wall clock rollback cannot create or revive a session past the monotonic request deadline',async()=>{
+ const wall=Date.now();let mono=100,wallNow=wall
+ const h=await setup({wall:()=>wallNow,mono:()=>mono});h.store.setLocalAccountGrants(h.origin,[h.local])
+ let release;h.changedCheck(()=>new Promise(r=>{release=r}))
+ h.incoming();await tick();mono+=30_001;wallNow-=86400000
+ release({...h.data,expiresAt:wall+29_000});await tick()
+ assert.equal(h.service.getState().phase,'idle')
+ assert.equal(h.ws.sentMessages.some(m=>m.type==='session-response'&&m.payload.accepted),false);h.close()
+})
+test('previous hard expiry wins over a late renewal even if the OS has not delivered its timeout callback',async()=>{
+ const wall=Date.now();let mono=100,wallNow=wall
+ const h=await setup({wall:()=>wallNow,mono:()=>mono});h.store.setLocalAccountGrants(h.origin,[h.local])
+ h.data.expiresAt=wall+500;h.incoming();await tick();assert.equal(h.service.getState().phase,'connecting')
+ let finish;h.changedCheck(()=>new Promise(r=>{finish=r}))
+ const run=h.service.accountRun,renew=h.service.reviewLease(run)
+ mono+=510;wallNow-=500_000;finish({...h.data,expiresAt:wall+28_000})
+ await assert.rejects(renew);h.service.setConnected();assert.equal(h.service.getState().phase,'idle');h.close()
 })

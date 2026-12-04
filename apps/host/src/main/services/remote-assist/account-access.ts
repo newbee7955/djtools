@@ -18,6 +18,7 @@ export interface AccountRun extends DeviceGrant {
   leaseId:string
   peerKey:string
   displayId?:string
+  monoDeadline?:number
   expiresAt:number
   hardTimer?:ReturnType<typeof setTimeout>
   poll?:ReturnType<typeof setInterval>

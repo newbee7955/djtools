@@ -85,6 +85,15 @@ test('bind proves possession of the existing device key for the server-issued ch
  assert.equal(body.kind,'windows')
  assert.equal(verify(null,Buffer.from(JSON.stringify(['doujiao-account-bind-v1',body.challenge,body.deviceCode,'windows'])),createPublicKey({key:Buffer.from(local.publicKey,'base64'),format:'der',type:'spki'}),Buffer.from(body.signature,'base64')),true)
 })
+test('automatic reproof uses an update-only request and a signature distinct from enrollment',async()=>{
+ const {client,calls,store}=setup(),origin=account.accountOrigin(signal),local=await store.getOrCreate()
+ await client.login(origin,'me@test.dev','password-test')
+ client.devices=async()=>[{publicKey:local.publicKey,kind:'windows'}]
+ await client.resumeBinding(origin)
+ const b=JSON.parse(calls.at(-1).body)
+ assert.equal(b.existingOnly,true)
+ assert.ok(verify(null,Buffer.from(JSON.stringify(['doujiao-account-reprove-v1',b.challenge,b.deviceCode,b.kind])),createPublicKey({key:Buffer.from(local.publicKey,'base64'),format:'der',type:'spki'}),Buffer.from(b.signature,'base64')))
+})
 test('plugin capability can only open the host account window with zero arguments',async()=>{
  const channel='plugin:remote-assist:open-account'
  assert.doesNotThrow(()=>validatePluginArguments(channel,[]))
@@ -97,4 +106,46 @@ test('plugin capability can only open the host account window with zero argument
  assert.match(win,/senderFrame !== win.webContents.mainFrame/)
  assert.match(win,/sandbox: true/)
  assert.match(win,/requestRemoteConsent/)
+})
+test('human challenge only opens the current HTTPS origin and fixed purpose, vouchers are explicit and limited to login or verification code requests',async()=>{
+ const {client,d,calls}=setup(), origin=account.accountOrigin(signal)
+ assert.equal(typeof client.humanUrl,'function')
+ assert.equal(client.humanUrl(origin,'register'),origin+'/v1/account/human?purpose=register')
+ assert.throws(()=>client.humanUrl(origin,'https://other.test'))
+ assert.throws(()=>client.humanUrl('https://other.test','login'))
+ const previous=d.fetch;d.fetch=async()=>Response.json({error:'HUMAN_REQUIRED',url:'https://never.test'},{status:428})
+ await assert.rejects(()=>client.login(origin,'me@test.dev','password'),e=>e.code==='HUMAN_REQUIRED' && e.purpose==='login')
+ await assert.rejects(()=>client.sendCode(origin,'reset','me@test.dev'),e=>e.code==='HUMAN_REQUIRED' && e.purpose==='reset')
+ d.fetch=previous
+ await assert.rejects(()=>client.login(origin,'me@test.dev','password','bogus-voucher'))
+ const humanProof='a'.repeat(24)
+ await client.login(origin,'me@test.dev','password',humanProof)
+ await client.sendCode(origin,'register','me@test.dev','invite',humanProof)
+ assert.equal(JSON.parse(calls.at(-1).body).humanProof,humanProof)
+ assert.equal(JSON.parse(calls.at(-2).body).humanProof,humanProof)
+ d.getSignalUrl=()=>'ws://127.0.0.1'
+ assert.throws(()=>client.humanUrl('http://127.0.0.1','login'))
+})
+test('unbind uses the exact selected public key and expired authenticated sessions report a distinct result',async()=>{
+ const {client,d,calls}=setup(),origin=account.accountOrigin(signal)
+ await client.login(origin,'me@test.dev','password')
+ const key=(await d.store.getOrCreate()).publicKey
+ await client.unbind(origin,key)
+ assert.equal(calls.at(-1).url,origin+'/v1/account/devices/unbind')
+ assert.deepEqual(JSON.parse(calls.at(-1).body),{publicKey:key})
+ d.fetch=async()=>new Response(null,{status:401})
+ await assert.rejects(()=>client.devices(origin),e=>e.code==='SESSION_EXPIRED')
+ assert.equal(await client.me(origin),null)
+})
+test('new passwords need fifteen Unicode characters while existing shorter passwords may still login',async()=>{
+ const {client,calls}=setup(),origin=account.accountOrigin(signal)
+ await assert.rejects(()=>client.complete(origin,'register','me@test.dev','123456','short'),/15/)
+ assert.equal(calls.length,0)
+ await client.login(origin,'me@test.dev','legacy')
+ await client.complete(origin,'reset','me@test.dev','123456','长'.repeat(15))
+ assert.equal(calls.length,2)
+})
+import { remoteAccountHtml } from '../src/main/container/remote-account-html.ts'
+test('local pause remains available when sign-in or the account service is unavailable',()=>{
+ assert.ok(remoteAccountHtml.indexOf('id="pause"')<remoteAccountHtml.indexOf('id="guest"'))
 })

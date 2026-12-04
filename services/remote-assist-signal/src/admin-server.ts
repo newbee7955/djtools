@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { readTurnSessions, type TurnSnapshot } from './turn-monitor.ts'
+import { viaAccountSocket } from './admin-control-socket.ts'
+import { createManagement, readOperators } from './admin-management.ts'
 import type { SignalSnapshot } from './monitor.ts'
 
 export function readSignal(socketPath: string): Promise<SignalSnapshot> {
@@ -27,10 +29,13 @@ export function readSignal(socketPath: string): Promise<SignalSnapshot> {
   })
 }
 
-export function createAdminServer(signal: () => Promise<SignalSnapshot>, turn: () => Promise<TurnSnapshot>) {
+export function createAdminServer(signal: () => Promise<SignalSnapshot>, turn: () => Promise<TurnSnapshot>, management?: ReturnType<typeof createManagement>) {
   const assets = new Map([
     ['/', ['index.html', 'text/html']],
     ['/admin.css', ['admin.css', 'text/css']],
+    ['/manage', ['manage.html', 'text/html']],
+    ['/manage.js', ['manage.js','text/javascript']],
+    ['/manage.css', ['manage.css','text/css']],
     ['/admin.js', ['admin.js', 'text/javascript']]
   ].map(([url, [file, type]]) => [url, { type, bytes: readFileSync(new URL('./admin/' + file, import.meta.url)) }] as const))
   async function collect() {
@@ -55,6 +60,11 @@ export function createAdminServer(signal: () => Promise<SignalSnapshot>, turn: (
       res.writeHead(403).end()
       return
     }
+    if (req.url?.startsWith('/api/admin/')) {
+      if (!management) {res.writeHead(404).end();return}
+      await management(req,res)
+      return
+    }
     if (req.method !== 'GET') { res.writeHead(405).end(); return }
     if (req.url === '/api/status') {
       if (req.headers['x-doujiao-monitor'] !== '1') { res.writeHead(403).end(); return }
@@ -71,18 +81,21 @@ export function createAdminServer(signal: () => Promise<SignalSnapshot>, turn: (
   })
 }
 
-export function createConfiguredAdmin(signal: () => Promise<SignalSnapshot>, passwordFile: string | undefined, port: number) {
+export function createConfiguredAdmin(signal: () => Promise<SignalSnapshot>, passwordFile: string | undefined, port: number, management?: ReturnType<typeof createManagement>) {
   return createAdminServer(signal, async () => {
     if (!passwordFile) throw new Error('TURN monitoring not configured')
     const password = (await readFile(passwordFile, 'utf8')).trim()
     return readTurnSessions(password, port)
-  })
+  }, management)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const socket = process.env.SIGNAL_MONITOR_SOCKET
   if (!socket) throw new Error('SIGNAL_MONITOR_SOCKET is required')
+  const file=process.env.ACCOUNT_ADMIN_OPERATORS, control=process.env.ACCOUNT_ADMIN_SOCKET
+  if(!!file!==!!control)throw Error('Both ACCOUNT_ADMIN_OPERATORS and ACCOUNT_ADMIN_SOCKET are required')
+  const management=file&&control?createManagement(readOperators(file),viaAccountSocket(control)):undefined
   const server = createConfiguredAdmin(() => readSignal(socket),
-    process.env.TURN_CLI_PASSWORD_FILE, Number(process.env.TURN_CLI_PORT || 5766))
+    process.env.TURN_CLI_PASSWORD_FILE, Number(process.env.TURN_CLI_PORT || 5766),management)
   server.listen(Number(process.env.ADMIN_PORT || 18081), '127.0.0.1')
 }
