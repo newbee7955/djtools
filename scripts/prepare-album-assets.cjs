@@ -16,6 +16,11 @@ function fetchAsset(name,url,sha) {
 function copy(pkg,src,name=path.basename(src)){
   fs.copyFileSync(path.resolve(__dirname,'../node_modules',pkg,src),path.join(dir,name))
 }
+copy('tesseract.js','dist/worker.min.js','ocr-worker.js')
+copy('tesseract.js','LICENSE.md','ocr-license.txt')
+copy('tesseract.js-core','LICENSE','ocr-core-license.txt')
+copy('tesseract.js-core','tesseract-core-simd-lstm.wasm.js')
+for(const lang of ['chi_sim','eng']) copy('@tesseract.js-data/'+lang,'4.0.0_best_int/'+lang+'.traineddata.gz')
 const retrieval='@mediapipe/tasks-retrieval'
 for (const ext of ['js','wasm']) copy(retrieval,'wasm/retrieval_wasm_internal.'+ext)
 for (const file of ['LICENSE','NOTICE']) copy(retrieval,file,'mediapipe-'+file+'.txt')

@@ -5,6 +5,7 @@ import { embed, imageBytes, stopModel } from '../lib/visual'
 import { createThumbnail } from '../lib/thumbnail-cache'
 import { useFeatureIndex } from '../lib/use-feature-index'
 import { PhotoThumbnail } from './PhotoThumbnail'
+import { Organize } from './Organize'
 import './discover.css'
 
 export interface Library {
@@ -31,6 +32,7 @@ type Panel = { reference?:PhotoItem }
 export function Discover(props:Library & {open:Panel|null, close:()=>void}) {
   const {photos,scope,open,people,view,close} = props
   const index = useFeatureIndex('vision-v1:'+scope,photos,async p=>embed(await imageBytes(p.thumbnailUrl||p.dataUrl!)))
+  const [tab,setTab] = useState('搜图')
   const [input,setInput] = useState('')
   const [query,setQuery] = useState<Query>()
   const [busy,setBusy] = useState(false)
@@ -58,7 +60,7 @@ export function Discover(props:Library & {open:Panel|null, close:()=>void}) {
     } catch(e){if(token.current===current) setError(String(e))}
     finally {if(token.current===current) setBusy(false)}
   }
-  useEffect(()=>{if(open?.reference) void search(open.reference)},[open])
+  useEffect(()=>{if(open?.reference){setTab('搜图');void search(open.reference)}},[open])
   useEffect(()=>()=>{token.current++;stopModel()},[])
   const list = useMemo(()=>{
     if(!open || !query) return []
@@ -77,6 +79,12 @@ export function Discover(props:Library & {open:Panel|null, close:()=>void}) {
     </header>
     <div className="mx-auto max-w-6xl px-6 py-5 space-y-4">
       {index.error && <p role="alert">索引已暂停，继续索引可重试。{index.error}</p>}
+      <nav className="flex flex-wrap gap-2">
+        {['搜图','重复与优选','场景','照片文字','多人合照'].map(name=>
+          <button key={name} className={'chip '+(name===tab?'primary':'')} onClick={()=>{setTab(name);if(name==='场景') index.run(true)}}>{name}</button>)}
+      </nav>
+      <Organize library={props} tab={tab} index={index}/>
+      {tab==='搜图' && <>
       <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();void search()}}
         onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(e.dataTransfer.files[0]) void search(undefined,e.dataTransfer.files[0])}}>
         <input type="search" className="min-w-44 flex-1" placeholder="描述画面，比如 2025 年海边的日落" value={input} onChange={e=>setInput(e.target.value)}/>
@@ -90,6 +98,7 @@ export function Discover(props:Library & {open:Panel|null, close:()=>void}) {
         {index.running && index.count<photos.length && <p>后台处理中，未生成缩略图的照片会稍后加入。可随时返回相册。</p>}
       </div>
       <Grid photos={list} view={view}/>
+      </>}
     </div>
   </section>
 }
