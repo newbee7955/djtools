@@ -8,6 +8,7 @@ export interface RegisteredDevice {
   publicKey?: string
   socket: any
   registeredAt: number
+  lastSeenAt: number
 }
 
 export class SessionRegistry {
@@ -15,12 +16,14 @@ export class SessionRegistry {
 
   public register(deviceCode: string, socket: any, displayName?: string, publicKey?: string): void {
     const clean = deviceCode.replace(/\s+/g, '')
+    const now = Date.now()
     this.devices.set(clean, {
       deviceCode,
       displayName,
       publicKey,
       socket,
-      registeredAt: Date.now()
+      registeredAt: now,
+      lastSeenAt: now
     })
   }
 
@@ -46,6 +49,13 @@ export class SessionRegistry {
   public get(deviceCode: string): RegisteredDevice | undefined {
     const clean = deviceCode.replace(/\s+/g, '')
     return this.devices.get(clean)
+  }
+
+  public snapshot() {
+    return Array.from(this.devices, ([code, { displayName, registeredAt, lastSeenAt }]) => ({
+      code, name: (displayName || '').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '').trim(),
+      registeredAt, lastSeenAt
+    }))
   }
 
   public get count(): number {

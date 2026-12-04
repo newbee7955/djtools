@@ -33,6 +33,39 @@ location /v1/signal {
 
 `/health` 的 `onlineDevices` 统计当前已注册的设备码。同一设备码重新连接时只计一次。连接正常关闭时立即注销。异常断网时，连续 90 秒未收到该连接的任何数据就注销，期间统计可能滞后。桌面端默认每 25 秒发送一次心跳。
 
+## 可选的只读连接后台
+
+后台使用 SSH 本地转发。信令进程只在专用 Unix 套接字输出设备和协商状态，独立后台通过回环连接读取 [Coturn 的 ps 统计](https://github.com/coturn/coturn/blob/master/src/apps/relay/turn_admin_server.c)。浏览器不接触 Coturn 管理密码，后台不保存历史、配对码、SDP、IP 地址或远控内容。默认部署不开启后台。
+
+以下首次安装步骤适用于 Linux Docker Compose 和 Coturn 4.18。先按上文准备 TURN 环境变量。以管理员身份在本目录执行，已有配置不要重复初始化。更新容器会让设备重连，并中断已有中继。
+
+```sh
+set -eu
+umask 077
+mkdir .monitor
+install -d -m 700 -o 1000 -g 1000 .monitor/run
+openssl rand -hex 32 > .monitor/turn-cli-password
+sed '/^no-cli$/d' coturn/turnserver.conf > .monitor/turnserver.conf
+printf '\ncli\ncli-ip=127.0.0.1\ncli-port=5766\ncli-password=' >> .monitor/turnserver.conf
+cat .monitor/turn-cli-password >> .monitor/turnserver.conf
+chown 1000:1000 .monitor/turn-cli-password
+chown 65534:65534 .monitor/turnserver.conf
+chmod 400 .monitor/turn-cli-password .monitor/turnserver.conf
+docker compose -f docker-compose.yml -f compose.monitor.yaml up -d --build
+```
+
+示例假定 Coturn 容器进程 UID 为 65534，部署前按实际 UID 调整文件所有者。后续更新继续带上两个 Compose 文件。禁止将 18081 或 5766 暴露到公网，禁止将它们加入公开的反代。回环访问依赖服务器和管理电脑上的本地账号可信，无额外网页登录。在管理电脑运行以下命令并保持终端打开，将 user@server 换成 SSH 登录地址。
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18081:127.0.0.1:18081 user@server
+```
+
+浏览器打开 [连接概览](http://127.0.0.1:18081/)。关闭 SSH 进程即可断开本机入口。后台每 5 秒读取一次当前数据，可暂停或手动刷新。某个数据源失败时，该栏会标明不可用。
+
+- **在线设备**按已验证注册的设备码去重。名称由客户端提供，最近活动按收到数据的时间计算。
+- **协助会话**显示已转发的请求和应答。等待确认最长 60 秒，接受后等待应答最长 30 秒。已交换应答的记录在正常断开、任一设备注销或发起方新请求时移除。服务重启或信令重连后无法重建先前协商，缺失断开信令也可能保留旧记录。实际画面和直连状态请看客户端诊断。
+- **TURN 分配**显示 Coturn 上的分配及服务器侧收发量、速率。客户端可以预分配多个候选，不能据此判定某次协助是否最终选用中继。接入协议指客户端连到 Coturn 的传输协议。明细被截断时显示总条数并隐藏合计速率。
+
 ## 本机验证
 
 仓库根目录运行 `npm test --workspace @doujiao/remote-assist-signal`。回环服务测试使用临时端口和临时密钥。两端的自动 ICE 模式同时收集直连和中继候选。诊断时设置 `DOUJIAO_REMOTE_ICE_MODE=direct-only` 或 `relay-only` 可仅测试指定路径。

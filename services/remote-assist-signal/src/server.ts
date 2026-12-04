@@ -6,6 +6,7 @@
 import http from 'node:http'
 import crypto from 'node:crypto'
 import { SessionRegistry } from './session-registry.ts'
+import { listenMonitor, Negotiations } from './monitor.ts'
 import { generateTurnCredentials } from './turn-credentials.ts'
 import { normalizeDeviceCode, verifyRegisterIdentity } from './identity.ts'
 import { PEER_SIGNALS, verifyPeerMessage } from './wire-auth.ts'
@@ -17,6 +18,7 @@ export interface SignalServerOptions {
   turnHost?: string
   authToken?: string
   idleTimeoutMs?: number
+  monitorSocket?: string
 }
 
 /** 单帧/单消息最大字节数，防止内存耗尽型 DoS */
@@ -292,6 +294,9 @@ export class SignalServer {
   private challenges = new WeakMap<WebSocketConnection, { nonce: string; expiresAt: number }>()
   private server: http.Server
   private registry = new SessionRegistry()
+  private monitorSocket?: string
+  private monitor?: http.Server
+  private negotiations = new Negotiations()
   private port: number
   private turnSecret?: string
   private turnHost: string
@@ -304,6 +309,7 @@ export class SignalServer {
     this.port = options.port !== undefined ? options.port : 8080
     // Desktop clients send a heartbeat every 25 seconds. Allow three missed beats plus jitter.
     this.idleTimeoutMs = options.idleTimeoutMs ?? 90_000
+    this.monitorSocket = options.monitorSocket
     this.turnSecret = options.turnSecret || process.env.TURN_SECRET
     this.turnHost = options.turnHost || process.env.TURN_HOST || 'turn.doujiao.dev'
     this.authToken = options.authToken || process.env.SIGNAL_AUTH_TOKEN || process.env.AUTH_TOKEN
@@ -376,18 +382,23 @@ export class SignalServer {
       // Only incoming traffic counts. Native WebSocket pings never reach onMessage,
       // and outbound signaling must not keep an unreachable device registered.
       let idle: NodeJS.Timeout | undefined
-      const received = () => idle?.refresh()
+      let registration: ReturnType<SessionRegistry['getBySocket']>
+      const received = () => {
+        idle?.refresh()
+        if (registration) registration.lastSeenAt = Date.now()
+      }
       conn.onClose(() => {
         clearTimeout(deadline)
         clearTimeout(idle)
         socket.off('data', received)
         this.activeConnections.delete(conn)
-        this.registry.unregisterBySocket(conn)
+        const code = this.registry.unregisterBySocket(conn)
+        if (code && this.monitorSocket) this.negotiations.remove(code)
       })
 
       conn.onMessage((msg) => {
         this.handleMessage(conn, msg)
-        if (!idle && this.registry.getBySocket(conn)) {
+        if (!idle && (registration = this.registry.getBySocket(conn))) {
           clearTimeout(deadline)
           idle = setTimeout(() => conn.close(), this.idleTimeoutMs)
           idle.unref()
@@ -515,9 +526,17 @@ export class SignalServer {
 
     // 转发信令到目标设备
     destination.socket.send({ v: 1, type, from, to, timestamp: msg.timestamp, payload: msg.payload, sig: msg.sig, publicKey: boundDevice.publicKey })
+    if (this.monitorSocket && this.registry.get(to) === destination) {
+      this.negotiations.observe(type, from, to, msg.payload)
+    }
   }
 
-  public start(): Promise<number> {
+  public async start(): Promise<number> {
+    if (this.monitorSocket) {
+      this.monitor = await listenMonitor(this.monitorSocket, () => ({
+        devices: this.registry.snapshot(), sessions: this.negotiations.list(), idleTimeoutMs: this.idleTimeoutMs
+      }))
+    }
     return new Promise((resolve) => {
       this.server.listen(this.port, this.bindHost, () => {
         const addr = this.server.address() as any
@@ -528,6 +547,8 @@ export class SignalServer {
   }
 
   public stop(): Promise<void> {
+    this.monitor?.close()
+    this.monitor?.closeAllConnections()
     for (const conn of this.activeConnections) {
       conn.close()
     }
@@ -550,7 +571,7 @@ export class SignalServer {
 // 独立进程启动支持
 if (process.argv[1] && (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js'))) {
   const port = Number(process.env.PORT || 8080)
-  const server = new SignalServer({ port, bindHost: process.env.SIGNAL_BIND_HOST })
+  const server = new SignalServer({ port, bindHost: process.env.SIGNAL_BIND_HOST, monitorSocket: process.env.SIGNAL_MONITOR_SOCKET })
   server.start().then((p) => {
     console.log(`[SignalServer] 豆角远程协助信令服务已启动，监听端口: ${p}`)
   })

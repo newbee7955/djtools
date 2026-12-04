@@ -3,6 +3,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { SignalServer, WebSocketConnection } from '../src/server.ts'
 import { generateTurnCredentials } from '../src/turn-credentials.ts'
 import { deriveDeviceCodeFromPublicKey } from '../src/identity.ts'
@@ -211,6 +214,55 @@ test('SignalServer: health expires a silent registration while a client sending 
   clearInterval(heartbeat)
   await new Promise(resolve => setTimeout(resolve, 800))
   assert.equal(await count(), 0)
+})
+
+test('private monitor follows signed sessions, activity and replacement without exposing credentials', { timeout: 6000 }, async t => {
+  const id = crypto.randomUUID()
+  const socketPath = process.platform === 'win32' ? '//./pipe/' + id : path.join(os.tmpdir(), id + '.sock')
+  const server = new SignalServer({ port: 0, monitorSocket: socketPath, turnSecret: 'private-test' })
+  const port = await server.start()
+  t.after(() => server.stop())
+  const snapshot = () => new Promise((resolve, reject) => {
+    http.get({ socketPath, path: '/', agent: false }, res => {
+      let body = ''
+      res.on('data', chunk => { body += chunk })
+      res.on('end', () => resolve(JSON.parse(body)))
+    }).on('error', reject)
+  })
+  const a = createIdentity(), b = createIdentity()
+  async function register(identity) {
+    const client = createTestClient(identity, port)
+    await client.connect()
+    assert.equal((await client.waitForNextMessage()).type, 'registered')
+    return client
+  }
+  const alice = await register(a), bob = await register(b)
+  assert.equal((await fetch('http://127.0.0.1:' + port + '/api/status')).status, 404)
+  assert.equal((await snapshot()).devices.length, 2)
+  const msg = { sessionId: 'private_id', pairingProof: 'confidential', permission: 'control' }
+  const send = async (type, reverse, extra = {}) => {
+    const target = reverse ? a : b
+    ;(reverse ? bob : alice).send({ type, to: target.deviceCode, payload: { ...msg, ...extra } })
+    assert.equal((await (reverse ? alice : bob).waitForNextMessage()).type, type)
+    return snapshot()
+  }
+  assert.equal((await send('session-request', false)).sessions[0].phase, 'pending')
+  assert.equal((await send('session-response', true, { accepted: false })).sessions.length, 0)
+  await send('session-request', false)
+  assert.equal((await send('session-response', true, { accepted: true, permission: 'view' })).sessions[0].permission, 'view')
+  const state = await send('answer', true, { sdp: 'confidential' })
+  assert.equal(state.sessions[0].phase, 'answered')
+  assert.doesNotMatch(JSON.stringify(state), /private|confidential|publicKey|socket|credential|pairing|sdp/i)
+  assert.equal((await send('disconnect', false)).sessions.length, 0)
+  await send('session-request', false)
+  await register(b)
+  alice.send({ type: 'ping' })
+  await alice.waitForNextMessage()
+  const last = await snapshot()
+  assert.equal(last.devices.length, 2)
+  assert.equal(last.sessions.length, 0)
+  const device = last.devices.find(d => d.code === a.deviceCode.replaceAll(' ', ''))
+  assert.ok(device.lastSeenAt > device.registeredAt)
 })
 
 test('SignalServer: registers two clients and forwards session envelopes', async () => {

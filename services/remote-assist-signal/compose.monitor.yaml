@@ -1,0 +1,28 @@
+# Linux only. Use alongside docker-compose.yml, not as a standalone stack.
+services:
+  signal:
+    user: "1000:1000"
+    environment:
+      SIGNAL_MONITOR_SOCKET: /run/doujiao/signal.sock
+    volumes:
+      - ./.monitor/run:/run/doujiao
+  admin:
+    build: .
+    user: "1000:1000"
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["node", "src/admin-server.ts"]
+    environment:
+      SIGNAL_MONITOR_SOCKET: /run/doujiao/signal.sock
+      TURN_CLI_PASSWORD_FILE: /run/turn-cli-password
+      TURN_CLI_PORT: "5766"
+      ADMIN_PORT: "18081"
+    volumes:
+      - ./.monitor/run:/run/doujiao:ro
+      - ./.monitor/turn-cli-password:/run/turn-cli-password:ro
+  coturn:
+    volumes:
+      - ./.monitor/turnserver.conf:/etc/coturn/turnserver.conf:ro
