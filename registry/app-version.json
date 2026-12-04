@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.3.2/djtools-Setup-1.3.2.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.3.3/djtools-Setup-1.3.3.exe"
   ],
-  "version": "1.3.2",
+  "version": "1.3.3",
   "releaseDate": "2026-12-04",
   "productName": "豆角工具箱",
-  "changelog": "时光相册 1.7.2 的搜图模型和中英文识字语言包改为按需下载，安装包不再包含这三份文件。人脸模型继续内置。\n可在「应用设置 → 相册模型」查看进度、暂停续传、校验修复、删除或导入离线 ZIP 包。照片与索引留在本机。\n自建远程协助新增可选的只读后台，可通过 SSH 隧道查看设备、协助协商与 TURN 分配。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.3.2/djtools-Setup-1.3.2.exe",
-  "size": 186397361,
-  "sha256": "be23fde1d41d0fe2240a387dd4ae17b48ca77483b4df648049082a63d874305d",
-  "signature": "5mJ1vzfMeTeYU8bH+0U1wZvsz6vc+7GcftQPSEQnrG33kqI0PMhk7uM80AQJjioxs0Ik05Xwvq8pTkYjIHLTAA=="
+  "changelog": "远程协助 1.1.1 支持 Android 控制端输入中文和表情，配合 Android 0.10.0 优先尝试 P2P 直连，失败后自动使用 TURN 重试。线路以 WebRTC 实际选中的连接为准。\n本机一次性配对码在页面内显示，支持倒计时和刷新。信令设置可在当前页面展开，优化了远程协助授权和确认窗口。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.3.3/djtools-Setup-1.3.3.exe",
+  "size": 186391315,
+  "sha256": "118f0d95be4cde4ca9aab3d4cafcb8997d7e1069024427f5be79b514f28168de",
+  "signature": "etcmXvyHHaXZpUqBuVJ/+KaGznni6jE8GR/XL804uHXisdh23qNpDEdx94s3iO/oPV0+6Nwssh0ZoT0IMvH0Cg=="
 }
