@@ -9,6 +9,7 @@ interface StorageSourceModalProps {
   onClose: () => void
   currentSource: AlbumSource
   localDirectory: string
+  selectingDirectory: boolean
   onSelectLocalDirectory: () => Promise<void>
   onOpenLocalDirectory: () => Promise<void>
   onSwitchToLocal: () => Promise<void>
@@ -20,6 +21,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
   onClose,
   currentSource,
   localDirectory,
+  selectingDirectory,
   onSelectLocalDirectory,
   onOpenLocalDirectory,
   onSwitchToLocal,
@@ -291,10 +293,11 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                 <div className="flex items-center gap-3 pt-1">
                   <button
                     onClick={onSelectLocalDirectory}
+                    disabled={selectingDirectory}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 transition-colors shadow-sm"
                   >
                     <span>📁</span>
-                    <span>选择新文件夹</span>
+                    <span>{selectingDirectory ? '正在连接目录…' : '选择新文件夹'}</span>
                   </button>
                   <button
                     onClick={onOpenLocalDirectory}

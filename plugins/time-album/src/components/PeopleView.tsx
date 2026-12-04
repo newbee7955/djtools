@@ -9,7 +9,7 @@ import {
   addPhotoToPerson,
   getStoredPeople
 } from '../lib/people-store'
-import { getThumbnail } from '../lib/thumbnail-cache'
+import { PhotoThumbnail } from './PhotoThumbnail'
 import { IdleClusterService, IdleClusterState } from '../lib/idle-cluster-service'
 import { reconcilePeopleForPhotos } from '../lib/album-source-change'
 
@@ -17,52 +17,8 @@ const FaceModelModal = React.lazy(() =>
   import('./FaceModelModal').then((m) => ({ default: m.FaceModelModal }))
 )
 
-/**
- * Avatar Thumbnail that gracefully falls back to IndexedDB cache or workspace
- */
-const PersonAvatarThumb: React.FC<{
-  photo?: PhotoItem | null
-  name: string
-  className?: string
-}> = ({ photo, name, className = 'w-full h-full object-cover transition-transform duration-300 group-hover:scale-105' }) => {
-  const [url, setUrl] = useState<string | null>(photo?.thumbnailUrl || photo?.dataUrl || null)
-
-  React.useEffect(() => {
-    if (photo?.thumbnailUrl || photo?.dataUrl) {
-      setUrl(photo.thumbnailUrl || photo.dataUrl || null)
-      return
-    }
-    if (!photo) {
-      setUrl(null)
-      return
-    }
-    let isMounted = true
-    getThumbnail(photo.relativePath).then(async (t) => {
-      if (!isMounted) return
-      if (t) {
-        setUrl(t)
-        return
-      }
-      const sdk = (window as any).doujiaoSDK
-      if (sdk?.workspace) {
-        try {
-          const fileData = await sdk.workspace.readFile(photo.relativePath, 'time-album')
-          if (isMounted && fileData) setUrl(fileData)
-        } catch {}
-      }
-    })
-    return () => {
-      isMounted = false
-    }
-  }, [photo])
-
-  if (url) {
-    return <img src={url} alt={name} className={className} />
-  }
-  return <span className="text-3xl opacity-50 select-none">👤</span>
-}
-
 interface PeopleViewProps {
+  scanIncomplete?: boolean
   people: PersonProfile[]
   photos: PhotoItem[]
   idleState?: IdleClusterState
@@ -73,6 +29,7 @@ interface PeopleViewProps {
 }
 
 export const PeopleView: React.FC<PeopleViewProps> = ({
+  scanIncomplete,
   people,
   photos,
   idleState,
@@ -190,7 +147,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
 
   // Auto reconcile: if any people have photoIds that do not belong to current photo pool, prune or clear them
   React.useEffect(() => {
-    if (photos.length === 0 || people.length === 0) return
+    if (scanIncomplete || photos.length === 0 || people.length === 0) return
     const currentPhotoIdSet = new Set(photos.map((p) => p.id))
     const hasStale = people.some(
       (p) => p.photoIds.length > 0 && !p.photoIds.some((id) => currentPhotoIdSet.has(id))
@@ -202,7 +159,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
         onToast('已自动清理上一数据源遗留的人物分类')
       }
     }
-  }, [photos, people, onUpdatePeople, onToast])
+  }, [scanIncomplete, photos, people, onUpdatePeople, onToast])
 
 
   // Photos tagged with "人像" that are not yet assigned to ANY person
@@ -328,14 +285,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             {/* Avatar */}
             <div className="w-14 h-14 rounded-full overflow-hidden bg-primary/10 border-2 border-primary/30 flex items-center justify-center flex-shrink-0 shadow-sm">
               {currentPerson.avatarPhotoId && photoMap.get(currentPerson.avatarPhotoId) ? (
-                <img
-                  src={
-                    photoMap.get(currentPerson.avatarPhotoId)?.thumbnailUrl ||
-                    photoMap.get(currentPerson.avatarPhotoId)?.dataUrl
-                  }
-                  alt={currentPerson.name}
-                  className="w-full h-full object-cover"
-                />
+                <PhotoThumbnail photo={photoMap.get(currentPerson.avatarPhotoId)!} alt={currentPerson.name} />
               ) : (
                 <span className="text-2xl">👤</span>
               )}
@@ -458,13 +408,9 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                   key={photo.id}
                   className="group relative rounded-xl overflow-hidden aspect-square bg-muted/40 border border-border/40 shadow-xs hover:shadow-md transition-all duration-200"
                 >
-                  <img
-                    src={photo.thumbnailUrl || photo.dataUrl}
-                    alt={photo.name}
-                    loading="lazy"
-                    onClick={() => onSelectPhoto(photo)}
-                    className="w-full h-full object-cover cursor-pointer transition-transform duration-300 group-hover:scale-105"
-                  />
+                  <div className="h-full cursor-pointer" onClick={() => onSelectPhoto(photo)}>
+                    <PhotoThumbnail photo={photo} />
+                  </div>
 
                   {/* Avatar badge */}
                   {isAvatar && (
@@ -563,11 +509,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           : 'border-border/60 hover:border-primary/50'
                       }`}
                     >
-                      <img
-                        src={photo.thumbnailUrl || photo.dataUrl}
-                        alt={photo.name}
-                        className="w-full h-full object-cover"
-                      />
+                      <PhotoThumbnail photo={photo} />
                       {isAlreadyIn && (
                         <div className="absolute inset-0 bg-black/60 flex items-center justify-center text-[10px] font-medium text-white">
                           已添加
@@ -944,7 +886,9 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               >
                 {/* Avatar Circle */}
                 <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden bg-primary/10 border-2 border-border group-hover:border-primary/60 transition-all flex items-center justify-center shadow-inner mb-3">
-                  <PersonAvatarThumb photo={avatarPhoto} name={person.name} />
+                  {avatarPhoto ? <PhotoThumbnail photo={avatarPhoto} alt={person.name} /> : (
+                    <span className="text-3xl opacity-50 select-none">👤</span>
+                  )}
                 </div>
 
                 {/* Name */}

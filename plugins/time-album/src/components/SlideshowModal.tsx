@@ -1,30 +1,36 @@
 import React, { useEffect, useState } from 'react'
 import { PhotoItem } from '../types/album'
+import { PhotoThumbnail } from './PhotoThumbnail'
 
 interface SlideshowModalProps {
   photos: PhotoItem[]
+  livePhotos: PhotoItem[]
   onClose: () => void
 }
 
 export const SlideshowModal: React.FC<SlideshowModalProps> = ({
   photos,
+  livePhotos,
   onClose
 }) => {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(true)
   const [intervalSec, setIntervalSec] = useState(5)
 
-  const currentPhoto = photos[currentIndex]
+  // Keep the user's slideshow order, but show previews as they arrive.
+  const currentPhoto = livePhotos.find(p => p.id === photos[currentIndex]?.id) ?? photos[currentIndex]
+  const src = currentPhoto?.dataUrl || currentPhoto?.thumbnailUrl
+  const waiting = !src && !currentPhoto?.previewFailed
 
   // Slideshow auto-advance timer
   useEffect(() => {
-    if (!isPlaying || photos.length <= 1) return
+    if (!isPlaying || waiting || photos.length <= 1) return
     const timer = setInterval(() => {
       setCurrentIndex(prev => (prev + 1) % photos.length)
     }, intervalSec * 1000)
 
     return () => clearInterval(timer)
-  }, [isPlaying, intervalSec, photos.length])
+  }, [isPlaying, intervalSec, photos.length, waiting, currentIndex])
 
   // Keyboard navigation
   useEffect(() => {
@@ -51,7 +57,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
       <div
         className="absolute inset-0 opacity-20 blur-3xl scale-125 transition-all duration-1000"
         style={{
-          backgroundImage: `url(${currentPhoto.dataUrl || currentPhoto.thumbnailUrl})`,
+          backgroundImage: src ? `url(${src})` : undefined,
           backgroundPosition: 'center',
           backgroundSize: 'cover'
         }}
@@ -59,12 +65,14 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
 
       {/* Main Slide with Ken Burns animation */}
       <div className="relative flex-1 flex items-center justify-center overflow-hidden p-6">
-        <img
-          key={currentPhoto.id}
-          src={currentPhoto.dataUrl || currentPhoto.thumbnailUrl}
-          alt={currentPhoto.name}
-          className="max-h-full max-w-full object-contain rounded-lg shadow-2xl animate-kenburns transition-all duration-1000"
-        />
+        {src ? (
+          <img
+            key={currentPhoto.id}
+            src={src}
+            alt={currentPhoto.name}
+            className="max-h-full max-w-full object-contain rounded-lg shadow-2xl animate-kenburns transition-all duration-1000"
+          />
+        ) : <PhotoThumbnail photo={currentPhoto} slide />}
       </div>
 
       {/* Slide Subtitle & Meta Info */}

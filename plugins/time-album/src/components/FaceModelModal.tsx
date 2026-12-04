@@ -158,7 +158,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
         let imgUrl = p.thumbnailUrl || p.dataUrl
 
         if (!imgUrl) {
-          imgUrl = (await getThumbnail(p.relativePath)) || undefined
+          imgUrl = (await getThumbnail(p.thumbnailKey ?? p.relativePath)) || undefined
         }
         if (!imgUrl && sdk?.workspace) {
           try {

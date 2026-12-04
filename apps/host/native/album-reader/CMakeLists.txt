@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.15)
+project(doujiao_album_reader LANGUAGES CXX)
+add_executable(doujiao-album-reader main.cpp)
+target_compile_features(doujiao-album-reader PRIVATE cxx_std_17)
+set_target_properties(doujiao-album-reader PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/bin")
+if(MSVC)
+  target_compile_options(doujiao-album-reader PRIVATE /W4 /utf-8 /EHsc)
+  set_property(TARGET doujiao-album-reader PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()

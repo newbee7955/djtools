@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { getSDK } from '@doujiao/plugin-sdk'
+import { getSDK, type WorkspaceFileItem } from '@doujiao/plugin-sdk'
+import { commitAlbumIndex, previewKey, readAlbumIndex, sameFile } from './lib/local-album-index'
+import { LocalThumbnailQueue } from './lib/local-thumbnail-queue'
+import { Discover } from './components/Discover'
+import { ThumbnailQueueContext } from './components/PhotoThumbnail'
 import {
   AlbumViewMode,
   DateGroup,
@@ -19,9 +23,9 @@ import { S3Client } from './lib/s3-client'
 import { StorageSourceModal } from './components/StorageSourceModal'
 import { parseExifFromDataUrl } from './lib/exif-parser'
 import {
-  clearThumbnailCache,
   createThumbnail,
   getThumbnail,
+  getCachedPreviews,
   saveThumbnail
 } from './lib/thumbnail-cache'
 import {
@@ -43,6 +47,21 @@ import { IdleClusterService, IdleClusterState } from './lib/idle-cluster-service
 import { clearAllCachedFaceRecords } from './lib/face-cache-store'
 import { reconcilePeopleForPhotos, switchAlbumSource } from './lib/album-source-change'
 
+function LocalScanStatus() {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const start = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <div className="text-center space-y-1">
+      <p>正在扫描相册目录{seconds > 0 && `，已用 ${seconds} 秒`}</p>
+      {seconds >= 5 && <p>网络目录读取较慢，可以继续等待或更换目录。</p>}
+    </div>
+  )
+}
+
 export const App: React.FC = () => {
   const sdk = (() => {
     try {
@@ -53,6 +72,8 @@ export const App: React.FC = () => {
   })()
 
   // Navigation State
+  const [discover, setDiscover] = useState<{ reference?: PhotoItem } | null>(null)
+  const results = useRef<PhotoItem[]>([])
   const [viewMode, setViewMode] = useState<AlbumViewMode>('timeline')
 
   // Album Source & Directory State
@@ -60,7 +81,12 @@ export const App: React.FC = () => {
   const [isSourceModalOpen, setIsSourceModalOpen] = useState(false)
   const [directory, setDirectory] = useState<string>('')
   const [photos, setPhotos] = useState<PhotoItem[]>([])
+  const displayedPhotos = useRef(photos)
+  useEffect(() => { displayedPhotos.current = photos }, [photos])
   const [loading, setLoading] = useState(true)
+  const [localLoadFailed, setLocalLoadFailed] = useState(false)
+  const [showingCache, setShowingCache] = useState(false)
+  const [selectingDirectory, setSelectingDirectory] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeFilterTag, setActiveFilterTag] = useState<string | null>(null)
   const [dateFrom, setDateFrom] = useState<string>('') // YYYY-MM-DD
@@ -136,19 +162,19 @@ export const App: React.FC = () => {
   const photoIdsKey = useMemo(() => photos.map((p) => p.id).join(','), [photos])
 
   useEffect(() => {
-    if (photos.length > 0) {
+    if (!loading && !localLoadFailed && photos.length > 0) {
       IdleClusterService.getInstance().setPhotos(photos)
     }
-  }, [photoIdsKey])
+  }, [photoIdsKey, loading, localLoadFailed])
 
   useEffect(() => {
     const service = IdleClusterService.getInstance()
-    if (selectedPhoto || slideshowPhotos || isSourceModalOpen) {
+    if (loading || localLoadFailed || selectedPhoto || slideshowPhotos || isSourceModalOpen) {
       service.pause()
     } else {
       service.resume()
     }
-  }, [selectedPhoto, slideshowPhotos, isSourceModalOpen])
+  }, [loading, localLoadFailed, selectedPhoto, slideshowPhotos, isSourceModalOpen])
 
   // Stable key for current album source to prevent infinite re-fetching
   const albumSourceKey = useMemo(() => {
@@ -159,6 +185,11 @@ export const App: React.FC = () => {
 
   // Sequence token for canceling stale scans
   const scanSessionRef = useRef<number>(0)
+  const thumbnails = useRef<LocalThumbnailQueue | null>(null)
+  const cancelLocalWork = () => {
+    thumbnails.current?.dispose()
+    thumbnails.current = null
+  }
 
   // Fast mapping: people names
   const peopleNamesMap = useMemo(() => {
@@ -282,8 +313,12 @@ export const App: React.FC = () => {
 
   // Load photos based on active albumSource (local or S3)
   const loadPhotos = useCallback(async () => {
+    cancelLocalWork()
     const sessionId = ++scanSessionRef.current
     const currentSource = albumSource
+    setLocalLoadFailed(false)
+    setShowingCache(false)
+    setScanProgress(null)
 
     if (currentSource.type === 'local') {
       if (!sdk?.workspace) {
@@ -296,70 +331,86 @@ export const App: React.FC = () => {
         const currentDir = await sdk.workspace.getDirectory('time-album')
         if (sessionId !== scanSessionRef.current) return
         setDirectory(currentDir)
-
-        const files = await sdk.workspace.listFiles(
-          'time-album',
-          ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'],
-          '',
-          true
-        )
+        const snapshot = await readAlbumIndex(currentDir)
         if (sessionId !== scanSessionRef.current) return
 
-        const storedTags = getStoredUserTags()
-        const storedPeople = await loadPeopleForCurrentPhotos(
-          files.map((file) => file.relativePath)
-        )
-        if (sessionId !== scanSessionRef.current) return
-
-        const currentPhotoPeopleMap = new Map<string, string[]>()
-        for (const p of storedPeople) {
-          for (const pid of p.photoIds) {
-            const list = currentPhotoPeopleMap.get(pid) || []
-            list.push(p.id)
-            currentPhotoPeopleMap.set(pid, list)
-          }
-        }
-
-        // Convert WorkspaceFileItem[] to PhotoItem[]
-        const rawPhotos: PhotoItem[] = files.map((file) => {
+        const tags = getStoredUserTags()
+        const toPhoto = (file: WorkspaceFileItem): PhotoItem => {
+          const id = file.relativePath
           const date = parsePhotoDate(file.updatedAt)
           const year = date.getFullYear()
           const month = date.getMonth() + 1
           const day = date.getDate()
-          const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-          const userTags = storedTags[file.relativePath] || []
-          const peopleIds = currentPhotoPeopleMap.get(file.relativePath) || []
-
+          const userTags = tags[id] || []
           return {
-            id: file.relativePath,
-            name: file.name,
-            relativePath: file.relativePath,
-            size: file.size,
-            updatedAt: file.updatedAt,
-            date,
-            dateStr,
-            year,
-            month,
-            day,
-            userTags,
-            peopleIds,
-            tags: [...userTags]
+            id, name: file.name, relativePath: id, size: file.size, updatedAt: file.updatedAt,
+            thumbnailKey: previewKey(currentDir, file),
+            date, year, month, day,
+            dateStr: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+            userTags, tags: [...userTags], peopleIds: photoPeopleMap.get(id) || []
           }
-        })
+        }
+        const previews = startLocalThumbnails(sessionId)
+        // A retained plugin view already has decoded previews. Preserve them
+        // when rechecking the same directory, including the user's scroll position.
+        const visible = new Map(displayedPhotos.current.filter(p => p.thumbnailUrl && p.thumbnailKey)
+          .map(photo => [photo.thumbnailKey, photo]))
+        const restored = snapshot.files.map(file => visible.get(previewKey(currentDir, file)) ?? toPhoto(file))
+        const listed = new Map(restored.map(photo => [photo.id, photo]))
+        setShowingCache(restored.length > 0)
+        setPhotos(restored)
+        const toRestore = restored.filter(photo => !photo.thumbnailUrl)
+        if (toRestore.length) void previews.restore(toRestore)
 
+        const seen = new Set<string>()
+        const append = (files: WorkspaceFileItem[]) => {
+          if (sessionId !== scanSessionRef.current) return
+          const added: PhotoItem[] = []
+          const unchanged: PhotoItem[] = []
+          const changed = new Map<string, PhotoItem>()
+          for (const file of files) {
+            const id = file.relativePath
+            if (file.isDirectory || seen.has(id)) continue
+            seen.add(id)
+            const previous = listed.get(id)
+            if (previous && sameFile(previous, file)) {
+              if (!previous.thumbnailUrl) unchanged.push(previous)
+              continue
+            }
+            const photo = toPhoto(file)
+            if (previous) changed.set(id, photo)
+            else added.push(photo)
+          }
+          previews.confirm(unchanged)
+          if (!added.length && !changed.size) return
+          // Keep the current row in place while SMB previews are in flight.
+          setPhotos(prev => {
+            const updated = changed.size ? prev.map(p => changed.get(p.id) ?? p) : prev
+            return updated.concat(added)
+          })
+          void previews.enqueue([...changed.values(), ...added])
+        }
+        const files = await sdk.workspace.listFiles(
+          'time-album', ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'], '', true, append
+        )
         if (sessionId !== scanSessionRef.current) return
-
-        // Sort by date descending
-        rawPhotos.sort((a, b) => b.date.getTime() - a.date.getTime())
-
-        setPhotos(rawPhotos)
-        setLoading(false)
-
-        // Process thumbnails & metadata in background
-        processPhotosMetadata(rawPhotos, sessionId)
-      } catch (err) {
-        console.error('Failed to load local photos:', err)
+        // The final result is authoritative, including on hosts without batch support.
+        const complete = files.filter((file: WorkspaceFileItem) => !file.isDirectory)
+        append(complete)
+        const live = new Set<string>(complete.map((file: WorkspaceFileItem) => file.relativePath))
+        setPhotos(prev => prev.filter(photo => live.has(photo.id)).sort((a, b) => b.updatedAt - a.updatedAt))
+        const saved = await commitAlbumIndex(currentDir, snapshot, complete)
+        if (sessionId !== scanSessionRef.current) return
+        if (!saved) showToast('无法保存本地照片索引，下次打开时可能需要重新扫描')
+        await loadPeopleForCurrentPhotos([...live])
         if (sessionId === scanSessionRef.current) {
+          setShowingCache(false)
+          setLoading(false)
+        }
+      } catch (err) {
+        if (sessionId === scanSessionRef.current) {
+          console.error('Failed to load local photos:', err)
+          setLocalLoadFailed(true)
           setLoading(false)
         }
       }
@@ -447,137 +498,167 @@ export const App: React.FC = () => {
     }
   }, [sdk, albumSourceKey])
 
-  // Process thumbnails & EXIF in background chunks for local photos
-  const processPhotosMetadata = async (items: PhotoItem[], sessionId: number) => {
-    if (!sdk?.workspace) return
-    const total = items.length
-    if (total === 0) return
-
-    setScanProgress({ processed: 0, total })
-
-    const chunkSize = 4
-    for (let i = 0; i < items.length; i += chunkSize) {
+  // Keep a single queue across directory batches. Reusing it keeps scroll priorities
+  // and completed thumbnails intact when the final sorted list arrives.
+  const startLocalThumbnails = (sessionId: number) => {
+    let total = 0
+    let pending = new Map<string, Partial<PhotoItem>>()
+    let flushTimer: number | undefined
+    let processed = 0
+    const flush = () => {
+      flushTimer = undefined
       if (sessionId !== scanSessionRef.current) return
-      const chunk = items.slice(i, i + chunkSize)
-      const updates = await Promise.all(
-        chunk.map(async (photo) => {
-          try {
-            // Check IndexedDB thumbnail first
-            let thumb = await getThumbnail(photo.relativePath)
-            let dataUrl: string | undefined = undefined
-
-            if (!thumb) {
-              dataUrl = await sdk.workspace!.readFile(photo.relativePath, 'time-album')
-              if (!dataUrl) return null
-              thumb = await createThumbnail(dataUrl, 320)
-              await saveThumbnail(photo.relativePath, thumb)
-            }
-
-            // Parse EXIF
-            let exif = photo.exif
-            let date = photo.date
-            if (!exif && (dataUrl || thumb)) {
-              exif = parseExifFromDataUrl(dataUrl || thumb!)
-              if (exif.dateTimeOriginal) {
-                const parts = exif.dateTimeOriginal.split(' ')
-                if (parts.length >= 1) {
-                  const dateParts = parts[0].split(':')
-                  if (dateParts.length === 3) {
-                    const y = parseInt(dateParts[0], 10)
-                    const m = parseInt(dateParts[1], 10)
-                    const d = parseInt(dateParts[2], 10)
-                    if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
-                      date = new Date(y, m - 1, d)
-                    }
-                  }
-                }
-              }
-            }
-
-            const year = date.getFullYear()
-            const month = date.getMonth() + 1
-            const day = date.getDate()
-            const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-
-            // Local AI analysis if enabled
-            let aiTags = photo.aiTags || []
-            if (enableAiTags && aiTags.length === 0) {
-              aiTags = await analyzePhotoWithDataUrl(
-                { ...photo, exif, date, year, month, day },
-                thumb
-              )
-            }
-
-            const userTags = photo.userTags || []
-            const combinedTags = Array.from(new Set([...userTags, ...aiTags]))
-
-            return {
-              id: photo.id,
-              thumb,
-              exif,
-              date,
-              dateStr,
-              year,
-              month,
-              day,
-              aiTags,
-              combinedTags
-            }
-          } catch (err) {
-            console.warn(`Error processing metadata for ${photo.name}:`, err)
-            return null
-          }
-        })
-      )
-
-      if (sessionId !== scanSessionRef.current) return
-
-      const validUpdates = updates.filter(Boolean) as {
-        id: string
-        thumb: string | null
-        exif: any
-        date: Date
-        dateStr: string
-        year: number
-        month: number
-        day: number
-        aiTags: string[]
-        combinedTags: string[]
-      }[]
-
-      if (validUpdates.length > 0) {
-        const updateMap = new Map(validUpdates.map((u) => [u.id, u]))
-        setPhotos((prev) =>
-          prev.map((p) => {
-            const u = updateMap.get(p.id)
-            if (!u) return p
-            return {
-              ...p,
-              thumbnailUrl: u.thumb || p.thumbnailUrl,
-              exif: u.exif || p.exif,
-              date: u.date || p.date,
-              dateStr: u.dateStr || p.dateStr,
-              year: u.year || p.year,
-              month: u.month || p.month,
-              day: u.day || p.day,
-              aiTags: u.aiTags.length > 0 ? u.aiTags : p.aiTags,
-              tags: u.combinedTags
-            }
-          })
-        )
+      const updates = pending
+      pending = new Map()
+      if (updates.size) {
+        setPhotos(prev => prev.map(photo => {
+          const update = photo.thumbnailKey && updates.get(photo.thumbnailKey)
+          if (!update) return photo
+          const aiTags = update.aiTags ?? photo.aiTags
+          const tags = Array.from(new Set([...(photo.userTags ?? []), ...(aiTags ?? [])]))
+          return { ...photo, ...update, aiTags, tags }
+        }))
       }
+      setScanProgress(processed < total ? { processed, total } : null)
+    }
+    const processOne = async (photo: PhotoItem) => {
+      try {
+        let thumb = photo.thumbnailUrl
+        let dataUrl: string | undefined
+        let exif = photo.exif
+        if (!thumb) {
+          const preview = sdk.workspace.readPhotoPreview
+            ? await sdk.workspace.readPhotoPreview(photo.relativePath)
+            : { dataUrl: await sdk.workspace.readFile(photo.relativePath, 'time-album') }
+          if (sessionId !== scanSessionRef.current) return
+          dataUrl = preview.exifHeader || preview.dataUrl
+          try {
+            thumb = await createThumbnail(preview.dataUrl, 320)
+          } catch (err) {
+            if (!preview.exifHeader || sessionId !== scanSessionRef.current) throw err
+            dataUrl = await sdk.workspace.readFile(photo.relativePath, 'time-album')
+            thumb = await createThumbnail(dataUrl, 320)
+          }
+          if (sessionId !== scanSessionRef.current) return
+          exif = parseExifFromDataUrl(dataUrl)
+          void saveThumbnail(photo.thumbnailKey!, thumb, exif)
+        }
 
-      setScanProgress({ processed: Math.min(i + chunkSize, total), total })
+        let date = photo.date
+        if (exif?.dateTimeOriginal) {
+          const [year, month, day] = exif.dateTimeOriginal.split(' ')[0].split(':').map(Number)
+          if (year && month && day) date = new Date(year, month - 1, day)
+        }
+
+        const year = date.getFullYear()
+        const month = date.getMonth() + 1
+        const day = date.getDate()
+        const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+
+        // Local AI analysis if enabled
+        let aiTags = photo.aiTags || []
+        if (enableAiTags && aiTags.length === 0) {
+          aiTags = await analyzePhotoWithDataUrl(
+            { ...photo, exif, date, year, month, day },
+            thumb
+          )
+        }
+
+        pending.set(photo.thumbnailKey!, {
+          thumbnailUrl: thumb || photo.thumbnailUrl,
+          exif,
+          date,
+          dateStr,
+          year,
+          month,
+          day,
+          aiTags: aiTags.length ? aiTags : photo.aiTags
+        })
+      } catch (err) {
+        pending.set(photo.thumbnailKey!, { previewFailed: true })
+        console.warn(`Error processing metadata for ${photo.name}:`, err)
+      } finally {
+        if (sessionId === scanSessionRef.current) {
+          processed++
+          if (processed === total) {
+            window.clearTimeout(flushTimer)
+            flush()
+          } else if (flushTimer === undefined) {
+            flushTimer = window.setTimeout(flush, 100)
+          }
+        }
+      }
     }
 
-    setScanProgress(null)
+    const queue = new LocalThumbnailQueue(processOne)
+    thumbnails.current = queue
+    // Cache hydration and the live directory listing run independently. A miss
+    // only becomes a network read after the same version is confirmed on disk.
+    const confirmed = new Set<string>()
+    const waiting = new Set<string>()
+    const confirm = (items: PhotoItem[]) => {
+      const missing: PhotoItem[] = []
+      for (const photo of items) {
+        const key = photo.thumbnailKey!
+        if (waiting.delete(key)) missing.push(photo)
+        else confirmed.add(key)
+      }
+      total += missing.length
+      queue.add(missing)
+    }
+    const enqueue = async (items: PhotoItem[], fromIndex = false) => {
+      const cached = await getCachedPreviews(items.map(p => p.thumbnailKey!))
+      if (sessionId !== scanSessionRef.current) return
+      const missing: PhotoItem[] = []
+      const ready: PhotoItem[] = []
+      for (const photo of items) {
+        const key = photo.thumbnailKey!
+        const hit = cached.get(key)
+        if (hit) ready.push({ ...photo, thumbnailUrl: hit.thumb, exif: hit.exif })
+        else if (!fromIndex || confirmed.has(key)) missing.push(photo)
+        else waiting.add(key)
+      }
+      total += ready.length + missing.length
+      for (const photo of ready) void processOne(photo)
+      queue.add(missing)
+    }
+    const restore = async (items: PhotoItem[]) => {
+      // Read the first screen and memories first. Avoid waiting for thousands
+      // of IndexedDB results before a single cached thumbnail can be painted.
+      const now = new Date()
+      const first: PhotoItem[] = []
+      const rest: PhotoItem[] = []
+      for (const photo of items) {
+        const memory = photo.month === now.getMonth() + 1 && photo.day === now.getDate() && photo.year < now.getFullYear()
+        if (first.length < 48 || memory) first.push(photo)
+        else rest.push(photo)
+      }
+      await enqueue(first, true)
+      for (let i = 0; i < rest.length && sessionId === scanSessionRef.current; i += 192) {
+        await enqueue(rest.slice(i, i + 192), true)
+      }
+    }
+    return { enqueue, restore, confirm }
   }
 
   // Initial load or when albumSourceKey changes
   useEffect(() => {
     void loadPhotos()
-    if(albumSource.type==='s3')return sdk?.objectStorage?.onProfilesUpdated?.(()=>void loadPhotos())
+    const unsubscribe = albumSource.type === 's3'
+      ? sdk?.objectStorage?.onProfilesUpdated?.(() => void loadPhotos())
+      : undefined
+    return () => {
+      scanSessionRef.current++
+      cancelLocalWork()
+      unsubscribe?.()
+    }
   }, [loadPhotos])
+
+  // The host retains a detached view when switching between plugins.
+  useEffect(() => {
+    if (albumSource.type !== 'local' || loading) return
+    return sdk?.lifecycle?.onShown?.(() => void loadPhotos())
+  }, [sdk, albumSource.type, loading, loadPhotos])
 
   // Run AI analysis on all current photos
   const runBatchAiAnalysis = async (photoList: PhotoItem[]) => {
@@ -585,28 +666,21 @@ export const App: React.FC = () => {
     let totalTagsCount = 0
     let portraitCount = 0
 
-    const updatedList = [...photoList]
+    const sessionId = scanSessionRef.current
+    const updates = new Map<string, string[]>()
     const chunkSize = 6
-
-    for (let i = 0; i < updatedList.length; i += chunkSize) {
-      const chunk = updatedList.slice(i, i + chunkSize)
+    for (let i = 0; i < photoList.length; i += chunkSize) {
+      if (sessionId !== scanSessionRef.current) break
+      const chunk = photoList.slice(i, i + chunkSize)
       await Promise.all(
-        chunk.map(async (photo, chunkIdx) => {
-          const globalIdx = i + chunkIdx
+        chunk.map(async (photo) => {
           try {
-            const thumb = photo.thumbnailUrl || (await getThumbnail(photo.relativePath))
+            const thumb = photo.thumbnailUrl || (await getThumbnail(photo.thumbnailKey ?? photo.relativePath))
             const tags = await analyzePhotoWithDataUrl(photo, thumb || undefined)
             if (tags.includes('人像')) portraitCount++
             totalTagsCount += tags.length
 
-            const userTags = photo.userTags || []
-            const combinedTags = Array.from(new Set([...userTags, ...tags]))
-
-            updatedList[globalIdx] = {
-              ...photo,
-              aiTags: tags,
-              tags: combinedTags
-            }
+            updates.set(photo.id, tags)
           } catch (e) {
             console.warn('AI analyze failed for:', photo.name, e)
           }
@@ -614,8 +688,15 @@ export const App: React.FC = () => {
       )
     }
 
-    setPhotos(updatedList)
     setIsAnalyzingAi(false)
+    if (sessionId !== scanSessionRef.current) return
+    // Only merge tags. Photos can arrive or finish decoding during this pass.
+    setPhotos(prev => prev.map(photo => {
+      const aiTags = updates.get(photo.id)
+      return aiTags
+        ? { ...photo, aiTags, tags: Array.from(new Set([...(photo.userTags ?? []), ...aiTags])) }
+        : photo
+    }))
 
     showToast(
       `✨ 本地智能检索分析完成！已识别 ${totalTagsCount} 个场景标签${
@@ -755,6 +836,7 @@ export const App: React.FC = () => {
         })
       })
 
+      if (!loading) dateGroups.sort((a, b) => b.dateStr.localeCompare(a.dateStr))
       res.push({
         monthStr: mStr,
         label: `${y}年 ${parseInt(m, 10)}月`,
@@ -763,21 +845,26 @@ export const App: React.FC = () => {
       })
     })
 
-    return res
-  }, [filteredPhotos])
+    return loading ? res : res.sort((a, b) => b.monthStr.localeCompare(a.monthStr))
+  }, [filteredPhotos, loading])
 
   // Photo viewer select handler
-  const handleSelectPhoto = async (photo: PhotoItem) => {
+  const handleSelectPhoto = useCallback(async (photo: PhotoItem) => {
+    const sessionId = scanSessionRef.current
+    setSelectedPhoto(photo)
     if (!photo.dataUrl && sdk?.workspace) {
       try {
         const fullUrl = await sdk.workspace.readFile(photo.relativePath, 'time-album')
-        photo = { ...photo, dataUrl: fullUrl }
+        if (sessionId !== scanSessionRef.current) return
+        setSelectedPhoto(current => current?.id === photo.id ? { ...current, dataUrl: fullUrl } : current)
       } catch (err) {
         console.warn('Failed to load full image:', err)
+        if (sessionId !== scanSessionRef.current) return
+        setSelectedPhoto(current => current?.id === photo.id && !current.thumbnailUrl ? null : current)
+        showToast('无法读取原图，请检查相册目录或网络连接')
       }
     }
-    setSelectedPhoto(photo)
-  }
+  }, [sdk])
 
   // Update single photo in list
   const handleUpdatePhoto = (updated: PhotoItem) => {
@@ -798,6 +885,7 @@ export const App: React.FC = () => {
     const changed = await switchAlbumSource(albumSource, newSource, {
       cancelPendingLoads: () => {
         scanSessionRef.current++
+        cancelLocalWork()
         setLoading(true)
         setScanProgress(null)
       },
@@ -815,6 +903,7 @@ export const App: React.FC = () => {
     })
 
     if (changed) showToast(successMessage)
+    return changed
   }
 
   const handleSwitchToLocal = async () => {
@@ -830,19 +919,32 @@ export const App: React.FC = () => {
   }
 
   const handleSelectLocalDirectory = async () => {
-    if (!sdk?.workspace) return
-    const res = await sdk.workspace.selectDirectory(directory)
-    if (!res.canceled && res.directoryPath) {
+    if (!sdk?.workspace || selectingDirectory) return
+    setSelectingDirectory(true)
+    try {
+      // Don't initialize the system picker on a slow or disconnected mount.
+      const res = await sdk.workspace.selectDirectory(loading || localLoadFailed ? undefined : directory)
+      if (res.canceled || !res.directoryPath) return
       await sdk.workspace.setDirectory(res.directoryPath, 'time-album')
       setDirectory(res.directoryPath)
       const newSource: AlbumSource = { type: 'local', path: res.directoryPath }
-      await applyAlbumSource(newSource, '📁 已更换本地相册目录，人物分类将按新目录重新生成')
+      const changed = await applyAlbumSource(newSource, '📁 已更换本地相册目录，人物分类将按新目录重新生成')
+      if (!changed) void loadPhotos()
+      setIsSourceModalOpen(false)
+    } catch {
+      showToast('无法连接所选目录，请检查网络和访问权限')
+    } finally {
+      setSelectingDirectory(false)
     }
   }
 
   const handleOpenLocalDirectory = async () => {
     if (!sdk?.workspace) return
-    await sdk.workspace.openDirectory('time-album')
+    try {
+      await sdk.workspace.openDirectory('time-album')
+    } catch {
+      showToast('无法打开相册目录，请检查挂载状态')
+    }
   }
 
   // Calculate total file size
@@ -923,6 +1025,7 @@ export const App: React.FC = () => {
               <span>👥</span>
               <span>人物 ({people.length})</span>
             </button>
+            <button className="px-2.5 py-1 text-xs font-semibold text-orange-600 rounded-lg hover:bg-background" onClick={() => setDiscover({})}>智能搜图</button>
           </div>
 
           {/* Global Face Scanning & Clustering Status Pill */}
@@ -1055,7 +1158,7 @@ export const App: React.FC = () => {
             ) : (
               <span>🤖</span>
             )}
-            <span>智能检索</span>
+            <span>色彩标签</span>
             <span className={`w-1.5 h-1.5 rounded-full ${enableAiTags ? 'bg-emerald-400' : 'bg-slate-500'}`} />
           </button>
 
@@ -1272,7 +1375,7 @@ export const App: React.FC = () => {
 
       {/* Floating Toast Feedback */}
       {toastMessage && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-foreground/95 text-background px-4 py-2 rounded-xl text-xs font-medium shadow-xl border border-border/20 flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-200">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] bg-foreground/95 text-background px-4 py-2 rounded-xl text-xs font-medium shadow-xl border border-border/20 flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-200">
           <span>{toastMessage}</span>
           <button
             onClick={() => setToastMessage(null)}
@@ -1284,6 +1387,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Main Content Area */}
+      <ThumbnailQueueContext.Provider value={thumbnails.current}>
       <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-6 py-6 custom-scrollbar">
         {viewMode === 'timeline' ? (
           <>
@@ -1297,18 +1401,47 @@ export const App: React.FC = () => {
             )}
 
             {/* Timeline Gallery Grid */}
-            {loading ? (
+            {albumSource.type === 'local' && (loading || localLoadFailed) && (
+              <div className={photos.length ? 'flex items-center justify-between gap-3 text-xs py-2 mb-3 text-slate-400' : 'flex flex-col items-center justify-center py-24 text-muted-foreground text-sm gap-3'}>
+                {loading && photos.length > 0 ? (
+                  <span role="status">{showingCache
+                    ? '已加载本地缓存，正在后台检查相册更新…'
+                    : `已发现 ${photos.length} 张照片，正在继续扫描…`}</span>
+                ) : loading ? (
+                  <>
+                    <div className="w-8 h-8 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
+                    <LocalScanStatus />
+                  </>
+                ) : (
+                  <p role="alert">{showingCache
+                    ? '无法读取相册目录，仍可浏览本地缓存。请检查挂载状态或网络连接。'
+                    : '无法读取相册目录，请检查挂载状态、网络连接或访问权限。'}</p>
+                )}
+                <div className="flex gap-3">
+                  {localLoadFailed && (
+                    <button className="rounded-lg bg-emerald-600 px-3 py-1.5 text-white hover:bg-emerald-500" onClick={loadPhotos}>
+                      重试
+                    </button>
+                  )}
+                  <button className="rounded-lg border border-slate-600 px-3 py-1.5 hover:bg-slate-800"
+                    disabled={selectingDirectory} onClick={handleSelectLocalDirectory}>
+                    {selectingDirectory ? '正在连接目录…' : '更换目录'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {albumSource.type === 's3' && loading ? (
               <div className="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
                 <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
                 <p className="text-xs">正在扫描相册文件与建立缩略图缓存...</p>
               </div>
-            ) : (
+            ) : (!loading && !localLoadFailed || photos.length > 0) && (
               <TimelineGallery
                 monthGroups={monthGroups}
                 gridSize={gridSize}
                 onSelectPhoto={handleSelectPhoto}
                 onPlaySlideshow={(mPhotos) => setSlideshowPhotos(mPhotos)}
-                onTagClick={(tag) => setActiveFilterTag(tag)}
+                onTagClick={setActiveFilterTag}
                 onScrollTop={() => mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
               />
             )}
@@ -1316,6 +1449,7 @@ export const App: React.FC = () => {
         ) : (
           /* People View */
           <PeopleView
+            scanIncomplete={loading || localLoadFailed}
             people={people}
             photos={photos}
             idleState={idleClusterState}
@@ -1327,11 +1461,17 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      <Discover key={albumSource.type === 'local' ? directory : albumSourceKey}
+        scope={albumSource.type === 'local' ? 'local:' + directory : albumSourceKey}
+        photos={photos} people={people} open={discover}
+        close={() => setDiscover(null)}
+        view={(item, list) => { results.current = list; handleSelectPhoto(item) }} />
       {/* Photo Viewer Modal */}
       {selectedPhoto && (
         <PhotoViewerModal
           photo={selectedPhoto}
-          photos={filteredPhotos}
+          photos={discover ? results.current : filteredPhotos}
+          onSimilar={() => { setDiscover({ reference: selectedPhoto }); setSelectedPhoto(null) }}
           people={people}
           onClose={() => setSelectedPhoto(null)}
           onSelectPhoto={handleSelectPhoto}
@@ -1344,9 +1484,12 @@ export const App: React.FC = () => {
       {slideshowPhotos && (
         <SlideshowModal
           photos={slideshowPhotos}
+          livePhotos={photos}
           onClose={() => setSlideshowPhotos(null)}
         />
       )}
+
+      </ThumbnailQueueContext.Provider>
 
       {/* Storage Source Modal */}
       {isSourceModalOpen && <StorageSourceModal
@@ -1354,6 +1497,7 @@ export const App: React.FC = () => {
         onClose={() => setIsSourceModalOpen(false)}
         currentSource={albumSource}
         localDirectory={directory}
+        selectingDirectory={selectingDirectory}
         onSelectLocalDirectory={handleSelectLocalDirectory}
         onOpenLocalDirectory={handleOpenLocalDirectory}
         onSwitchToLocal={handleSwitchToLocal}

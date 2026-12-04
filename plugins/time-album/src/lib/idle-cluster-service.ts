@@ -498,7 +498,7 @@ export class IdleClusterService {
     let imgUrl = targetPhoto.thumbnailUrl || targetPhoto.dataUrl
 
     if (!imgUrl) {
-      imgUrl = (await getThumbnail(targetPhoto.id)) || (await getThumbnail(targetPhoto.relativePath)) || undefined
+      imgUrl = (await getThumbnail(targetPhoto.thumbnailKey ?? targetPhoto.id)) || undefined
       if (generation !== this.sourceGeneration) return
     }
     if (!imgUrl && sdk?.workspace) {
@@ -749,7 +749,7 @@ export class IdleClusterService {
 
       let imgUrl = p.thumbnailUrl || p.dataUrl
       if (!imgUrl) {
-        imgUrl = (await getThumbnail(p.id)) || (await getThumbnail(p.relativePath)) || undefined
+        imgUrl = (await getThumbnail(p.thumbnailKey ?? p.id)) || undefined
         if (generation !== this.sourceGeneration) return
       }
       if (!imgUrl && sdk?.workspace) {

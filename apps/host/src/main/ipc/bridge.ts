@@ -2,7 +2,6 @@ import { requestRemoteConsent } from '../container/remote-consent'
 import { isValidDeviceCode, normalizePermission } from '../services/remote-assist/remote-assist-contract.ts'
 import { normalizeSignalingUrl } from '../services/remote-assist/signaling-client.ts'
 import { ipcMain, shell, session, dialog, type IpcMainInvokeEvent } from 'electron'
-import { realpathSync } from 'node:fs'
 import { pluginHandler, authorizePlugin, canDeliver } from './plugin-sender'
 import { grantFile, requireFile, mediaDestination } from './file-grants'
 import { requestWithPolicy, downloadPolicy, authorizeUrl, requestHeaders, requiresEndpointApproval } from '../network/plugin-request.ts'
@@ -612,8 +611,10 @@ export function registerPluginIpcBridge(): void {
 
   handle('plugin:workspace:set-directory', async (event, directory: string, scope?: string) => {
     const effectiveScope = getVerifiedScope(event.sender.id, scope)
-    if(!event.senderFrame || !selections.consume(event.senderFrame,effectiveScope,directory))throw Error('请先选择此目录')
-    return workspaceService.setDirectory(effectiveScope,realpathSync(directory))
+    const frame = event.senderFrame
+    const selected = frame && await selections.consume(frame, effectiveScope, directory)
+    if (!selected || event.sender.isDestroyed() || event.sender.mainFrame !== frame) throw Error('请先选择此目录')
+    return workspaceService.setSelectedDirectory(effectiveScope, selected)
   })
 
   handle('plugin:workspace:select-directory', async (event, defaultPath?: string) => {
@@ -621,13 +622,25 @@ export function registerPluginIpcBridge(): void {
     const frame=event.senderFrame!
     selections.clear(frame)
     const selected=await workspaceService.selectDirectory(defaultPath)
-    if(!selected.canceled && selected.directoryPath && !event.sender.isDestroyed() && event.sender.mainFrame===frame)selections.remember(frame,scope,selected.directoryPath)
+    if (!selected.canceled && selected.directoryPath && !event.sender.isDestroyed() && event.sender.mainFrame === frame) {
+      await selections.remember(frame, scope, selected.directoryPath)
+    }
     return selected
   })
 
-  handle('plugin:workspace:list-files', async (event, scope?: string, extensions?: string[], subPath?: string, recursive?: boolean) => {
-    const effectiveScope = getVerifiedScope(event.sender.id, scope)
-    return workspaceService.listFiles(effectiveScope, extensions, subPath, recursive)
+  handle('plugin:workspace:list-files', async (event, scope?: string, extensions?: string[], subPath?: string, recursive?: boolean, requestId?: number) => {
+    const { sender, senderFrame } = event
+    const effectiveScope = getVerifiedScope(sender.id, scope)
+    return workspaceService.listFiles(effectiveScope, extensions, subPath, recursive, requestId === undefined ? undefined : files => {
+      if (!sender.isDestroyed() && sender.mainFrame === senderFrame && canDeliver(sender, 'plugin:workspace:list-files')) {
+        sender.send('plugin:workspace:file-batch', requestId, files)
+      }
+    })
+  })
+
+  handle('plugin:workspace:read-photo-preview', async (event, relativePath: string) => {
+    getVerifiedScope(event.sender.id, 'time-album')
+    return workspaceService.readPhotoPreview(relativePath)
   })
 
   handle('plugin:workspace:read-file', async (event, relativePath: string, scope?: string) => {

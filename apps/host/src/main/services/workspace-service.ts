@@ -1,4 +1,6 @@
-import { workspaceChild } from './workspace-path.ts'
+import { workspaceChild, workspaceChildForRead } from './workspace-path.ts'
+import { listWindowsNetworkAlbum } from './windows-album.ts'
+import { readJpegPreview } from './album-preview.ts'
 import { app, dialog, shell } from 'electron'
 import path from 'path'
 import fs from 'fs'
@@ -17,6 +19,9 @@ const executeFile = promisify(execFile)
 export class WorkspaceService {
   private static instance: WorkspaceService
   private readonly pending = new Map<string, Promise<void>>()
+  private albumScan?: AbortController
+  private scannedAlbumRoot?: string
+  private readonly albumReads = new Map<string, Promise<string>>()
   private configFile: string
   private config: Record<string, string> = {}
 
@@ -81,7 +86,9 @@ export class WorkspaceService {
 
   public getDirectory(scope: string): string {
     const custom = this.config[scope] ?? (scope==='markdown-editor' ? this.config.markdown : undefined)
-    if (custom && fs.existsSync(custom)) {
+    // A disconnected album must stay selected. Even a single existsSync on SMB can
+    // block all host windows for the duration of the network redirector's timeout.
+    if (custom && (scope === 'time-album' || fs.existsSync(custom))) {
       return custom
     }
     return this.getDefaultDirectory(scope)
@@ -91,12 +98,25 @@ export class WorkspaceService {
     if (!fs.existsSync(dirPath)) {
       fs.mkdirSync(dirPath, { recursive: true })
     }
+    return this.setSelectedDirectory(scope, dirPath)
+  }
+
+  // The directory chooser has already verified that the selected path exists.
+  public setSelectedDirectory(scope: string, dirPath: string): string {
+    if (scope === 'time-album' && this.config[scope] !== dirPath) {
+      this.albumScan?.abort()
+      this.scannedAlbumRoot = undefined
+    }
     this.config[scope] = dirPath
     this.saveConfig()
     return dirPath
   }
 
   public resetDirectory(scope: string): string {
+    if (scope === 'time-album') {
+      this.albumScan?.abort()
+      this.scannedAlbumRoot = undefined
+    }
     delete this.config[scope]
     if(scope==='markdown-editor')delete this.config.markdown
     this.saveConfig()
@@ -162,7 +182,7 @@ export class WorkspaceService {
     }
 
     const filePath = res.filePaths[0]
-    const content = this.readContent(filePath)
+    const content = await this.readContent(filePath)
     return {
       canceled: false,
       filePath,
@@ -171,59 +191,95 @@ export class WorkspaceService {
     }
   }
 
-  public async listFiles(scope: string, extensions?: string[], subPath = '', recursive = false): Promise<WorkspaceFileItem[]> {
+  public async listFiles(
+    scope: string, extensions?: string[], subPath = '', recursive = false,
+    onBatch?: (files: WorkspaceFileItem[]) => void
+  ): Promise<WorkspaceFileItem[]> {
     const baseDir = this.getDirectory(scope)
-    const targetDir = subPath ? this.resolveSafePath(scope, subPath) : baseDir
-
-
+    const targetDir = subPath ? await workspaceChildForRead(baseDir, subPath) : baseDir
     const extSet = extensions && extensions.length > 0
       ? new Set(extensions.map((e) => (e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`)))
       : null
 
+    const albumScan = scope === 'time-album' ? new AbortController() : undefined
+    if (albumScan) {
+      this.albumScan?.abort()
+      this.albumScan = albumScan
+      this.scannedAlbumRoot = undefined
+    }
+    let batch: WorkspaceFileItem[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let first = true
+    const flush = () => {
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      if (!batch.length || albumScan?.signal.aborted) return
+      const files = batch
+      batch = []
+      first = false
+      onBatch?.(files)
+    }
+    const report = (file: WorkspaceFileItem) => {
+      if (!onBatch || albumScan?.signal.aborted) return
+      batch.push(file)
+      if (batch.length >= 256) flush()
+      else if (!timer) timer = setTimeout(flush, first ? 50 : 250)
+    }
     try {
+      if (albumScan && recursive && !subPath && process.platform === 'win32') {
+        // Windows native realpath expands mapped drives to UNC. Resolve it once
+        // for the scan and its previews instead of querying the share per JPEG.
+        const root = await fs.promises.realpath(baseDir)
+        albumScan.signal.throwIfAborted()
+        if (root.startsWith('\\\\')) {
+          this.scannedAlbumRoot = root
+          const name = 'doujiao-album-reader.exe'
+          const reader = app.isPackaged
+            ? path.join(process.resourcesPath, 'bin', name)
+            : path.join(app.getAppPath(), 'native', 'album-reader', 'bin', name)
+          const files = await listWindowsNetworkAlbum(reader, baseDir, extSet, albumScan.signal, report)
+          if (files) {
+            flush()
+            return files
+          }
+        }
+      }
       const result: WorkspaceFileItem[] = []
 
       const scan = async (dir: string, currentRel: string) => {
+        albumScan?.signal.throwIfAborted()
         const entries = await fs.promises.readdir(dir, { withFileTypes: true })
         for (const entry of entries) {
+          albumScan?.signal.throwIfAborted()
           if (entry.isSymbolicLink() || entry.name.startsWith('.') || entry.name === 'node_modules') continue
 
           const ext = path.extname(entry.name).toLowerCase()
           const fullPath = path.join(dir, entry.name)
           const relPath = currentRel ? path.posix.join(currentRel.replace(/\\/g, '/'), entry.name) : entry.name
 
-          if (entry.isDirectory()) {
-            if (!recursive) {
-              try {
-                const stat = await fs.promises.lstat(fullPath)
-                result.push({
-                  name: entry.name,
-                  relativePath: relPath,
-                  size: stat.size,
-                  updatedAt: stat.mtimeMs,
-                  isDirectory: true
-                })
-              } catch {}
-            } else {
-              await scan(fullPath, relPath)
-            }
-          } else {
-            if (extSet && !extSet.has(ext)) continue
-            try {
-              const stat = await fs.promises.lstat(fullPath)
-              result.push({
-                name: entry.name,
-                relativePath: relPath,
-                size: stat.size,
-                updatedAt: stat.mtimeMs,
-                isDirectory: false
-              })
-            } catch {}
+          if (entry.isDirectory() && recursive) {
+            await scan(fullPath, relPath)
+            continue
           }
+          if (!entry.isDirectory() && extSet && !extSet.has(ext)) continue
+          const stat = await fs.promises.lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
+            // A failed metadata lookup must not evict an album entry as if it were deleted.
+            if (albumScan && error.code !== 'ENOENT') throw error
+            return null
+          })
+          if (!stat || stat.isSymbolicLink()) continue
+          const file = {
+            name: entry.name, relativePath: relPath, size: stat.size,
+            updatedAt: stat.mtimeMs, isDirectory: entry.isDirectory()
+          }
+          result.push(file)
+          report(file)
         }
       }
 
       await scan(targetDir, subPath)
+      albumScan?.signal.throwIfAborted()
+      flush()
 
       // 目录优先，同类型按更新时间倒序
       return result.sort((a, b) => {
@@ -232,8 +288,12 @@ export class WorkspaceService {
         return b.updatedAt - a.updatedAt
       })
     } catch (err) {
+      if (scope === 'time-album') throw err
       console.error('[WorkspaceService] 读取目录失败:', err)
       return []
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (this.albumScan === albumScan) this.albumScan = undefined
     }
   }
 
@@ -250,13 +310,14 @@ export class WorkspaceService {
     }
   }
 
-  private readContent(targetPath: string): string {
+  private async readContent(targetPath: string): Promise<string> {
     const ext = path.extname(targetPath).toLowerCase().replace(/^\./, '')
     const imageMimes: Record<string, string> = {
       png: 'image/png',
       jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
       webp: 'image/webp',
+      avif: 'image/avif',
       gif: 'image/gif',
       bmp: 'image/bmp',
       svg: 'image/svg+xml',
@@ -264,18 +325,43 @@ export class WorkspaceService {
     }
     const mime = imageMimes[ext]
     if (mime) {
-      const buf = fs.readFileSync(targetPath)
+      const buf = await fs.promises.readFile(targetPath)
       return `data:${mime};base64,${buf.toString('base64')}`
     }
-    return fs.readFileSync(targetPath, 'utf-8')
+    return fs.promises.readFile(targetPath, 'utf-8')
   }
 
-  public readFile(scope: string, relativePath: string): string {
-    const fullPath = this.resolveSafePath(scope, relativePath)
-    if (!fs.existsSync(fullPath)) {
-      throw new Error(`文件不存在: ${relativePath}`)
+  public async readPhotoPreview(relativePath: string): Promise<{ dataUrl: string; exifHeader?: string }> {
+    if (!/\.jpe?g$/i.test(relativePath)) return { dataUrl: await this.readFile('time-album', relativePath) }
+    const file = await workspaceChildForRead(this.getDirectory('time-album'), relativePath, this.scannedAlbumRoot)
+    return readJpegPreview(file)
+  }
+
+  public async readFile(scope: string, relativePath: string): Promise<string> {
+    const root = this.getDirectory(scope)
+    if (scope !== 'time-album') return this.readChild(root, relativePath)
+
+    // The viewer, thumbnail and face analysis can request the same original at once.
+    const key = JSON.stringify([root, relativePath])
+    const pending = this.albumReads.get(key)
+    if (pending) return pending
+    const read = this.readChild(root, relativePath)
+    this.albumReads.set(key, read)
+    try {
+      return await read
+    } finally {
+      this.albumReads.delete(key)
     }
-    return this.readContent(fullPath)
+  }
+
+  private async readChild(root: string, relativePath: string): Promise<string> {
+    try {
+      const fullPath = await workspaceChildForRead(root, relativePath)
+      return await this.readContent(fullPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`文件不存在: ${relativePath}`)
+      throw err
+    }
   }
 
   public writeFile(scope: string, relativePath: string, content: string): { success: boolean; filePath: string } {
@@ -323,10 +409,8 @@ export class WorkspaceService {
 
   public async openDirectory(scope: string): Promise<void> {
     const dir = this.getDirectory(scope)
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true })
-    }
-    await shell.openPath(dir)
+    const error = await shell.openPath(dir)
+    if (error) throw new Error(error)
   }
 
   // ==========================================

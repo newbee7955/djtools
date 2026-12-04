@@ -357,7 +357,8 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
 
   handle('host:workspace:set-directory', async (event, { scope, dirPath }: { scope: string; dirPath: string }) => {
     scope=hostWorkspaceScope(scope)
-    if(!event.senderFrame || !selections.consume(event.senderFrame,scope,dirPath))throw Error('请先选择当前工作区目录')
+    if (!event.senderFrame || !(await selections.consume(event.senderFrame, scope, dirPath)) || !trustedHost(event, mainWindow))
+      throw Error('请先选择当前工作区目录')
     if (scope === 'downloads') {
       return taskManager.setDownloadDir(dirPath)
     }
@@ -379,7 +380,7 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
       return { canceled: true }
     }
     if(!trustedHost(event,mainWindow))throw Error('页面已更改')
-    selections.remember(frame,scope,res.filePaths[0])
+    await selections.remember(frame, scope, res.filePaths[0])
     return { canceled: false, directoryPath: res.filePaths[0] }
   })
 

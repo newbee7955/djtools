@@ -1,4 +1,5 @@
 import React from 'react'
+import { PhotoThumbnail } from './PhotoThumbnail'
 import { OnThisDayMemory, PhotoItem } from '../types/album'
 
 interface OnThisDayBannerProps {
@@ -67,12 +68,7 @@ export const OnThisDayBanner: React.FC<OnThisDayBannerProps> = ({
                   onClick={() => onSelectPhoto(photo)}
                   className="group relative w-20 h-20 rounded-lg overflow-hidden cursor-pointer border border-border/40 shadow-xs hover:shadow-md transition-all duration-200"
                 >
-                  <img
-                    src={photo.thumbnailUrl || photo.dataUrl}
-                    alt={photo.name}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    loading="lazy"
-                  />
+                  <PhotoThumbnail photo={photo} memory />
                   <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors" />
                 </div>
               ))}

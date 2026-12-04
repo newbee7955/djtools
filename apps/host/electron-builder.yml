@@ -21,9 +21,14 @@ asarUnpack:
   - node_modules/bmp-js/**
   - node_modules/wasm-feature-detect/**
 extraResources:
+  - from: release/album-assets
+    to: album-assets
+    filter: ["**/*", "!**/*.tmp"]
   - from: ../../registry
     to: registry
   - from: native/clipboard-observer/bin
+    to: bin
+  - from: native/album-reader/bin
     to: bin
   - from: native/remote-input-helper/bin
     to: bin

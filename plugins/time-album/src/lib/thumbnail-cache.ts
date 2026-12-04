@@ -1,3 +1,5 @@
+import type { PhotoExif } from '../types/album'
+
 const DB_NAME = 'doujiao_time_album_db'
 const DB_VERSION = 1
 const STORE_NAME = 'thumbnails'
@@ -22,6 +24,44 @@ function openDB(): Promise<IDBDatabase> {
   return dbPromise
 }
 
+// String keys retain the existing previews. Array keys separately address
+// directory index rows so an upgrade never has to recreate the thumbnail DB.
+export async function albumCacheStore(mode: IDBTransactionMode) {
+  const db = await openDB()
+  return db.transaction(STORE_NAME, mode).objectStore(STORE_NAME)
+}
+
+export interface CachedPreview {
+  thumb: string
+  exif?: PhotoExif
+}
+
+// One local transaction per directory batch. Cached previews must not queue up
+// behind network reads, even if both workers are waiting for the share.
+export async function getCachedPreviews(keys: string[]): Promise<Map<string, CachedPreview>> {
+  const found = new Map<string, CachedPreview>()
+  try {
+    const db = await openDB()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const store = tx.objectStore(STORE_NAME)
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error)
+      for (const key of keys) {
+        const req = store.get(key)
+        req.onsuccess = () => {
+          const value = req.result
+          if (value?.thumb) found.set(key, value)
+          else if (typeof value === 'string' && value.startsWith('data:image/')) found.set(key, { thumb: value })
+        }
+      }
+    })
+  } catch {
+    // Cache unavailable. The queue can still read from the selected directory.
+  }
+  return found
+}
+
 export async function getThumbnail(key: string): Promise<string | null> {
   try {
     const db = await openDB()
@@ -29,7 +69,7 @@ export async function getThumbnail(key: string): Promise<string | null> {
       const tx = db.transaction(STORE_NAME, 'readonly')
       const store = tx.objectStore(STORE_NAME)
       const req = store.get(key)
-      req.onsuccess = () => resolve((req.result as string) || null)
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : req.result?.thumb || null)
       req.onerror = () => resolve(null)
     })
   } catch {
@@ -37,13 +77,13 @@ export async function getThumbnail(key: string): Promise<string | null> {
   }
 }
 
-export async function saveThumbnail(key: string, thumbDataUrl: string): Promise<void> {
+export async function saveThumbnail(key: string, thumbDataUrl: string, exif?: PhotoExif): Promise<void> {
   try {
     const db = await openDB()
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite')
       const store = tx.objectStore(STORE_NAME)
-      const req = store.put(thumbDataUrl, key)
+      const req = store.put(exif ? { thumb: thumbDataUrl, exif } : thumbDataUrl, key)
       req.onsuccess = () => resolve()
       req.onerror = () => reject(req.error)
     })
@@ -78,7 +118,7 @@ export function createThumbnail(dataUrl: string, maxDim = 320): Promise<string> 
     return canvas.toDataURL('image/jpeg', 0.82)
   }
 
-  return new Promise<string>((resolve) => {
+  return new Promise<string>((resolve, reject) => {
     const img = new Image()
     if (!dataUrl.startsWith('data:') && !dataUrl.startsWith('blob:')) {
       img.crossOrigin = 'anonymous'
@@ -130,6 +170,10 @@ export function createThumbnail(dataUrl: string, maxDim = 320): Promise<string> 
     }
 
     img.onerror = async () => {
+      if (dataUrl.startsWith('data:')) {
+        reject(new Error('图片解码失败'))
+        return
+      }
       resolve(await tryFetchBlob())
     }
 

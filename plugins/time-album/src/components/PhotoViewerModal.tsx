@@ -13,6 +13,7 @@ interface PhotoViewerModalProps {
   photo: PhotoItem | null
   photos: PhotoItem[]
   people: PersonProfile[]
+  onSimilar: () => void
   onClose: () => void
   onSelectPhoto: (photo: PhotoItem) => void
   onUpdatePeople: (people: PersonProfile[]) => void
@@ -23,6 +24,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   photo,
   photos,
   people,
+  onSimilar,
   onClose,
   onSelectPhoto,
   onUpdatePeople,
@@ -228,6 +230,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <button className="rounded-lg px-3 py-2 text-xs bg-white/10 hover:bg-white/20" onClick={onSimilar} title="查找相似照片">找相似</button>
             {/* Zoom Out */}
             <button
               onClick={handleZoomOut}
@@ -306,16 +309,20 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 
         {/* Center Image Container */}
         <div className="flex-1 flex items-center justify-center p-8 overflow-hidden">
-          <img
-            src={photo.dataUrl || photo.thumbnailUrl}
-            alt={photo.name}
-            style={{
-              transform: `scale(${scale}) rotate(${rotation}deg)`,
-              transition: 'transform 0.15s ease-out'
-            }}
-            className="max-h-full max-w-full object-contain pointer-events-auto"
-            draggable={false}
-          />
+          {photo.dataUrl || photo.thumbnailUrl ? (
+            <img
+              src={photo.dataUrl || photo.thumbnailUrl}
+              alt={photo.name}
+              style={{
+                transform: `scale(${scale}) rotate(${rotation}deg)`,
+                transition: 'transform 0.15s ease-out'
+              }}
+              className="max-h-full max-w-full object-contain pointer-events-auto"
+              draggable={false}
+            />
+          ) : (
+            <p role="status" className="text-sm text-white/80">正在读取原图…</p>
+          )}
         </div>
 
         {/* Previous & Next Navigation Buttons */}

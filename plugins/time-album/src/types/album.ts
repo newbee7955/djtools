@@ -20,6 +20,8 @@ export interface PhotoItem {
   updatedAt: number
   dataUrl?: string
   thumbnailUrl?: string
+  previewFailed?: boolean
+  thumbnailKey?: string
   date: Date
   dateStr: string // "YYYY-MM-DD"
   year: number

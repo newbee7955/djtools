@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { readFile, mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -52,16 +52,24 @@ test('plugin actions require enabled identity, its registered main frame and its
     false,
   )
 })
-test('directory selection authorizes one change for exactly its plugin document and selected directory', () => {
+test('directory selection authorizes one change for exactly its plugin document and selected directory', async () => {
   assert.equal(typeof workspace.DirectorySelections, 'function')
   const grants = new workspace.DirectorySelections()
   const frame = {},
     other = {}
-  grants.remember(frame, 'notepad', process.cwd())
-  assert.equal(grants.consume(other, 'notepad', process.cwd()), false)
-  assert.equal(grants.consume(frame, 'markdown-editor', process.cwd()), false)
-  assert.equal(grants.consume(frame, 'notepad', process.cwd()), true)
-  assert.equal(grants.consume(frame, 'notepad', process.cwd()), false)
+  await grants.remember(frame, 'notepad', process.cwd())
+  assert.equal(await grants.consume(other, 'notepad', process.cwd()), undefined)
+  assert.equal(await grants.consume(frame, 'markdown-editor', process.cwd()), undefined)
+  assert.equal(await grants.consume(frame, 'notepad', tmpdir()), undefined)
+  const first = grants.consume(frame, 'notepad', process.cwd())
+  const second = grants.consume(frame, 'notepad', process.cwd())
+  const accepted = (await Promise.all([first, second])).filter(Boolean)
+  assert.deepEqual(accepted, [await realpath(process.cwd())])
+  assert.equal(await grants.consume(frame, 'notepad', process.cwd()), undefined)
+  await grants.remember(frame, 'notepad', process.cwd())
+  const stale = grants.consume(frame, 'notepad', process.cwd())
+  grants.clear(frame)
+  assert.equal(await stale, undefined)
   assert.equal(workspace.ownWorkspace('notepad', undefined), 'notepad')
   assert.throws(() => workspace.ownWorkspace('notepad', 'markdown-editor'))
 })
@@ -200,6 +208,9 @@ test('IPC request shapes validate at the native boundary before a service is inv
     policy.validatePluginArguments('plugin:workspace:list-files', ['time-album', ['jpg'], '', true]),
   )
   assert.throws(() => policy.validatePluginArguments('plugin:workspace:list-files', ['time-album', 'jpg']))
+  assert.doesNotThrow(() => policy.validatePluginArguments('plugin:workspace:list-files', ['time-album', ['jpg'], '', true, 7]))
+  assert.throws(() => policy.validatePluginArguments('plugin:workspace:list-files', ['time-album', ['jpg'], '', true, {}]))
+  assert.doesNotThrow(() => policy.validatePluginArguments('plugin:workspace:read-photo-preview', ['photo.jpg']))
   assert.throws(() => policy.validatePluginArguments('plugin:pin:set-opacity', ['pin-fixture', Infinity]))
   assert.doesNotThrow(() =>
     policy.validatePluginArguments('plugin:remote-assist:request-session', ['123456789', 'view', undefined]),

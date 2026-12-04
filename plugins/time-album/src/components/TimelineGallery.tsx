@@ -1,4 +1,5 @@
 import React from 'react'
+import { PhotoThumbnail } from './PhotoThumbnail'
 import { GridSize, MonthGroup, PhotoItem } from '../types/album'
 
 interface TimelineGalleryProps {
@@ -9,6 +10,64 @@ interface TimelineGalleryProps {
   onTagClick?: (tag: string) => void
   onScrollTop?: () => void
 }
+
+// A network batch or a single decoded preview should not redraw thousands of cards.
+const PhotoCard = React.memo(function PhotoCard({
+  photo, aspect, onSelectPhoto, onTagClick
+}: Pick<TimelineGalleryProps, 'onSelectPhoto' | 'onTagClick'> & { photo: PhotoItem; aspect: string }) {
+  return (
+    <div
+      onClick={() => onSelectPhoto(photo)}
+      className={`group relative rounded-xl overflow-hidden cursor-pointer bg-muted/40 border border-border/40 shadow-xs hover:shadow-md transition-all duration-200 ${aspect}`}
+    >
+      <PhotoThumbnail photo={photo} />
+
+      {/* Subtle portrait badge if tagged */}
+      {(photo.aiTags?.includes('人像') || !!photo.peopleIds?.length) && (
+        <div className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/50 backdrop-blur-xs text-white text-[9px] font-medium flex items-center gap-0.5 shadow-xs">
+          <span>👤</span>
+          {photo.peopleIds && photo.peopleIds.length > 0 && (
+            <span>已归类</span>
+          )}
+        </div>
+      )}
+
+      {/* Gradient overlay on hover */}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-between p-2">
+        <div className="flex items-center justify-end">
+          {photo.exif?.cameraModel && (
+            <span className="text-[10px] text-white/90 bg-black/50 backdrop-blur-xs px-1.5 py-0.5 rounded">
+              📷 {photo.exif.cameraModel}
+            </span>
+          )}
+        </div>
+        <div>
+          <p className="text-[11px] text-white font-medium truncate drop-shadow-xs">
+            {photo.name}
+          </p>
+          {photo.tags && photo.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1 mt-1">
+              {photo.tags.slice(0, 3).map((t) => (
+                <span
+                  key={t}
+                  onClick={(e) => {
+                    if (onTagClick) {
+                      e.stopPropagation()
+                      onTagClick(t)
+                    }
+                  }}
+                  className="text-[9px] bg-white/20 hover:bg-white/35 backdrop-blur-xs text-white px-1.5 py-0.5 rounded transition-colors"
+                >
+                  #{t}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})
 
 export const TimelineGallery: React.FC<TimelineGalleryProps> = ({
   monthGroups,
@@ -135,62 +194,8 @@ export const TimelineGallery: React.FC<TimelineGalleryProps> = ({
               {/* Grid of photos */}
               <div className={`grid ${getGridColsClass()}`}>
                 {group.photos.map((photo) => (
-                  <div
-                    key={photo.id}
-                    onClick={() => onSelectPhoto(photo)}
-                    className={`group relative rounded-xl overflow-hidden cursor-pointer bg-muted/40 border border-border/40 shadow-xs hover:shadow-md transition-all duration-200 ${getItemHeightClass()}`}
-                  >
-                    <img
-                      src={photo.thumbnailUrl || photo.dataUrl}
-                      alt={photo.name}
-                      loading="lazy"
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    />
-
-                    {/* Subtle portrait badge if tagged */}
-                    {(photo.aiTags?.includes('人像') || photo.peopleIds?.length) && (
-                      <div className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/50 backdrop-blur-xs text-white text-[9px] font-medium flex items-center gap-0.5 shadow-xs">
-                        <span>👤</span>
-                        {photo.peopleIds && photo.peopleIds.length > 0 && (
-                          <span>已归类</span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Gradient overlay on hover */}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-between p-2">
-                      <div className="flex items-center justify-end">
-                        {photo.exif?.cameraModel && (
-                          <span className="text-[10px] text-white/90 bg-black/50 backdrop-blur-xs px-1.5 py-0.5 rounded">
-                            📷 {photo.exif.cameraModel}
-                          </span>
-                        )}
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-white font-medium truncate drop-shadow-xs">
-                          {photo.name}
-                        </p>
-                        {photo.tags && photo.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mt-1">
-                            {photo.tags.slice(0, 3).map((t) => (
-                              <span
-                                key={t}
-                                onClick={(e) => {
-                                  if (onTagClick) {
-                                    e.stopPropagation()
-                                    onTagClick(t)
-                                  }
-                                }}
-                                className="text-[9px] bg-white/20 hover:bg-white/35 backdrop-blur-xs text-white px-1.5 py-0.5 rounded transition-colors"
-                              >
-                                #{t}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <PhotoCard key={photo.id} photo={photo} aspect={getItemHeightClass()}
+                    onSelectPhoto={onSelectPhoto} onTagClick={onTagClick} />
                 ))}
               </div>
             </div>

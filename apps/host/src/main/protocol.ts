@@ -1,4 +1,5 @@
-import { protocol, net } from 'electron'
+import { app, protocol, net } from 'electron'
+import { join } from 'node:path'
 import { resolveChildPath } from './security/local-path.ts'
 import { pathToFileURL } from 'url'
 import { existsSync } from 'fs'
@@ -38,6 +39,14 @@ export function registerPluginProtocol(): void {
         if(resource)return resource
       }
       const pluginId = url.hostname
+      if (pluginId === 'time-album' && url.pathname.startsWith('/album-assets/')) {
+        const name = url.pathname.slice('/album-assets/'.length)
+        if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(name)) return new Response(null,{status:404})
+        const root = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'release')
+        const asset = join(root, 'album-assets', name)
+        if (!existsSync(asset)) return new Response(null,{status:404})
+        return net.fetch(pathToFileURL(asset).href)
+      }
       let pathname = decodeURIComponent(url.pathname)
       if (pathname.startsWith('/')) {
         pathname = pathname.slice(1)

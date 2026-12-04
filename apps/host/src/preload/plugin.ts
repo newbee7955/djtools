@@ -14,6 +14,7 @@ import type {
 } from '@doujiao/plugin-sdk'
 
 let registeredLifecycle: PluginLifecycle | null = null
+let nextListRequest = 0
 
 // 从沙箱自定义协议 URL (如 doujiao-plugin://<plugin-id>/index.html) 动态解析宿主分配的真实 pluginId
 const currentPluginId =
@@ -41,8 +42,20 @@ const sdk: DoujiaoSDK = {
       ipcRenderer.invoke('plugin:workspace:set-directory', directory, scope),
     selectDirectory: (defaultPath?: string) =>
       ipcRenderer.invoke('plugin:workspace:select-directory', defaultPath),
-    listFiles: (scope?: string, extensions?: string[], subPath?: string, recursive?: boolean) =>
-      ipcRenderer.invoke('plugin:workspace:list-files', scope, extensions, subPath, recursive),
+    listFiles: async (scope, extensions, subPath, recursive, onBatch) => {
+      if (!onBatch) return ipcRenderer.invoke('plugin:workspace:list-files', scope, extensions, subPath, recursive)
+      const id = ++nextListRequest
+      const receive = (_event: Electron.IpcRendererEvent, request: number, files: WorkspaceFileItem[]) => {
+        if (request === id) onBatch(files)
+      }
+      ipcRenderer.on('plugin:workspace:file-batch', receive)
+      try {
+        return await ipcRenderer.invoke('plugin:workspace:list-files', scope, extensions, subPath, recursive, id)
+      } finally {
+        ipcRenderer.removeListener('plugin:workspace:file-batch', receive)
+      }
+    },
+    readPhotoPreview: relativePath => ipcRenderer.invoke('plugin:workspace:read-photo-preview', relativePath),
     readFile: (relativePath: string, scope?: string) =>
       ipcRenderer.invoke('plugin:workspace:read-file', relativePath, scope),
     writeFile: (relativePath: string, content: string, scope?: string) =>
@@ -471,6 +484,11 @@ const sdk: DoujiaoSDK = {
   },
 
   lifecycle: {
+    onShown: callback => {
+      const handler = () => callback()
+      ipcRenderer.on('plugin:lifecycle:shown', handler)
+      return () => { ipcRenderer.removeListener('plugin:lifecycle:shown', handler) }
+    },
     register: (hooks: PluginLifecycle) => {
       registeredLifecycle = hooks
       if (hooks.activate) {

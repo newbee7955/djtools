@@ -523,6 +523,7 @@ export class PluginViewContainerManager {
 
     // 2. 检查或新建目标插件的 View
     let instance = this.views.get(pluginId)
+    const reopening = instance && !instance.isAttached
     if (!instance) {
       instance = this.createPluginView(pluginId)
       this.views.set(pluginId, instance)
@@ -532,6 +533,9 @@ export class PluginViewContainerManager {
     if (!instance.isAttached) {
       this.mainWindow.contentView.addChildView(instance.view)
       instance.isAttached = true
+      if (reopening && !instance.view.webContents.isDestroyed()) {
+        instance.view.webContents.send('plugin:lifecycle:shown')
+      }
     }
 
     this.activePluginId = pluginId

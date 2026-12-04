@@ -413,7 +413,9 @@ export interface DoujiaoSDK {
     getDirectory(scope?: string): Promise<string>;
     setDirectory(directory: string, scope?: string): Promise<string>;
     selectDirectory(defaultPath?: string): Promise<{ canceled: boolean; directoryPath?: string }>;
-    listFiles(scope?: string, extensions?: string[], subPath?: string, recursive?: boolean): Promise<WorkspaceFileItem[]>;
+    /** onBatch receives newly discovered files. The promise still returns the complete sorted list. */
+    listFiles(scope?: string, extensions?: string[], subPath?: string, recursive?: boolean, onBatch?: (files: WorkspaceFileItem[]) => void): Promise<WorkspaceFileItem[]>;
+    readPhotoPreview?(relativePath: string): Promise<{ dataUrl: string; exifHeader?: string }>;
     readFile(relativePath: string, scope?: string): Promise<string>;
     writeFile(relativePath: string, content: string, scope?: string): Promise<{ success: boolean; filePath: string }>;
     deleteFile(relativePath: string, scope?: string): Promise<boolean>;
@@ -616,6 +618,8 @@ export interface DoujiaoSDK {
   /** 注册插件生命周期钩子 */
   lifecycle: {
     register(hooks: PluginLifecycle): void;
+    /** Called when an existing plugin view is shown again, without a page reload. */
+    onShown?(callback: () => void): () => void;
   };
 }
 

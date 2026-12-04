@@ -1,0 +1,11 @@
+ .discover .chip,.discover input:not([type=file]),.discover select {
+  display:inline-flex; align-items:center; justify-content:center; padding:8px 14px;
+  font-size:13px; border:1px solid color-mix(in srgb,currentColor 17%,transparent);
+  border-radius:10px; background:transparent; color:inherit;
+}
+.discover .chip { cursor:pointer; font-weight:500 }
+.discover .chip:hover { background:#f3981917 }
+.discover .chip.primary { background:#c9520b; color:white; border-color:transparent }
+.discover .chip:disabled { opacity:.5; cursor:default }
+.discover-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(138px,1fr)); gap:10px }
+.discover [role=alert] { font-size:13px; color:#d15224; overflow-wrap:anywhere }
