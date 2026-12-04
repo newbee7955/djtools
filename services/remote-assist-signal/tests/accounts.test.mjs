@@ -22,7 +22,9 @@ test('PostgreSQL account lifecycle and device presence', { skip: !database && 's
   await base.query('CREATE SCHEMA ' + schema)
   const db = new pg.Pool({ connectionString: database, options: '-c search_path=' + schema })
   const mail = []
-  const accounts = new AccountService({ db, secret: randomBytes(32), registration: 'invite', invite: 'join-test', sendCode: async (...args) => { mail.push(args) } })
+  const {generateInvite}=await import('../src/make-invite.ts')
+  const invite=generateInvite()
+  const accounts = new AccountService({ db, secret: randomBytes(32), registration: 'invite', invite, sendCode: async (...args) => { mail.push(args) } })
   const server = new SignalServer({ port: 0, accounts })
   t.after(async () => {
     await server.stop()
@@ -40,8 +42,10 @@ test('PostgreSQL account lifecycle and device presence', { skip: !database && 's
     return { status: r.status, data: await r.json() }
   }
   const password = 'test passphrase for accounts'
+  assert.equal((await request('register/code',{email:'stale@example.invalid',invite:'previous-invitation'})).status,403)
+  assert.equal(mail.length,0)
   const register = async email => {
-    const sent = await request('register/code', { email, invite: 'join-test' })
+    const sent = await request('register/code', { email, invite })
     assert.equal(sent.status, 200)
     const code = mail.findLast(m => m[0] === email)[2]
     assert.match(code, /^\d{6}$/)
@@ -57,7 +61,7 @@ test('PostgreSQL account lifecycle and device presence', { skip: !database && 's
   assert.equal(mail.length, 0)
   const alice = await register(a), bob = await register(b)
   const weakEmail = 'weak@example.org'
-  await request('register/code', { email: weakEmail, invite: 'join-test' })
+  await request('register/code', { email: weakEmail, invite })
   const weakCode = mail.findLast(m => m[0] === weakEmail)[2]
   for (const weak of ['fourteencharss', 'password123456789', 'aaaaaaaaaaaaaaa']) {
     assert.equal((await request('register/complete', { email: weakEmail, code: weakCode, password: weak })).status, 400)

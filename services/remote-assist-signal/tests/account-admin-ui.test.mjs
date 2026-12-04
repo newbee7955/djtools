@@ -16,6 +16,7 @@ test('administrator can look up an account, open its devices and confirm a destr
  const pass='local-test manager secret only'
  const ops=createManagement([await makeOperator('local','manager',pass)],async(op,args)=>{
   calls.push(op)
+  if(op==='invite')return {mode:'invite',code:'QR7M2AX9'}
   if(op==='accounts')return {rows:[{id,email:'alice@example.test',devices:1,verified_at:new Date()}]}
   if(op==='devices')return {devices:[{name:'Lab PC',kind:'windows',device_code:'123456789',public_key:'demo',online:true}],grants:[],leases:[]}
   return {ok:true}
@@ -37,6 +38,13 @@ test('administrator can look up an account, open its devices and confirm a destr
  await p.keyboard.type(pass);assert.equal(await name.inputValue(),'local');assert.equal(await password.inputValue(),pass)
  await p.getByRole('button',{name:'登录',exact:true}).click()
  await p.getByText('alice@example.test',{exact:true}).waitFor()
+ await p.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>{window.testCopied=v}}}))
+ assert.ok(!calls.includes('invite'))
+ await p.getByRole('button',{name:'查看邀请码'}).click()
+ const invitation=p.getByLabel('当前邀请码')
+ await invitation.waitFor();assert.equal(await invitation.inputValue(),'QR7M2AX9')
+ await p.getByRole('button',{name:'复制邀请码'}).click()
+ await p.getByText('邀请码已复制。',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.testCopied),'QR7M2AX9')
  await checkInput(p.getByLabel('查找账号'),360)
  await p.getByRole('button',{name:'设备与授权'}).click()
  await p.getByText('Lab PC',{exact:true}).waitFor()
@@ -50,6 +58,7 @@ test('administrator can look up an account, open its devices and confirm a destr
  assert.equal(calls.filter(op=>op==='unbind').length,1)
  await p.getByRole('button',{name:'退出管理'}).click()
  await p.getByRole('heading',{name:'管理员登录'}).waitFor()
+ assert.equal(await invitation.inputValue(),'');assert.equal(await invitation.isVisible(),false)
  assert.equal(await p.getByText('Lab PC',{exact:true}).count(),0)
  assert.deepEqual(errors,[])
 })

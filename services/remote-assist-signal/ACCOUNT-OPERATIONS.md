@@ -6,7 +6,7 @@
 
 1. 阅读 [服务说明](README.md) 并完成 WSS 和 TURN 配置。HTTPS 反向代理只额外公开 `/v1/account/`。管理服务继续监听服务器回环，两个 Unix 套接字均不得反代到公网。
 2. 准备独立的数据库引导密码、业务数据库密码和持久的账号密钥，以及支持认证 TLS 的 SMTP 发件账号。不要提交 `.env` 文件。数据库按需创建，账号服务启动前会运行迁移。首次创建数据库卷后要按 PostgreSQL 的改密流程轮换业务密码。
-3. 默认邀请注册，设置 `ACCOUNT_REGISTRATION_MODE=invite` 和高熵的 `ACCOUNT_INVITE`，把邀请码通过私下渠道发给测试者。设置 `closed` 可暂停注册。确认邮件投递、限流、重置及撤销有效后，才由运营者设置 `public`。
+3. 默认邀请注册，设置 `ACCOUNT_REGISTRATION_MODE=invite`。首次部署或轮换时可用 `node src/make-invite.ts` 生成 8 位随机邀请码，保存为部署配置中的 `ACCOUNT_INVITE`。保留这个值，避免每次重启都改变邀请码。管理员登录后台后可在「注册邀请码」中查看和复制当前生效的码，只读管理员不能查看。只通过私下渠道发给受邀者。设置 `closed` 可暂停注册。确认邮件投递、限流、重置及撤销有效后，才由运营者设置 `public`。
 4. 按 README 中的 Nginx 示例覆盖 X-Real-IP，确保 `ACCOUNT_TRUSTED_PROXY` 精确匹配信令进程看到的最近一级代理 IP。未配置时以 TCP 来源限流，在反向代理之后可能把多个用户计入同一个来源。
 
 ## 启用账号管理

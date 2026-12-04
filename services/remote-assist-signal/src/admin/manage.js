@@ -12,9 +12,33 @@ async function api(path,data){
  if(!r.ok)throw Error(({403:'权限不足或确认密码错误。',404:'未启用账号管理。',429:'尝试过于频繁，请稍后再试。',503:'服务暂不可用或数据已变化，请刷新后重试。'})[r.status]||'操作失败。')
  return r.json()
 }
-function lock(){++seq;csrf='';role='';account=null;action=null;el('list').replaceChildren();el('confirm').close();el('stepup').value='';el('console').hidden=true;el('logout').hidden=true;el('loginPanel').hidden=false}
-function signed(s){csrf=s.csrf;role=s.role;el('console').hidden=false;el('logout').hidden=false;el('loginPanel').hidden=true;msg(s.name+' · '+(role==='manager'?'管理员':'只读管理员'));return select('accounts')}
+function lock(){++seq;csrf='';role='';account=null;action=null;clearInvite();el('invitePanel').hidden=true;el('list').replaceChildren();el('confirm').close();el('stepup').value='';el('console').hidden=true;el('logout').hidden=true;el('loginPanel').hidden=false}
+function signed(s){csrf=s.csrf;role=s.role;clearInvite();el('invitePanel').hidden=role!=='manager';el('console').hidden=false;el('logout').hidden=false;el('loginPanel').hidden=true;msg(s.name+' · '+(role==='manager'?'管理员':'只读管理员'));return select('accounts')}
 function run(fn){return async ev=>{ev?.preventDefault();try{await fn()}catch(e){msg(e.message)}}}
+let inviteRequest=0,inviteTimer
+function clearInvite(){
+ ++inviteRequest;clearTimeout(inviteTimer);el('inviteValue').value='';el('inviteDetails').hidden=true;el('inviteStatus').textContent=''
+ const show=el('showInvite');show.disabled=false;show.textContent='查看邀请码';show.setAttribute('aria-expanded','false')
+}
+el('showInvite').onclick=run(async()=>{
+ if(!el('inviteDetails').hidden){clearInvite();return}
+ const request=++inviteRequest,show=el('showInvite');show.disabled=true
+ try{
+  const {mode,code}=await api('invite',{})
+  if(request!==inviteRequest||role!=='manager')return
+  if(!code){el('inviteStatus').textContent=mode==='public'?'当前开放注册，无需邀请码。':mode==='closed'?'当前已关闭注册。':'尚未配置邀请码。';return}
+  el('inviteValue').value=code;el('inviteDetails').hidden=false;show.textContent='隐藏邀请码';show.setAttribute('aria-expanded','true')
+  el('inviteStatus').textContent='请只分享给受邀人。一分钟后自动隐藏。';inviteTimer=setTimeout(clearInvite,60000)
+ }finally{if(request===inviteRequest)show.disabled=false}
+})
+el('copyInvite').onclick=run(async()=>{
+ const input=el('inviteValue'),request=inviteRequest
+ if(!input.value||role!=='manager')return
+ try{await navigator.clipboard.writeText(input.value);if(request===inviteRequest)el('inviteStatus').textContent='邀请码已复制。'}
+ catch{if(request===inviteRequest){input.focus();input.select();el('inviteStatus').textContent='已选中邀请码，请手动复制。'}}
+})
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInvite()})
+window.addEventListener('pagehide',clearInvite)
 function button(title,fn){const b=document.createElement('button');b.type='button';b.textContent=title;b.onclick=run(fn);return b}
 function command(op,id,target,description){return button(labels[op],()=>{action={action:op,id,target};el('detail').textContent=labels[op]+' · '+description;el('stepup').value='';el('confirm').showModal();el('stepup').focus()})}
 function table(headers,rows){

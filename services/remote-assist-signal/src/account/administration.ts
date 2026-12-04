@@ -9,6 +9,11 @@ export function accountAdministration(service:AccountService,presence:Presence):
  return async(op,args,actor)=>{
   const {id='',q='',target='',offset='0'}=args
   if(!/^[a-zA-Z0-9._-]{1,40}$/.test(actor))throw Error('Invalid actor')
+  if(op==='invite'){
+   const mode=service.options.registration
+   await service.audit(pool,'admin.invite.view','ok',undefined,actor)
+   return mode==='invite'?{mode,code:service.options.invite||null}:{mode}
+  }
   if(op==='security-event'){
    if(!['admin.login','admin.confirm','admin.permission'].includes(args.event)||!['ok','denied'].includes(args.outcome)||(args.subject||'').length>190)throw Error('Invalid audit event')
    await service.audit(pool,args.event,args.outcome,undefined,actor,args.subject||undefined)

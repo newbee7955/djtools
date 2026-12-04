@@ -77,6 +77,10 @@ export function createManagement(users:Operator[],invoke:ManagementCall):ManageH
        send(200,await invoke(op,{id,q,offset},s.user.name));return
      }
      if(!post||req.headers['x-csrf-token']!==s.csrf){send(403);return}
+     if(path.pathname==='/api/admin/invite'){
+       if(s.user.role!=='manager'){await record('admin.permission','denied',s.user.name,'invite');send(403);return}
+       send(200,await invoke('invite',{},s.user.name));return
+     }
      if(path.pathname==='/api/admin/logout'){
        sessions.delete(cookie!);res.setHeader('Set-Cookie','djAdmin=; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=0');send(200);return
      }
