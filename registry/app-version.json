@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.2.2/djtools-Setup-1.2.2.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.3.0/djtools-Setup-1.3.0.exe"
   ],
-  "version": "1.2.2",
-  "releaseDate": "2026-12-03",
+  "version": "1.3.0",
+  "releaseDate": "2026-12-04",
   "productName": "豆角工具箱",
-  "changelog": "修复桌面文件暂存岛无法打开浮窗、选择文件、粘贴或保存设置的问题。可用 Alt+Shift+D 展开或折叠抽屉。\n工作台和抽屉会同步更新暂存列表与设置，打开后不再反复读取配置。禁用插件时，抽屉会关闭并释放快捷键。\n已安装的官方暂存岛会随本次宿主升级自动更新至 1.0.1，保留原有暂存记录和启用状态。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.2.2/djtools-Setup-1.2.2.exe",
-  "size": 173764345,
-  "sha256": "23e8c346d7d8251d3888a5fb4ef5468c55f0b9cef130fc18a597dd60485c9349",
-  "signature": "0MtL/ZDlCygFsehursnnVG98JTNvMHLWhcUxtqZdUeVr5L5K7G6lIHuUXZIUm88gDuScu+tmEljVNg/rmQflDA=="
+  "changelog": "时光相册升级至 1.6.2。本地与 Samba 相册支持分批显示照片、优先加载可见缩略图、缓存索引并在后台增量扫描。\n新增中文搜图、以图搜图、找相似、重复照片分组、优选推荐、场景分类、中英文 OCR 和多人合照筛选。\n新增离线地图、旅行相册、家庭成长时间轴和视频画面搜索。首页提供八个入口，修复多个主题下按钮文字对比度不足的问题。\n本次安装包包含离线搜图和文字识别资源。首次建立 AI 索引需要一定时间，可随时暂停与续建。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.3.0/djtools-Setup-1.3.0.exe",
+  "size": 493976718,
+  "sha256": "b5875cdad4193e07d806bdda56b1cb47d75d1e54df9df4db47f52a422c29c67d",
+  "signature": "CY6HopJuoGijOoJLZ8Zvms4mLyWkSDq8QZ696Kiq7mTn67WnsB+xWRLCG0f8+EDUz1hpr4HWjcpVjlSXyxeCDQ=="
 }
