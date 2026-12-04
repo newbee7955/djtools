@@ -187,6 +187,32 @@ test('generateTurnCredentials produces 5-minute ephemeral HMAC credentials', () 
   assert.equal(creds.urls.some((u) => u.startsWith('stun:')), false)
 })
 
+test('SignalServer: health expires a silent registration while a client sending heartbeats stays online', { timeout: 6000 }, async (t) => {
+  const server = new SignalServer({ port: 0, idleTimeoutMs: 500 })
+  const port = await server.start()
+  const active = createTestClient(createIdentity(), port)
+  const silent = createTestClient(createIdentity(), port)
+  let heartbeat
+  t.after(async () => {
+    clearInterval(heartbeat)
+    active.close()
+    silent.close()
+    await server.stop()
+  })
+  const count = async () => (await (await fetch('http://127.0.0.1:' + port + '/health')).json()).onlineDevices
+  for (const client of [active, silent]) {
+    await client.connect()
+    assert.equal((await client.waitForNextMessage()).type, 'registered')
+  }
+  assert.equal(await count(), 2)
+  heartbeat = setInterval(() => active.send({ type: 'ping' }), 80)
+  await new Promise(resolve => setTimeout(resolve, 850))
+  assert.equal(await count(), 1)
+  clearInterval(heartbeat)
+  await new Promise(resolve => setTimeout(resolve, 800))
+  assert.equal(await count(), 0)
+})
+
 test('SignalServer: registers two clients and forwards session envelopes', async () => {
   const server = new SignalServer({ port: 0, turnSecret: 'test_turn_secret' })
   const port = await server.start()

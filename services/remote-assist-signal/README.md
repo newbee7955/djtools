@@ -29,6 +29,10 @@ location /v1/signal {
 
 开放 443/TCP 供 WSS 使用，3478/UDP 与 3478/TCP 供中继鉴权，49152–65535/UDP 供中继分配。本地 Node 服务默认绑定回环，容器通过 `SIGNAL_BIND_HOST` 显式选择内部监听地址。健康接口仅表示信令服务运行，使用桌面端的链路诊断检查实际选定的 ICE 候选对。
 
+### 在线统计
+
+`/health` 的 `onlineDevices` 统计当前已注册的设备码。同一设备码重新连接时只计一次。连接正常关闭时立即注销。异常断网时，连续 90 秒未收到该连接的任何数据就注销，期间统计可能滞后。桌面端默认每 25 秒发送一次心跳。
+
 ## 本机验证
 
 仓库根目录运行 `npm test --workspace @doujiao/remote-assist-signal`。回环服务测试使用临时端口和临时密钥。两端的自动 ICE 模式同时收集直连和中继候选。诊断时设置 `DOUJIAO_REMOTE_ICE_MODE=direct-only` 或 `relay-only` 可仅测试指定路径。

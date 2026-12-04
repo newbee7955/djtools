@@ -16,6 +16,7 @@ export interface SignalServerOptions {
   turnSecret?: string
   turnHost?: string
   authToken?: string
+  idleTimeoutMs?: number
 }
 
 /** 单帧/单消息最大字节数，防止内存耗尽型 DoS */
@@ -295,11 +296,14 @@ export class SignalServer {
   private turnSecret?: string
   private turnHost: string
   private authToken?: string
+  private readonly idleTimeoutMs: number
   private activeConnections = new Set<WebSocketConnection>()
 
   constructor(options: SignalServerOptions = {}) {
     this.bindHost = options.bindHost || '127.0.0.1'
     this.port = options.port !== undefined ? options.port : 8080
+    // Desktop clients send a heartbeat every 25 seconds. Allow three missed beats plus jitter.
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 90_000
     this.turnSecret = options.turnSecret || process.env.TURN_SECRET
     this.turnHost = options.turnHost || process.env.TURN_HOST || 'turn.doujiao.dev'
     this.authToken = options.authToken || process.env.SIGNAL_AUTH_TOKEN || process.env.AUTH_TOKEN
@@ -369,15 +373,26 @@ export class SignalServer {
       deadline.unref()
       conn.send({ v: 1, type: 'challenge', from: 'server', timestamp: Date.now(), payload: { challenge } })
 
+      // Only incoming traffic counts. Native WebSocket pings never reach onMessage,
+      // and outbound signaling must not keep an unreachable device registered.
+      let idle: NodeJS.Timeout | undefined
+      const received = () => idle?.refresh()
       conn.onClose(() => {
         clearTimeout(deadline)
+        clearTimeout(idle)
+        socket.off('data', received)
         this.activeConnections.delete(conn)
         this.registry.unregisterBySocket(conn)
       })
 
       conn.onMessage((msg) => {
         this.handleMessage(conn, msg)
-        if (this.registry.getBySocket(conn)) clearTimeout(deadline)
+        if (!idle && this.registry.getBySocket(conn)) {
+          clearTimeout(deadline)
+          idle = setTimeout(() => conn.close(), this.idleTimeoutMs)
+          idle.unref()
+          socket.on('data', received)
+        }
       })
     })
   }
