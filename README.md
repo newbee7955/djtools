@@ -227,6 +227,8 @@ djtools/
 
 ## 🚀 快速开始
 
+维护 Windows 工具箱、安卓控制端或自建服务器，请先看[远程协助打包、安装与运维手册](docs/operations/remote-assist.md)。其中有安装包签名、部署配置、管理后台、升级回滚和故障排查步骤。
+
 ### 下载与安装
 
 前往 [GitHub Releases](https://github.com/newbee7955/djtools/releases/latest) 下载已发布的 Windows 安装包，双击运行安装即可。

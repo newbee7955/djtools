@@ -1,5 +1,7 @@
 # 远程协助信令与 TURN
 
+完整交付流程见[客户端和服务端运维手册](../../docs/operations/remote-assist.md)。首次自建可以从[配置模板](deployment.env.example)开始。本文中的 8080 是仓库默认的回环端口，已有部署请先核对实际端口。
+
 桌面端 1.2 与本目录的服务端配套升级。每条 WebSocket 连接先完成随机挑战和 Ed25519 设备身份验证，接着才接受会话请求。客户端验证对端设备码、公钥和信令签名，签名覆盖会话信息及包含 DTLS 指纹的 SDP。双方电脑分别批准本次文件和剪贴板权限，被控端在宿主窗口选择显示器。六位配对码五分钟有效，完成批准后失效。
 
 ## 部署
@@ -95,4 +97,4 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18081:127.0.0.1:18081 user@serv
 
 ## 本机验证
 
-仓库根目录运行 `npm test --workspace @doujiao/remote-assist-signal`。回环服务测试使用临时端口和临时密钥。两端的自动 ICE 模式同时收集直连和中继候选。诊断时设置 `DOUJIAO_REMOTE_ICE_MODE=direct-only` 或 `relay-only` 可仅测试指定路径。
+仓库根目录运行 `npm test --workspace @doujiao/remote-assist-signal`。回环服务测试使用临时端口和临时密钥。在支持分阶段协商的客户端组合中，自动模式优先尝试直连，必要时加入 TURN 再协商。Windows 诊断时可设置 `DOUJIAO_REMOTE_ICE_MODE=direct-only` 或 `relay-only`；测试结束后清除环境变量并完全重启客户端。

@@ -14,3 +14,4 @@ apps/host/native/**/build/
 services/*.zip
 *.obj
 .zcode
+docs/operations/private/
