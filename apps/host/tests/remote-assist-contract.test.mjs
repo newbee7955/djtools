@@ -14,6 +14,18 @@ import {
   MAX_INPUT_PAYLOAD_BYTES
 } from '../src/main/services/remote-assist/remote-assist-contract.ts'
 
+test('IME commits are bounded Unicode text, without embedded key controls or unpaired surrogates', () => {
+  const event = {sessionId:'s_1', seq:7, type:'text', text:'中文🙂 "abc"\n下一行'}
+  assert.deepEqual(parseInputEvent(event), event)
+  for (const text of ['', 7, 'x'.repeat(257), 'a\0b', '\ud800', '\udc00', 'x\b']) {
+    assert.throws(() => parseInputEvent({...event, text}))
+  }
+  const up = {sessionId:'s_1',seq:8,type:'pointer-button',button:'left',pressed:false,x:0.4,y:0.5,keyboardHint:true}
+  assert.equal(parseInputEvent(up).keyboardHint, true)
+  assert.equal(parseInputEvent({...up,pressed:true}).keyboardHint, undefined)
+  assert.equal(parseInputEvent({...up,button:'right'}).keyboardHint, undefined)
+})
+
 test('formatDeviceCode: formats raw 9-digit code and unformat cleans whitespace', () => {
   assert.equal(formatDeviceCode('839201442'), '839 201 442')
   assert.equal(formatDeviceCode('839 201 442'), '839 201 442')

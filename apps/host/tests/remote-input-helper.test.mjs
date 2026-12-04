@@ -51,6 +51,32 @@ function createFakeChild(acknowledge = true) {
   return child
 }
 
+test('IME uses a lossless UTF-16 frame and only reports focus for the latest requested click', async () => {
+  const child = createFakeChild()
+  const helper = new RemoteInputHelper({spawnHelper: () => child})
+  const hints = []
+  helper.onKeyboardFocus((seq, editable) => hints.push([seq,editable]))
+  await helper.start('test-session')
+  const text = '你好🙂 "a"\\\n下一行'
+  helper.send({type:'text', sessionId:'s', seq:1, text})
+  const frame = child.messages.at(-1)
+  assert.equal(frame.text, undefined)
+  assert.equal(Buffer.from(frame.utf16, 'hex').swap16().toString('utf16le'), text)
+  const reply = seq => child.stdout.emit('data', Buffer.from(JSON.stringify({type:'keyboard-focus',seq,editable:true})+'\n'))
+  const click = {type:'pointer-button',sessionId:'s',seq:2,button:'left',pressed:false,keyboardHint:true,x:.5,y:.5}
+  helper.send(click)
+  helper.send({...click,seq:3})
+  reply(2)
+  reply(3)
+  reply(3)
+  assert.deepEqual(hints, [[3,true]])
+  helper.send({...click,seq:4})
+  await helper.releaseAll()
+  reply(4)
+  assert.equal(hints.length,1)
+  await helper.stop()
+})
+
 test('RemoteInputHelper: sends hello with token and sends input events', async () => {
   const fakeChild = createFakeChild()
   const helper = new RemoteInputHelper({

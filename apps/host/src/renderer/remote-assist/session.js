@@ -1159,6 +1159,11 @@ export function startSession(config) {
       } else {
         // 受控端：启动桌面屏幕流捕获（带超时重试）
         localStreamPromise = captureScreen();
+        if (permission === 'control') window.remoteAssistSession.onInput?.(hint => {
+          if (hint?.action !== 'keyboard-focus' || hint.displayId !== config.displayId ||
+              dataChannel?.readyState !== 'open') return
+          dataChannel.send(JSON.stringify(hint))
+        })
 
         // 诊断看门狗：如果受控端就绪 15 秒内未收到任何 Offer 信令，输出明确诊断
         offerWaitTimer = setTimeout(() => {
@@ -1192,7 +1197,7 @@ export function startSession(config) {
           dataChannel=channel
           const opened=()=>{
             control.bind(channel)
-            channel.send(JSON.stringify({kind:'control',action:'display',displayId:config.displayId}))
+            channel.send(JSON.stringify({kind:'control',action:'display',displayId:config.displayId,imeText:permission==='control'}))
             notifyConnected()
           }
           channel.onopen=opened

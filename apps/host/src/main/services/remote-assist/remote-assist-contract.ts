@@ -202,6 +202,8 @@ export function parseInputEvent(value: unknown): RemoteAssistInputEvent {
         sessionId: event.sessionId,
         seq: event.seq,
         ...optionalInputPoint(event.x, event.y),
+        ...(event.keyboardHint === true && event.button === 'left' && !event.pressed && event.x !== undefined
+          ? { keyboardHint: true as const } : {}),
         button: event.button,
         pressed: event.pressed
       }
@@ -221,6 +223,14 @@ export function parseInputEvent(value: unknown): RemoteAssistInputEvent {
       }
     }
 
+    case 'text': {
+      const text = event.text
+      if (typeof text !== 'string' || !text.length || text.length > 256 ||
+          /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff]/u.test(text)) {
+        throw new Error('Invalid IME text')
+      }
+      return { type:'text', sessionId:event.sessionId, seq:event.seq, text }
+    }
     case 'key': {
       if (typeof event.code !== 'string' || !event.code.trim()) {
         throw new Error('Key event code must be a non-empty string')

@@ -28,6 +28,8 @@ export class RemoteInputHelper {
   private finishHello?: (accepted: boolean) => void
   private emitter = new EventEmitter()
   private stdoutBuffer = ''
+  private focusSeq?: number
+  private focusTimer?: NodeJS.Timeout
 
   constructor(options: RemoteInputHelperOptions = {}) {
     this.spawnHelper = options.spawnHelper
@@ -146,7 +148,12 @@ export class RemoteInputHelper {
         const msg = JSON.parse(trimmed)
         if (msg.type === 'ack' && msg.op === 'hello') {
           this.finishHello?.(msg.success === true)
+        } else if (msg.type === 'keyboard-focus' && this.started && this.focusSeq !== undefined &&
+            msg.seq === this.focusSeq && typeof msg.editable === 'boolean') {
+          this.cancelFocus()
+          this.emitter.emit('keyboard-focus', msg.seq, msg.editable)
         } else if (msg.type === 'local-override' && this.started) {
+          this.cancelFocus()
           this.emitter.emit('override', msg)
         }
       } catch {}
@@ -168,10 +175,36 @@ export class RemoteInputHelper {
       throw new Error('Remote input helper is not started')
     }
 
-    if (!this.sendRaw({ ...event, token: this.sessionToken })) throw new Error('原生输入通道已关闭')
+    // Keep arbitrary IME text out of the native helper's simple JSONL field parser.
+    const wire = event.type === 'text'
+      ? { type:'text', seq:event.seq, utf16:Buffer.from(event.text,'utf16le').swap16().toString('hex') }
+      : event
+    if (!this.sendRaw({ ...wire, token: this.sessionToken })) throw new Error('原生输入通道已关闭')
+    if (event.type === 'pointer-button') {
+      this.cancelFocus()
+      if (event.keyboardHint && !event.pressed && event.button === 'left') {
+        const seq = this.focusSeq = event.seq
+        // Let the window process the click without blocking input or polling the desktop.
+        this.focusTimer = setTimeout(() => {
+          if (this.started && this.focusSeq === seq) this.sendRaw({type:'query-focus',seq,token:this.sessionToken})
+        }, 140)
+        this.focusTimer.unref()
+      }
+    }
+  }
+
+  private cancelFocus(): void {
+    clearTimeout(this.focusTimer)
+    this.focusSeq = undefined
+  }
+
+  public onKeyboardFocus(callback: (seq:number, editable:boolean) => void): () => void {
+    this.emitter.on('keyboard-focus', callback)
+    return () => this.emitter.off('keyboard-focus', callback)
   }
 
   public setDisplay(point: {x:number; y:number} | null): void {
+    this.cancelFocus()
     if (!this.started || !this.sessionToken) return
     this.sendRaw({type:'select-display',token:this.sessionToken,selected:!!point,px:point?.x,py:point?.y})
   }
@@ -186,6 +219,7 @@ export class RemoteInputHelper {
   }
 
   public async releaseAll(): Promise<void> {
+    this.cancelFocus()
     if (!this.started || !this.sessionToken) return
     this.sendRaw({
       type: 'release-all',
@@ -194,6 +228,7 @@ export class RemoteInputHelper {
   }
 
   public async stop(): Promise<void> {
+    this.cancelFocus()
     if (!this.child) return
     this.started = false
     this.finishHello?.(false)

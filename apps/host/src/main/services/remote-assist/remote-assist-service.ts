@@ -746,6 +746,14 @@ export class RemoteAssistService {
     return () => this.emitter.removeListener('webrtc-signal', callback)
   }
 
+  public onKeyboardFocus(sessionId: string, callback: (seq:number, editable:boolean) => void): () => void {
+    return this.inputHelper?.onKeyboardFocus?.((seq, editable) => {
+      if (this.state.phase === 'connected' && this.state.role === 'controlled' &&
+          this.state.permission === 'control' && this.state.sessionId === sessionId &&
+          this.revokedInputSession !== sessionId) callback(seq, editable)
+    }) ?? (() => {})
+  }
+
   public sendWebRtcSignal(type: 'offer' | 'answer' | 'ice-candidate', payload: any): void {
     const { peerDeviceCode, sessionId } = this.state
     if (!peerDeviceCode) {

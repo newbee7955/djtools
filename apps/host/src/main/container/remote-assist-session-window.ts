@@ -85,6 +85,7 @@ export class RemoteAssistSessionWindow {
   private isDomReady = false
   private pendingSignals: any[] = []
   private unsubWebRtc: (() => void) | null = null
+  private unsubKeyboard?: () => void
   private cleanupDisplay?: () => void
   private stopWatchingScreens?: () => void
   private dxgiStarting: Promise<void> | null = null
@@ -200,6 +201,15 @@ export class RemoteAssistSessionWindow {
   private setupIpc(): void {
     // 仅查看（view-only）会话：禁止主动发送文件与聊天，并把闸门下发给 TransferService
     const canSend = this.options.permission === 'control'
+    if (canSend && this.options.role === 'controlled') {
+      this.unsubKeyboard = this.options.service.onKeyboardFocus?.(this.options.sessionId, (seq, editable) => {
+        const grant = this.displayGrant()
+        if (!grant || !this.window || this.window.isDestroyed() || this.isDestroyed) return
+        this.window.webContents.send('remote-assist:session:input', {
+          kind:'control', action:'keyboard-focus', displayId:grant.displayId, seq, editable
+        })
+      })
+    }
     // 监听服务层从远端接收到的 WebRTC 信令，转发给会话窗口渲染进程
     this.unsubWebRtc = this.options.service.onWebRtcSignal((envelope: RemoteAssistSignalEnvelope) => {
       const sig = {
@@ -407,6 +417,8 @@ export class RemoteAssistSessionWindow {
     this.isDestroyed = true
 
     this.options.onDestroy?.()
+    this.unsubKeyboard?.()
+    this.unsubKeyboard = undefined
 
     if (this.unsubWebRtc) {
       this.unsubWebRtc()

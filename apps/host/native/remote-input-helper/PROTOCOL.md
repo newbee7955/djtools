@@ -29,6 +29,10 @@ All messages are single-line JSON objects terminated by `\n`.
   Windows focus and hybrid wheel routing also require the focused window to be on that display.
 - `key`:
   `{"type":"key","token":"...","code":"KeyA","pressed":true|false,"modifiers":[]}`
+- `text` carries one committed IME edit. The host converts validated text into at most 256 UTF-16 code units in hexadecimal, four lowercase digits per code unit. The helper submits paired Unicode key events only if the approved monitor has keyboard focus. It does not use the clipboard.
+  `{"type":"text","token":"...","seq":8,"utf16":"4f60597d"}`
+- A positioned left-button release with `keyboardHint:true` can be followed by one `query-focus` for the same sequence. The helper checks the focused display and caret or text cursor, then reports a Boolean hint. The controller may open its system keyboard. Application text is never queried.
+  `{"type":"keyboard-focus","seq":7,"editable":true}`
 - `hide-cursor`:
   `{"type":"hide-cursor","token":"...","hidden":true|false}`
 - `release-all`:

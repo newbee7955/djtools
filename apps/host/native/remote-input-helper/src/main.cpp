@@ -281,7 +281,58 @@ static void recordInjection() {
     if (GetCursorPos(&pt)) { g_lastInjectedX=pt.x;g_lastInjectedY=pt.y;g_hasInjectedOnce=true; }
     g_lastInjectTime=std::chrono::steady_clock::now();
 }
+// Only report a Boolean hint for a mobile click on the approved monitor.
+// Do not read window titles, field contents, selection or clipboard.
+static bool focusedOnDisplay(GUITHREADINFO& gui) {
+    RECT desktop{};
+    return approvedDesktop(desktop) && GetGUIThreadInfo(0, &gui) && gui.hwndFocus &&
+        MonitorFromWindow(gui.hwndFocus, MONITOR_DEFAULTTONULL) == g_monitor;
+}
+
+static bool likelyEditing() {
+    GUITHREADINFO gui{sizeof(gui)};
+    if (!focusedOnDisplay(gui)) return false;
+    if (gui.hwndCaret && MonitorFromWindow(gui.hwndCaret, MONITOR_DEFAULTTONULL) == g_monitor) return true;
+    CURSORINFO cursor{sizeof(cursor)};
+    return GetCursorInfo(&cursor) && PtInRect(&g_selected, cursor.ptScreenPos) &&
+        cursor.hCursor == LoadCursorW(nullptr, MAKEINTRESOURCEW(32513)); // IDC_IBEAM
+}
+
+static std::vector<INPUT> unicodeBatch(const std::string& hex) {
+    if (hex.empty() || hex.size() > 256 * 4 || hex.size() % 4) return {};
+    std::vector<INPUT> batch;
+    bool high = false;
+    for (size_t i = 0; i < hex.size(); i += 4) {
+        unsigned value = 0;
+        for (size_t j = 0; j < 4; ++j) {
+            const char c = hex[i+j];
+            if (c >= '0' && c <= '9') value = value * 16 + (c-'0');
+            else if (c >= 'a' && c <= 'f') value = value * 16 + (c-'a'+10);
+            else return {};
+        }
+        if (high != (value >= 0xdc00 && value <= 0xdfff)) return {};
+        high = value >= 0xd800 && value <= 0xdbff;
+        if ((value < 32 && value != 9 && value != 10 && value != 13) || value == 127) return {};
+        INPUT key{};
+        key.type = INPUT_KEYBOARD;
+        key.ki.dwFlags = KEYEVENTF_UNICODE;
+        key.ki.wScan = static_cast<WORD>(value == 10 ? 13 : value);
+        batch.push_back(key);
+        key.ki.dwFlags |= KEYEVENTF_KEYUP;
+        batch.push_back(key);
+    }
+    if (high) return {};
+    return batch;
+}
+
 static int runSelfTest() {
+    const auto text = unicodeBatch("4f60d83dde42000a");
+    if (text.size()!=8 || text[0].ki.wScan!=0x4f60 || text[2].ki.wScan!=0xd83d ||
+        text[4].ki.wScan!=0xde42 || text[6].ki.wScan!=13 || text[0].ki.wVk ||
+        text[1].ki.dwFlags!=(KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)) return 1;
+    for (const auto bad : {"", "zzzz", "0000", "d800", "dc00", "d8010058", "123"})
+        if (!unicodeBatch(bad).empty()) return 1;
+    std::cout << "IME Unicode batch self-test: PASS\n";
     const RECT desktop{-2560,-160,1920,1440}, selected{-2560,-160,0,1280};
     for (double f : {0.,0.5,1.}) {
         INPUT input{};
@@ -334,6 +385,7 @@ int main(int argc, char* argv[]) {
     std::atexit(releaseAll);
     restoreSystemCursors();
 
+    long long focusSeq = -1;
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
@@ -357,6 +409,7 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
+        if (type == "select-display" || type == "release-all" || type == "pointer-button") focusSeq = -1;
         if (type == "select-display") {
             releaseAll();
             g_monitor=nullptr;
@@ -394,7 +447,13 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        if (type == "pointer-move") {
+        if (type == "query-focus") {
+            if (focusSeq >= 0 && extractDouble(line,"seq",-1) == focusSeq) {
+                std::cout << "{\"type\":\"keyboard-focus\",\"seq\":" << focusSeq
+                          << ",\"editable\":" << (likelyEditing() ? "true" : "false") << "}" << std::endl;
+                focusSeq = -1;
+            }
+        } else if (type == "pointer-move") {
             INPUT move{};
             if (position(line,move) && SendInput(1,&move,sizeof(INPUT))==1) recordInjection();
         } else if (type == "pointer-button") {
@@ -419,7 +478,11 @@ int main(int argc, char* argv[]) {
                 INPUT move{};
                 if (position(line,move)) {
                     move.mi.dwFlags |= input.mi.dwFlags;
-                    if (SendInput(1,&move,sizeof(INPUT))==1) recordInjection();
+                    if (SendInput(1,&move,sizeof(INPUT))==1) {
+                        recordInjection();
+                        if (button == "left" && !pressed && extractBool(line,"keyboardHint"))
+                            focusSeq = static_cast<long long>(extractDouble(line,"seq",-1));
+                    }
                 } else {
                     POINT local{};
                     const bool legacy = line.find("\"x\":") == std::string::npos;
@@ -437,6 +500,12 @@ int main(int argc, char* argv[]) {
             const UINT count = wheelBatch(line, g_selected, desktop, legacyCursor, batch);
             // Win32 inserts a single batch serially, keeping its anchor together with both wheel axes.
             if (count && SendInput(count, batch, sizeof(INPUT)) == count) recordInjection();
+        } else if (type == "text") {
+            GUITHREADINFO gui{sizeof(gui)};
+            if (!focusedOnDisplay(gui)) continue;
+            auto batch = unicodeBatch(extractString(line, "utf16"));
+            if (!batch.empty() && SendInput(static_cast<UINT>(batch.size()), batch.data(), sizeof(INPUT)))
+                g_lastInjectTime = std::chrono::steady_clock::now();
         } else if (type == "key") {
             std::string code = extractString(line, "code");
             bool pressed = extractBool(line, "pressed", false);
