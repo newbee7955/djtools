@@ -6,8 +6,7 @@ import {
   deletePerson,
   removePhotoFromPerson,
   setPersonAvatar,
-  addPhotoToPerson,
-  getStoredPeople
+  addPhotoToPerson
 } from '../lib/people-store'
 import { PhotoThumbnail } from './PhotoThumbnail'
 import { IdleClusterService, IdleClusterState } from '../lib/idle-cluster-service'
@@ -48,7 +47,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const [showAddPhotosModal, setShowAddPhotosModal] = useState(false)
   const [selectedAddPhotoIds, setSelectedAddPhotoIds] = useState<string[]>([])
   const [showIdleHelpModal, setShowIdleHelpModal] = useState(false)
-  const [isForceRunning, setIsForceRunning] = useState(false)
 
   // Subscribe to IdleClusterService if not passed from parent
   const [internalIdleState, setInternalIdleState] = useState<IdleClusterState>(
@@ -56,15 +54,11 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   )
 
   React.useEffect(() => {
-    if (idleState) {
-      setInternalIdleState(idleState)
-    } else {
-      const unsub = IdleClusterService.getInstance().subscribe(setInternalIdleState)
-      return unsub
-    }
+    if (!idleState) return IdleClusterService.getInstance().subscribe(setInternalIdleState)
   }, [idleState])
 
   const currentIdleState = idleState || internalIdleState
+  const isForceRunning = currentIdleState.isForceRunning
 
   const handleForceRun = async () => {
     if (photos.length === 0) {
@@ -82,20 +76,15 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     }
 
     try {
-      setIsForceRunning(true)
       onToast('⚡ 正在全速提取人脸特征并执行增量聚类...')
       await IdleClusterService.getInstance().forceRunAll()
-      const freshPeople = getStoredPeople()
-      onUpdatePeople(freshPeople)
-      onToast('✨ 增量人脸聚类完成！')
+      if (IdleClusterService.getInstance().getState().status === 'completed') onToast('✨ 增量人脸聚类完成！')
     } catch (err: any) {
       if (err?.message?.includes('尚未下载')) {
         setShowFaceModelModal(true)
       } else {
         alert(err.message || '聚类失败')
       }
-    } finally {
-      setIsForceRunning(false)
     }
   }
 
@@ -114,17 +103,11 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     }
 
     try {
-      setIsForceRunning(true)
-      onUpdatePeople([])
       onToast('🔄 正在全量重新提取人脸特征并构建人物分类...')
       await IdleClusterService.getInstance().resetAndReclusterAll()
-      const freshPeople = getStoredPeople()
-      onUpdatePeople(freshPeople)
-      onToast(`✨ 全量重新聚类完成！已归整 ${freshPeople.length} 位人物`)
+      if (IdleClusterService.getInstance().getState().status === 'completed') onToast('✨ 全量重新聚类完成！')
     } catch (err: any) {
       alert(err?.message || '重聚类失败')
-    } finally {
-      setIsForceRunning(false)
     }
   }
 
@@ -590,9 +573,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
 
       {/* Background Idle Clustering Status Card */}
       {(() => {
-        const isAllCompleted =
-          currentIdleState.status === 'completed' ||
-          (currentIdleState.totalCount > 0 && currentIdleState.processedCount >= currentIdleState.totalCount)
+        const isAllCompleted = currentIdleState.status === 'completed' && !isForceRunning
         const percent = Math.min(
           100,
           Math.round((currentIdleState.processedCount / Math.max(1, currentIdleState.totalCount)) * 100)
@@ -637,7 +618,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     ) : currentIdleState.status === 'no_model' ? (
                       '离线人脸识别模型未就绪'
                     ) : currentIdleState.status === 'analyzing' ? (
-                      `后台空闲扫描归类中 (${currentIdleState.processedCount} / ${currentIdleState.totalCount})`
+                      `${isForceRunning ? '全速' : '后台空闲'}扫描归类中 (${currentIdleState.processedCount} / ${currentIdleState.totalCount})`
                     ) : currentIdleState.status === 'paused' ? (
                       `后台空闲聚类暂停中 (${currentIdleState.processedCount} / ${currentIdleState.totalCount})`
                     ) : currentIdleState.status === 'error' ? (
@@ -683,7 +664,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     '静止 4 秒即平滑切片推进 • 内置 15 秒保底心跳保障绝不卡死'}
                   {!isAllCompleted &&
                     currentIdleState.status === 'paused' &&
-                    '检测到用户活跃交互或正在查看全屏相册，主动避让以保持流畅'}
+                    '正在检查或切换相册来源，确认后将继续扫描'}
                 </p>
 
                 {/* Persistent Progress Bar */}
@@ -746,7 +727,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => handleResetAndRecluster()}
-                disabled={isForceRunning}
+                disabled={isForceRunning || scanIncomplete}
                 className="px-2.5 py-1.5 rounded-xl bg-muted/60 hover:bg-destructive/10 hover:text-destructive text-muted-foreground text-xs font-medium transition-colors active:scale-95 disabled:opacity-50 flex items-center gap-1"
                 title="清空当前人物分类，并基于相册内全部照片从零执行全量重新聚类"
               >
@@ -755,7 +736,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               </button>
               <button
                 onClick={handleForceRun}
-                disabled={isForceRunning}
+                disabled={isForceRunning || scanIncomplete}
                 className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-all active:scale-95 flex items-center gap-1"
                 title="跳过空闲等待，全速增量分析剩余照片并实时归入人物库"
               >
@@ -964,7 +945,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     <strong className="text-foreground">单张微切片（Time-Slicing）</strong>：每次空闲仅提取 1 张照片的面孔特征（耗时仅数十毫秒），随后立即通过定时器让出主线程事件循环重绘，绝不抢占 UI 渲染。
                   </li>
                   <li>
-                    <strong className="text-foreground">沉浸场景主动挂起</strong>：在您全屏浏览大图、播放幻灯片或配置相册源时，后台聚类会自动休眠挂起。
+                    <strong className="text-foreground">切换页面时继续扫描。</strong> 浏览大图或幻灯片时，后台仍可识别人脸。检查或更换相册来源时会暂停扫描。
                   </li>
                 </ul>
               </div>
@@ -1010,9 +991,9 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
         <React.Suspense fallback={null}>
           <FaceModelModal
             photos={photos}
-            existingPeople={people}
+            idleState={currentIdleState}
+            scanIncomplete={scanIncomplete}
             onClose={() => setShowFaceModelModal(false)}
-            onUpdatePeople={onUpdatePeople}
             onToast={onToast}
           />
         </React.Suspense>

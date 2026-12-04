@@ -494,6 +494,7 @@ const sdk: DoujiaoSDK = {
   },
 
   lifecycle: {
+    setAlbumAnalysisActive: active => ipcRenderer.invoke('plugin:lifecycle:set-album-analysis-active', active),
     onShown: callback => {
       const handler = () => callback()
       ipcRenderer.on('plugin:lifecycle:shown', handler)

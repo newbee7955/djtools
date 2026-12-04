@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PhotoItem } from '../types/album'
 import { photoKey } from './discovery'
 import { readFeatures, persist } from './visual'
@@ -10,7 +10,8 @@ export function useFeatureIndex<T>(
   scope: string,
   photos: PhotoItem[],
   analyze: (p: PhotoItem) => Promise<T>,
-  enabled = true
+  enabled = true,
+  scanFailed = false
 ) {
   const group = scope.startsWith('vision-v1:') ? 'vision' : scope.startsWith('ocr-v1:') ? 'ocr' : undefined
   const [running, setRunning] = useState(() => !group && localStorage.getItem(scope) === 'on')
@@ -28,11 +29,8 @@ export function useFeatureIndex<T>(
   const [error, setError] = useState('')
   const [revision, refresh] = useState(0)
   const wake = useRef<() => void>()
-  useEffect(() => {
-    wake.current?.()
-  }, [photos])
-  const latest = useRef({ photos, analyze })
-  latest.current = { photos, analyze }
+  const latest = useRef({ photos, analyze, running })
+  latest.current = { photos, analyze, running }
   function run(next: boolean) {
     manual.current = true
     localStorage.setItem(scope, next ? 'on' : 'off')
@@ -57,40 +55,62 @@ export function useFeatureIndex<T>(
     }
   }, [enabled, scope, running, items, !!photos.length])
   useEffect(() => {
-    if (!running || !enabled || !items) return
-    let disposed = false,
-      timer: number
+    if (!enabled || !items) return
+    let disposed = false
+    let busy = false
+    let timer: number | undefined
+    const schedule = (delay: number) => {
+      if (!disposed && latest.current.running && !busy && timer === undefined)
+        timer = window.setTimeout(tick, delay)
+    }
     const tick = async () => {
+      timer = undefined
+      if (!latest.current.running || disposed) return
       const p = latest.current.photos.find((x) => (x.thumbnailUrl || x.dataUrl) && !items.has(photoKey(x)))
-      if (!p) {
-        wake.current = () => {
-          wake.current = undefined
-          timer = window.setTimeout(tick, 60)
-        }
-        return
-      }
+      if (!p) return
+      busy = true
       try {
         const key = photoKey(p)
         const value = await latest.current.analyze(p)
+        if (disposed) return
         await persist(scope, key, value)
+        if (disposed) return
         items.set(key, value)
-        if (!disposed) refresh((v) => v + 1)
+        refresh((v) => v + 1)
       } catch (err) {
-        if (!disposed) {
+        if (!disposed && latest.current.running) {
           setError(p.name + ' · ' + String(err))
           run(false)
         }
         return
+      } finally {
+        busy = false
       }
-      if (!disposed) timer = window.setTimeout(tick, 60)
+      schedule(60)
     }
-    timer = window.setTimeout(tick, 150)
+    // Pausing stops dispatch. Leave the single in-flight inference attached so its
+    // durable result updates the count even if the user pauses and resumes midway.
+    wake.current = () => schedule(60)
+    schedule(150)
     return () => {
       disposed = true
       wake.current = undefined
       window.clearTimeout(timer)
     }
-  }, [scope, items, running, enabled])
-  const count = items ? photos.reduce((n, p) => n + Number(items.has(photoKey(p))), 0) : 0
-  return { items, count, error, running, run, revision }
+  }, [scope, items, enabled])
+  useEffect(() => { wake.current?.() }, [photos, running])
+  const { count, waiting, unavailable } = useMemo(() => {
+    let count = 0, waiting = 0, unavailable = 0
+    for (const p of photos) {
+      if (items?.has(photoKey(p))) count++
+      else if (!p.thumbnailUrl && !p.dataUrl) {
+        if (p.previewFailed || scanFailed) unavailable++
+        else waiting++
+      }
+    }
+    return { count, waiting, unavailable }
+  }, [photos, items, revision, scanFailed])
+  const remaining = photos.length - count - unavailable
+  const active = enabled && running && !!items && !error && remaining > 0
+  return { items, count, waiting, unavailable, remaining, active, error, running, run, revision }
 }

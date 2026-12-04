@@ -22,6 +22,7 @@ function register(family: string, actions: string, ...requirements: string[]): v
   for (const action of actions.split(' ')) capabilities.set(`plugin:${family}:${action}`, requirements)
 }
 register('files', 'grant-drop', 'media.convert', 'drop.shelf', 'lan.transfer', 'object.storage')
+register('lifecycle', 'set-album-analysis-active', 'workspace')
 register('network', 'request', 'network.request')
 register('auth', 'request-login get-status', 'browser.login')
 register('download', 'enqueue open-dir', 'download.enqueue')
@@ -89,6 +90,7 @@ export function permitsPluginFrame(
 ): boolean {
   if (
     !plugin?.enabled ||
+    (channel === 'plugin:lifecycle:set-album-analysis-active' && plugin.id !== 'time-album') ||
     plugin.id !== plugin.manifest.id ||
     !registered ||
     event.sender !== registered ||
@@ -127,6 +129,7 @@ function shape(family: string, entries: Record<string, string>) {
   }
 }
 shape('files', { 'grant-drop': 's' })
+shape('lifecycle', { 'set-album-analysis-active': 'b' })
 shape('network', { request: 'o' })
 shape('auth', { 'request-login get-status': 's' })
 shape('download', { enqueue: 'o', 'open-dir': '' })

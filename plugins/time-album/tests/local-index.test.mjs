@@ -35,9 +35,10 @@ async function fixture(t) {
         return () => { window.showAgain = undefined }
       }
     }, workspace: {
-      getDirectory: async () => location.search === '?elsewhere' ? 'Y:/album' : 'Z:/album',
+      getDirectory: async () => window.externalDirectory ?? (location.search === '?elsewhere' ? 'Y:/album' : 'Z:/album'),
       listFiles: async (_scope, _ext, _dir, _recurse, batch) => {
         window.scans++
+        if (window.externalDirectory) return initial
         if (location.search === '?first' && window.scans === 1) return initial
         if (location.search === '?missing') return [...initial, photo('missing.jpg')]
         if (location.search === '?offline') throw Error('offline')
@@ -127,6 +128,30 @@ test('reopening a retained plugin view rechecks the directory without blanking e
   assert.equal(await page.evaluate(() => window.scans), 2)
   assert.equal(await page.evaluate(() => window.reads.filter(path => path === 'unchanged.jpg').length), 1)
   assert.ok(await page.evaluate(() => window.firstImage.isConnected))
+})
+
+test('an external folder change never reuses faces based on matching relative paths', options, async t => {
+  const page = await fixture(t)
+  await prime(page)
+  await page.evaluate(async () => {
+    localStorage.setItem('doujiao_album_people_v1', JSON.stringify([{ id:'old-person', name:'Old', photoIds:['unchanged.jpg'] }]))
+    const db = await new Promise((ok,no) => {
+      const r=indexedDB.open('doujiao_face_descriptors_db',1)
+      r.onupgradeneeded=()=>r.result.createObjectStore('photo_faces',{keyPath:'photoId'})
+      r.onsuccess=()=>ok(r.result); r.onerror=()=>no(r.error)
+    })
+    await new Promise((ok,no) => {
+      const t=db.transaction('photo_faces','readwrite')
+      t.objectStore('photo_faces').put({photoId:'unchanged.jpg', faces:[], hasFace:false})
+      t.oncomplete=ok; t.onabort=()=>no(t.error)
+    })
+    window.faceCount=()=>new Promise(ok=>{const r=db.transaction('photo_faces').objectStore('photo_faces').count();r.onsuccess=()=>ok(r.result)})
+    window.externalDirectory='Y:/new-folder'
+    window.showAgain()
+  })
+  await page.waitForFunction(() => window.scans === 2 && !document.querySelector('main [role=status]'))
+  assert.equal(await page.evaluate(() => window.faceCount()),0)
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('doujiao_album_people_v1'))),[])
 })
 
 test('upgrade reuses versioned 1.3.3 previews even before the first directory scan', options, async t => {

@@ -620,6 +620,8 @@ export interface DoujiaoSDK {
     register(hooks: PluginLifecycle): void;
     /** Called when an existing plugin view is shown again, without a page reload. */
     onShown?(callback: () => void): () => void;
+    /** Time Album keeps background analysis running until its last active task stops. */
+    setAlbumAnalysisActive?(active: boolean): Promise<void>;
   };
 }
 

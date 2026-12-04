@@ -12,8 +12,7 @@ import {
   savePhotoFaces,
   getAllCachedFaceRecords,
   getCachedPhotoFace,
-  deletePhotoFaces,
-  CachedPhotoFaceRecord
+  deletePhotoFaces
 } from './face-cache-store'
 import { getThumbnail } from './thumbnail-cache'
 import { createPerson, getStoredPeople, saveAllPeople } from './people-store'
@@ -29,6 +28,8 @@ export type IdleClusterStatus =
 
 export interface IdleClusterState {
   enabled: boolean
+  backgroundActive: boolean
+  isForceRunning: boolean
   status: IdleClusterStatus
   processedCount: number
   totalCount: number
@@ -56,6 +57,11 @@ export class IdleClusterService {
   private facesFoundCount = 0
   private currentPhotoName = ''
 
+  // A single queue owns the current album's face cache and people index.
+  private work: Promise<void> = Promise.resolve()
+  private preparingPhotos: PhotoItem[] | null = null
+  private manualTask: Promise<void> | null = null
+  private wakeManualTask?: () => void
   private isRunningLoop = false
   private isPaused = false
   private isUserInteracting = false
@@ -126,7 +132,8 @@ export class IdleClusterService {
     if (typeof window === 'undefined') return
 
     this.heartbeatTimer = setInterval(() => {
-      if (!this.enabled || this.isPaused || this.photos.length === 0) return
+      if (!this.enabled || this.isPaused || this.manualTask || this.preparingPhotos ||
+          !this.photos.length || this.status === 'completed') return
 
       const elapsed = Date.now() - this.lastProcessedTime
       if (elapsed >= GUARANTEED_TICK_MS && !this.isRunningLoop) {
@@ -139,7 +146,7 @@ export class IdleClusterService {
   /**
    * 注册更新人物库的回调
    */
-  public setOnPeopleUpdated(callback: (people: PersonProfile[]) => void): void {
+  public setOnPeopleUpdated(callback?: (people: PersonProfile[]) => void): void {
     this.onPeopleUpdatedCallback = callback
   }
 
@@ -157,7 +164,13 @@ export class IdleClusterService {
   public getState(): IdleClusterState {
     return {
       enabled: this.enabled,
-      status: this.status,
+      status: this.isPaused && (this.status === 'idle' || this.status === 'analyzing')
+        ? 'paused' : this.status,
+      isForceRunning: !!this.manualTask,
+      backgroundActive: !this.isPaused && (!!this.manualTask || (this.enabled && (
+        !!this.preparingPhotos?.length || this.status === 'analyzing' ||
+        (this.status === 'idle' && this.processedCount < this.totalCount)
+      ))),
       processedCount: this.processedCount,
       totalCount: this.totalCount,
       facesFoundCount: this.facesFoundCount,
@@ -191,26 +204,39 @@ export class IdleClusterService {
   }
 
   /**
-   * 暂停（如大图全屏播放、幻灯片播放、打开切换相册源弹窗时主动避让）
+   * 检查或更换相册来源期间暂停。
    */
   public pause(): void {
+    if (this.isPaused) return
     this.isPaused = true
-    if (this.status === 'analyzing') {
-      this.status = 'paused'
-      this.notify()
-    }
+    this.notify()
   }
 
   /**
    * 恢复运行
    */
   public resume(): void {
+    if (!this.isPaused) return
     this.isPaused = false
-    if (this.status === 'paused') {
-      this.status = 'idle'
-      this.notify()
-      this.triggerNextSlice()
+    this.wakeManualTask?.()
+    this.notify()
+    void this.triggerNextSlice()
+  }
+
+  private async waitUntilResumed(generation: number): Promise<void> {
+    while (this.isPaused && generation === this.sourceGeneration) {
+      await new Promise<void>(resolve => { this.wakeManualTask = resolve })
+      if (generation === this.sourceGeneration) this.wakeManualTask = undefined
     }
+  }
+
+  private enqueue(task: (generation: number) => Promise<void>): Promise<void> {
+    const generation = this.sourceGeneration
+    const next = this.work.then(() => {
+      if (generation === this.sourceGeneration) return task(generation)
+    })
+    this.work = next.catch(() => {})
+    return next
   }
 
   /**
@@ -219,6 +245,12 @@ export class IdleClusterService {
    */
   public resetForSourceChange(): void {
     this.sourceGeneration++
+    this.wakeManualTask?.()
+    this.wakeManualTask = undefined
+    this.work = Promise.resolve()
+    this.preparingPhotos = null
+    this.manualTask = null
+    this.isRunningLoop = false
     this.photos = []
     this.processedCount = 0
     this.totalCount = 0
@@ -290,7 +322,7 @@ export class IdleClusterService {
     const generation = this.sourceGeneration
     // 快速幂等检查：若照片列表相同（ID一致），仅更新引用，避免重复触发计算与循环
     if (
-      this.photos.length === photos.length &&
+      !this.preparingPhotos && this.photos.length === photos.length &&
       photos.length > 0 &&
       this.photos.every((p, i) => p.id === photos[i].id) &&
       this.status !== 'uninitialized'
@@ -299,11 +331,32 @@ export class IdleClusterService {
       return
     }
 
+    this.preparingPhotos = photos
+    const task = this.enqueue(async () => {
+      if (this.preparingPhotos === photos) await this.preparePhotos(photos, generation)
+    })
+    this.notify()
+    try {
+      await task
+    } catch (err) {
+      if (generation !== this.sourceGeneration) return
+      console.warn('[IdleCluster] 读取人脸索引失败:', err)
+      this.status = 'error'
+    } finally {
+      if (generation === this.sourceGeneration && this.preparingPhotos === photos) {
+        this.preparingPhotos = null
+        this.notify()
+      }
+    }
+  }
+
+  private async preparePhotos(photos: PhotoItem[], generation: number): Promise<void> {
     this.photos = photos
     this.totalCount = photos.length
 
     // 预热并刷新已知人物特征索引
-    this.refreshPeopleIndex()
+    await this.refreshPeopleIndex()
+    if (generation !== this.sourceGeneration) return
 
     if (photos.length === 0) {
       this.status = 'completed'
@@ -337,7 +390,6 @@ export class IdleClusterService {
     }
 
     if (this.processedCount >= this.totalCount) {
-      this.status = 'completed'
       const existingPeople = getStoredPeople()
       const currentPhotoIdSet = new Set(photos.map((p) => p.id))
       const hasAnyCurrent = existingPeople.some((p) =>
@@ -345,8 +397,10 @@ export class IdleClusterService {
       )
       // 若已有全量人脸特征但人物库尚为空（首次冷启动），或现有分类皆为其他相册遗留，立即执行基础聚类
       if (existingPeople.length === 0 || !hasAnyCurrent) {
-        this.runInitialClustering(generation)
+        await this.runInitialClustering(generation)
+        if (generation !== this.sourceGeneration) return
       }
+      this.status = 'completed'
     } else {
       this.status = 'idle'
     }
@@ -358,7 +412,7 @@ export class IdleClusterService {
 
     // 延迟 5 秒后尝试第一次空闲切片
     this.idleTimer = setTimeout(() => {
-      this.triggerNextSlice()
+      if (generation === this.sourceGeneration) void this.triggerNextSlice()
     }, 5000)
   }
 
@@ -366,26 +420,36 @@ export class IdleClusterService {
    * 触发一次单张照片分析切片
    */
   public async triggerNextSlice(): Promise<void> {
-    if (this.isRunningLoop) return
+    if (this.isRunningLoop || this.manualTask || this.preparingPhotos) return
     if (!this.enabled || this.isPaused) return
-    if (this.photos.length === 0) return
+    if (this.photos.length === 0 || this.status === 'completed') return
 
     const generation = this.sourceGeneration
 
-    // 检查模型是否就绪
-    const modelReady = await isFaceModelReady()
-    if (generation !== this.sourceGeneration) return
-    if (!modelReady) {
-      this.status = 'no_model'
-      this.notify()
-      return
-    }
-
     this.isRunningLoop = true
     try {
-      await this.runIdleSlice()
+      await this.enqueue(async () => {
+        if (!this.enabled || this.isPaused || this.manualTask) return
+        const modelReady = await isFaceModelReady()
+        if (generation !== this.sourceGeneration) return
+        if (!modelReady) {
+          this.status = 'no_model'
+          this.notify()
+          return
+        }
+        if (!this.enabled || this.isPaused) return
+        // The model may have become available since the album was opened.
+        this.status = 'idle'
+        this.notify()
+        await this.runIdleSlice()
+      })
+    } catch (err) {
+      if (generation !== this.sourceGeneration) return
+      console.warn('[IdleCluster] 空闲人脸扫描失败:', err)
+      this.status = 'error'
+      this.notify()
     } finally {
-      this.isRunningLoop = false
+      if (generation === this.sourceGeneration) this.isRunningLoop = false
     }
   }
 
@@ -466,25 +530,14 @@ export class IdleClusterService {
     const pendingPhotos = this.photos.filter((p) => !analyzedSet.has(p.id))
 
     if (pendingPhotos.length === 0) {
-      this.status = 'completed'
       this.processedCount = this.photos.length
-      this.notify()
-
-      // 未匹配新人脸的增量微聚类
-      await this.runIncrementalClusteringForUnmatched(generation)
+      await this.finishClustering(generation)
       return
     }
 
     // 确保深度离线模型已装载
-    try {
-      await loadFaceApiModels()
-      if (generation !== this.sourceGeneration) return
-    } catch (err) {
-      console.warn('[IdleCluster] 装载人脸模型失败:', err)
-      this.status = 'error'
-      this.notify()
-      return
-    }
+    await loadFaceApiModels()
+    if (generation !== this.sourceGeneration || !this.enabled || this.isPaused) return
 
     this.status = 'analyzing'
     this.lastProcessedTime = Date.now()
@@ -545,9 +598,7 @@ export class IdleClusterService {
     this.lastProcessedTime = Date.now()
 
     if (this.processedCount >= this.totalCount) {
-      this.status = 'completed'
-      this.notify()
-      await this.runIncrementalClusteringForUnmatched(generation)
+      await this.finishClustering(generation)
       return
     }
 
@@ -557,10 +608,20 @@ export class IdleClusterService {
     // 若用户正在连续交互，主动让出主线程退避；若完全静止，温和让出 1200ms 让 CPU 与内存休整，绝不高负载抢占
     const delay = this.isUserInteracting ? DEBOUNCE_IDLE_MS : 1200
     setTimeout(() => {
-      if (!this.isUserInteracting && !this.isPaused && this.enabled) {
+      if (generation === this.sourceGeneration && !this.isUserInteracting && !this.isPaused && this.enabled) {
         this.triggerNextSlice()
       }
     }, delay)
+  }
+
+  private async finishClustering(generation: number): Promise<void> {
+    this.status = 'analyzing'
+    this.notify()
+    await this.runIncrementalClusteringForUnmatched(generation)
+    if (generation !== this.sourceGeneration) return
+    this.status = 'completed'
+    this.currentPhotoName = ''
+    this.notify()
   }
 
   /**
@@ -681,16 +742,56 @@ export class IdleClusterService {
       console.log(`[IdleCluster] 🎉 基础人脸聚类完成！共归整 ${updatedPeople.length} 位人物 (新增 ${newCount})`)
     } catch (err) {
       console.error('[IdleCluster] 基础聚类异常:', err)
+      throw err
     }
   }
 
   /**
    * 重置并全量重新聚类（用户手动推倒重来时调用）
    */
-  public async resetAndReclusterAll(onProgress?: (p: number, t: number) => void): Promise<void> {
-    if (this.photos.length === 0) return
-    const generation = this.sourceGeneration
+  public resetAndReclusterAll(onProgress?: (p: number, t: number) => void): Promise<void> {
+    return this.startManualTask(true, onProgress)
+  }
 
+  public forceRunAll(onProgress?: (p: number, t: number) => void): Promise<void> {
+    return this.startManualTask(false, onProgress)
+  }
+
+  private startManualTask(reset: boolean, onProgress?: (p: number, t: number) => void): Promise<void> {
+    if (this.manualTask) return this.manualTask
+    if (!(this.preparingPhotos ?? this.photos).length) return Promise.resolve()
+    const generation = this.sourceGeneration
+    const task = this.enqueue(async () => {
+      await this.waitUntilResumed(generation)
+      if (generation !== this.sourceGeneration) return
+      const ready = await isFaceModelReady()
+      if (generation !== this.sourceGeneration) return
+      if (!ready) {
+        this.status = 'no_model'
+        throw new Error('离线人脸识别模型尚未下载')
+      }
+      this.status = 'analyzing'
+      this.notify()
+      await loadFaceApiModels()
+      if (generation !== this.sourceGeneration) return
+      if (reset) await this.clearForReclustering(generation)
+      if (generation === this.sourceGeneration) await this.runFullSpeed(generation, onProgress)
+    }).catch(err => {
+      if (generation !== this.sourceGeneration) return
+      if (this.status !== 'no_model') this.status = 'error'
+      throw err
+    }).finally(() => {
+      if (generation === this.sourceGeneration) {
+        this.manualTask = null
+        this.notify()
+      }
+    })
+    this.manualTask = task
+    this.notify()
+    return task
+  }
+
+  private async clearForReclustering(generation: number): Promise<void> {
     // 1. 立即清空所有存储和内存的人物分类
     saveAllPeople([])
     this.knownPeopleIndex = []
@@ -709,24 +810,12 @@ export class IdleClusterService {
     this.notify()
 
     console.log(`[IdleCluster] 已清空人脸特征缓存，正在全速分析 ${this.photos.length} 张照片...`)
-    await this.forceRunAll(onProgress)
   }
 
   /**
    * 用户点击“立即全速聚类”：跳过空闲避让，增量全速跑完剩余照片
    */
-  public async forceRunAll(onProgress?: (p: number, t: number) => void): Promise<void> {
-    if (this.photos.length === 0) return
-    const generation = this.sourceGeneration
-    const modelReady = await isFaceModelReady()
-    if (generation !== this.sourceGeneration) return
-    if (!modelReady) throw new Error('离线人脸识别模型尚未下载')
-
-    await loadFaceApiModels()
-    if (generation !== this.sourceGeneration) return
-    this.status = 'analyzing'
-    this.notify()
-
+  private async runFullSpeed(generation: number, onProgress?: (p: number, t: number) => void): Promise<void> {
     await this.refreshPeopleIndex()
     if (generation !== this.sourceGeneration) return
 
@@ -741,6 +830,7 @@ export class IdleClusterService {
     const sdk = (window as any).doujiaoSDK || null
 
     for (let i = 0; i < pendingPhotos.length; i++) {
+      await this.waitUntilResumed(generation)
       if (generation !== this.sourceGeneration) return
       const p = pendingPhotos[i]
       this.currentPhotoName = p.name
@@ -785,8 +875,6 @@ export class IdleClusterService {
       await new Promise((r) => setTimeout(r, 20)) // 极短让出保持 UI 响应
     }
 
-    this.status = 'completed'
-    this.notify()
-    await this.runIncrementalClusteringForUnmatched(generation)
+    if (generation === this.sourceGeneration) await this.finishClustering(generation)
   }
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { getSDK, type WorkspaceFileItem } from '@doujiao/plugin-sdk'
 import { commitAlbumIndex, previewKey, readAlbumIndex, sameFile } from './lib/local-album-index'
 import { LocalThumbnailQueue } from './lib/local-thumbnail-queue'
+import { albumAnalysis, onAlbumViewShown, useAlbumAnalysisActivity } from './lib/album-analysis-activity'
 import { AlbumNavigation, type AlbumSection, type DiscoveryPanel } from './components/AlbumNavigation'
 import { Discover } from './components/Discover'
 import { ThumbnailQueueContext } from './components/PhotoThumbnail'
@@ -155,6 +156,7 @@ export const App: React.FC = () => {
   const [idleClusterState, setIdleClusterState] = useState<IdleClusterState>(() =>
     IdleClusterService.getInstance().getState()
   )
+  useAlbumAnalysisActivity(idleClusterState.backgroundActive)
 
   useEffect(() => {
     const service = IdleClusterService.getInstance()
@@ -167,6 +169,7 @@ export const App: React.FC = () => {
     })
     return () => {
       unsubscribe()
+      service.setOnPeopleUpdated(undefined)
     }
   }, [])
 
@@ -174,19 +177,19 @@ export const App: React.FC = () => {
   const photoIdsKey = useMemo(() => photos.map((p) => p.id).join(','), [photos])
 
   useEffect(() => {
-    if (!loading && !localLoadFailed && photos.length > 0) {
+    if (!loading && !localLoadFailed) {
       IdleClusterService.getInstance().setPhotos(photos)
     }
   }, [photoIdsKey, loading, localLoadFailed])
 
   useEffect(() => {
     const service = IdleClusterService.getInstance()
-    if (loading || localLoadFailed || selectedPhoto || slideshowPhotos || isSourceModalOpen) {
+    if (loading || localLoadFailed || isSourceModalOpen) {
       service.pause()
     } else {
       service.resume()
     }
-  }, [loading, localLoadFailed, selectedPhoto, slideshowPhotos, isSourceModalOpen])
+  }, [loading, localLoadFailed, isSourceModalOpen])
 
   // Stable key for current album source to prevent infinite re-fetching
   const albumSourceKey = useMemo(() => {
@@ -669,8 +672,18 @@ export const App: React.FC = () => {
   // The host retains a detached view when switching between plugins.
   useEffect(() => {
     if (albumSource.type !== 'local' || loading) return
-    return sdk?.lifecycle?.onShown?.(() => void loadPhotos())
-  }, [sdk, albumSource.type, loading, loadPhotos])
+    if (!sdk?.lifecycle?.onShown) return
+    const refresh = onAlbumViewShown(albumAnalysis, directory, () => sdk.workspace.getDirectory('time-album'), changedDir => {
+      if (!changedDir) { void loadPhotos(); return }
+      // Relative photo IDs may be identical in the new folder; switch the same
+      // way as the source picker, before either analysis can reuse old records.
+      void applyAlbumSource({ type: 'local', path: changedDir }, '本地相册目录已更换', { type: 'local', path: directory })
+        .then(() => { if (albumSource.path === changedDir) void loadPhotos() })
+        .catch(() => { setLocalLoadFailed(true); setLoading(false); showToast('无法切换到新的相册目录，请重试') })
+    })
+    const unsubscribe = sdk.lifecycle.onShown(refresh.notify)
+    return () => { unsubscribe(); refresh.dispose() }
+  }, [sdk, albumSource.type, loading, loadPhotos, directory])
 
   // Run AI analysis on all current photos
   const runBatchAiAnalysis = async (photoList: PhotoItem[]) => {
@@ -893,8 +906,8 @@ export const App: React.FC = () => {
   }
 
   // Switch album source handlers
-  const applyAlbumSource = async (newSource: AlbumSource, successMessage: string) => {
-    const changed = await switchAlbumSource(albumSource, newSource, {
+  const applyAlbumSource = async (newSource: AlbumSource, successMessage: string, previousSource = albumSource) => {
+    const changed = await switchAlbumSource(previousSource, newSource, {
       cancelPendingLoads: () => {
         scanSessionRef.current++
         cancelLocalWork()
@@ -1018,7 +1031,7 @@ export const App: React.FC = () => {
             <div
               onClick={() => selectSection('人物')}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-medium cursor-pointer transition-all border shadow-2xs shrink-0 select-none ${
-                idleClusterState.status === 'completed' || (idleClusterState.processedCount >= photos.length && photos.length > 0)
+                idleClusterState.status === 'completed' && !idleClusterState.isForceRunning
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
                   : idleClusterState.status === 'analyzing'
                   ? 'bg-primary/15 border-primary/30 text-primary hover:bg-primary/25 animate-pulse'
@@ -1027,7 +1040,7 @@ export const App: React.FC = () => {
                   : 'bg-muted/70 border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted'
               }`}
               title={
-                idleClusterState.status === 'completed' || (idleClusterState.processedCount >= photos.length && photos.length > 0)
+                idleClusterState.status === 'completed' && !idleClusterState.isForceRunning
                   ? `人脸扫描归类已全部完成 (${idleClusterState.processedCount}/${photos.length} 张，共识别 ${idleClusterState.facesFoundCount} 处面孔)。点击查看人物相册`
                   : idleClusterState.status === 'analyzing'
                   ? `正在后台空闲扫描人脸特征: ${idleClusterState.processedCount}/${photos.length} 张 (${Math.round((idleClusterState.processedCount / Math.max(1, photos.length)) * 100)}%)。点击进入人物相册`
@@ -1036,7 +1049,7 @@ export const App: React.FC = () => {
                   : `后台空闲聚类就绪: ${idleClusterState.processedCount}/${photos.length} 张已扫描。点击进入人物相册`
               }
             >
-              {(idleClusterState.status === 'completed' || (idleClusterState.processedCount >= photos.length && photos.length > 0)) ? (
+              {(idleClusterState.status === 'completed' && !idleClusterState.isForceRunning) ? (
                 <>
                   <span className="w-3.5 h-3.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-[10px] font-bold">
                     ✓
@@ -1455,6 +1468,7 @@ export const App: React.FC = () => {
       </main>
 
       <Discover key={albumSource.type === 'local' ? directory : albumSourceKey}
+        scanFailed={localLoadFailed}
         scope={albumSource.type === 'local' ? 'local:' + directory : albumSourceKey}
         photos={photos} people={people} open={discover}
         view={(item, list) => { results.current = list; handleSelectPhoto(item) }} />

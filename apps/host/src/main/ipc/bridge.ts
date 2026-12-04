@@ -9,6 +9,7 @@ import { storageOwner } from '../services/object-profile-vault.ts'
 import { DirectorySelections, ownWorkspace } from '../services/workspace-path.ts'
 import { requireLoginDomain } from './plugin-policy.ts'
 import { PluginViewContainerManager } from '../container/plugin-view'
+import { setAlbumAnalysisActive } from '../container/album-analysis'
 import { DownloadTaskManager } from '../tasks/download-manager'
 import {
   getDynamicTtwid,
@@ -43,6 +44,8 @@ export function registerPluginIpcBridge(): void {
   const endpointApprovals = new WeakMap<Electron.WebFrameMain, Set<string>>()
   const mediaTasks = new Map<string, Electron.WebFrameMain>()
   const handle = pluginHandler
+  handle('plugin:lifecycle:set-album-analysis-active', (event, active: boolean) =>
+    setAlbumAnalysisActive(event.sender, active))
   ipcMain.on('plugin:files:grant-drop',(event, file: string) => {
     try { authorizePlugin(event,'plugin:files:grant-drop'); event.returnValue=grantFile(event.sender,file) }
     catch { event.returnValue='' }

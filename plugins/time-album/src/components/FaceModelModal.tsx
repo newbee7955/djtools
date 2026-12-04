@@ -5,33 +5,22 @@ import {
   clearFaceModelCache,
   TOTAL_MODEL_BYTES
 } from '../lib/face-model-storage'
-import {
-  detectFacesInImage,
-  loadFaceApiModels,
-  clusterFaces,
-  PhotoFaceRecord
-} from '../lib/face-recognition'
-import { getThumbnail } from '../lib/thumbnail-cache'
-import { PersonProfile, PhotoItem } from '../types/album'
-import { createPerson } from '../lib/people-store'
-import {
-  getCachedPhotoFace,
-  savePhotoFaces
-} from '../lib/face-cache-store'
+import { PhotoItem } from '../types/album'
+import { IdleClusterService, IdleClusterState } from '../lib/idle-cluster-service'
 
 interface FaceModelModalProps {
   photos: PhotoItem[]
-  existingPeople: PersonProfile[]
+  idleState: IdleClusterState
+  scanIncomplete?: boolean
   onClose: () => void
-  onUpdatePeople: (people: PersonProfile[]) => void
   onToast: (msg: string) => void
 }
 
 export const FaceModelModal: React.FC<FaceModelModalProps> = ({
   photos,
-  existingPeople,
+  idleState,
+  scanIncomplete,
   onClose,
-  onUpdatePeople,
   onToast
 }) => {
   const [isReady, setIsReady] = useState<boolean | null>(null)
@@ -43,14 +32,8 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
     currentFileName: string
   } | null>(null)
 
-  // Clustering state
-  const [isClustering, setIsClustering] = useState(false)
-  const [clusteringProgress, setClusteringProgress] = useState<{
-    processed: number
-    total: number
-    facesFound: number
-    statusText?: string
-  } | null>(null)
+  const isClustering = idleState.isForceRunning
+  const percent = Math.min(100, Math.round(100 * idleState.processedCount / Math.max(1, idleState.totalCount)))
 
   // Check initial ready state
   useEffect(() => {
@@ -72,6 +55,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
         setDownloadProgress(info)
       })
       setIsReady(true)
+      void IdleClusterService.getInstance().triggerNextSlice()
       setIsDownloading(false)
       setDownloadProgress(null)
       onToast('✨ 端侧离线人脸识别模型下载成功，已就绪！')
@@ -99,138 +83,15 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
       return
     }
 
-    setIsClustering(true)
-    setClusteringProgress({
-      processed: 0,
-      total: photos.length,
-      facesFound: 0,
-      statusText: '正在装载端侧离线神经网络模型...'
-    })
-
+    const service = IdleClusterService.getInstance()
     try {
-      // Ensure model is loaded first; if this fails, error will be clearly shown
-      await loadFaceApiModels()
+      await service.forceRunAll()
+      if (service.getState().status !== 'completed') return
+      onToast(`人脸聚类完成，识别到 ${service.getState().facesFoundCount} 处面孔`)
+      onClose()
     } catch (err: any) {
-      setIsClustering(false)
-      setClusteringProgress(null)
-      console.error('Failed to load face models:', err)
-      alert(`人脸识别模型加载失败: ${err.message || err}。请尝试重新下载模型。`)
-      return
+      alert(err?.message || '人脸聚类失败')
     }
-
-    setClusteringProgress({
-      processed: 0,
-      total: photos.length,
-      facesFound: 0,
-      statusText: '模型装载完毕，正在准备扫描照片...'
-    })
-
-    const faceRecords: PhotoFaceRecord[] = []
-    let facesCount = 0
-    const sdk = (window as any).doujiaoSDK || null
-
-    // Process photos sequentially
-    for (let i = 0; i < photos.length; i++) {
-      const p = photos[i]
-
-      setClusteringProgress({
-        processed: i,
-        total: photos.length,
-        facesFound: facesCount,
-        statusText: `正在扫描 (${i + 1}/${photos.length}): ${p.name}`
-      })
-
-      // Allow UI thread to breathe and render the progress bar
-      await new Promise((r) => setTimeout(r, 16))
-
-      // 优先从 IndexedDB 缓存读取已分析过的人脸特征
-      const cached = await getCachedPhotoFace(p.id)
-      if (cached) {
-        for (const f of cached.faces) {
-          facesCount++
-          faceRecords.push({
-            photoId: p.id,
-            descriptor: new Float32Array(f.descriptor),
-            score: f.score
-          })
-        }
-      } else {
-        let imgUrl = p.thumbnailUrl || p.dataUrl
-
-        if (!imgUrl) {
-          imgUrl = (await getThumbnail(p.thumbnailKey ?? p.relativePath)) || undefined
-        }
-        if (!imgUrl && sdk?.workspace) {
-          try {
-            imgUrl = (await sdk.workspace.readFile(p.relativePath, 'time-album')) || undefined
-          } catch {}
-        }
-
-        if (imgUrl) {
-          try {
-            const faces = await detectFacesInImage(imgUrl)
-            await savePhotoFaces(p.id, faces)
-            for (const f of faces) {
-              facesCount++
-              faceRecords.push({
-                photoId: p.id,
-                descriptor: f.descriptor,
-                score: f.score
-              })
-            }
-          } catch (e) {
-            console.warn('Face detect error for photo:', p.name, e)
-            await savePhotoFaces(p.id, [])
-          }
-        } else {
-          await savePhotoFaces(p.id, [])
-        }
-      }
-
-      setClusteringProgress({
-        processed: i + 1,
-        total: photos.length,
-        facesFound: facesCount,
-        statusText: `已扫描 ${i + 1} / ${photos.length} 张，识别到 ${facesCount} 处面孔`
-      })
-    }
-
-    if (faceRecords.length === 0) {
-      setIsClustering(false)
-      setClusteringProgress(null)
-      alert('未在相册照片中检测到清晰人脸。可能原因：照片中无人脸或面部较小/模糊。')
-      return
-    }
-
-    setClusteringProgress({
-      processed: photos.length,
-      total: photos.length,
-      facesFound: facesCount,
-      statusText: `正在分析 ${facesCount} 处人脸特征向量并自动聚类...`
-    })
-    await new Promise((r) => setTimeout(r, 50))
-
-    // Cluster faces using greedy leader-follower Euclidean distance (0.56)
-    const clusters = clusterFaces(faceRecords, 0.56)
-
-    // Filter clusters with at least 1 photo
-    const newPeopleList = [...existingPeople]
-    let newCreatedCount = 0
-
-    for (let i = 0; i < clusters.length; i++) {
-      const c = clusters[i]
-      const defaultName = `人物 ${newPeopleList.length + 1}`
-      const newPerson = createPerson(defaultName, c.photoIds)
-      newPerson.avatarPhotoId = c.representativePhotoId
-      newPeopleList.push(newPerson)
-      newCreatedCount++
-    }
-
-    onUpdatePeople(newPeopleList)
-    setIsClustering(false)
-    setClusteringProgress(null)
-    onToast(`🎉 人脸聚类完成！已自动归纳出 ${newCreatedCount} 位人物（识别到 ${facesCount} 处人脸）`)
-    onClose()
   }
 
   const formatMB = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1)
@@ -255,7 +116,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            disabled={isDownloading || isClustering}
+            disabled={isDownloading}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 text-xs transition-colors disabled:opacity-40"
           >
             ✕
@@ -288,10 +149,10 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
             <div className="flex items-center justify-between text-xs gap-2">
               <span className="font-semibold text-slate-900 dark:text-white flex items-center gap-2 min-w-0 truncate">
                 <div className="w-3.5 h-3.5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin shrink-0" />
-                <span className="truncate">{clusteringProgress?.statusText || '正在全自动扫描并聚类人脸...'}</span>
+                <span className="truncate">{idleState.currentPhotoName || '正在全自动扫描并聚类人脸...'}</span>
               </span>
               <span className="text-slate-500 dark:text-slate-400 font-mono shrink-0">
-                {clusteringProgress?.processed} / {clusteringProgress?.total} 张
+                {idleState.processedCount} / {idleState.totalCount} 张
               </span>
             </div>
 
@@ -299,21 +160,15 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
               <div
                 className="h-full bg-indigo-500 transition-all duration-150 rounded-full"
                 style={{
-                  width: `${
-                    clusteringProgress && clusteringProgress.total > 0
-                      ? Math.round((clusteringProgress.processed / clusteringProgress.total) * 100)
-                      : 0
-                  }%`
+                  width: `${percent}%`
                 }}
               />
             </div>
 
             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-              <span>已检测到人脸: <strong className="text-indigo-600 dark:text-indigo-400">{clusteringProgress?.facesFound ?? 0}</strong> 处</span>
+              <span>已检测到人脸: <strong className="text-indigo-600 dark:text-indigo-400">{idleState.facesFoundCount}</strong> 处</span>
               <span>
-                {clusteringProgress && clusteringProgress.total > 0
-                  ? Math.round((clusteringProgress.processed / clusteringProgress.total) * 100)
-                  : 0}%
+                {percent}%
               </span>
             </div>
           </div>
@@ -367,6 +222,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
             <div className="flex items-center gap-3 pt-2">
               <button
                 onClick={handleStartClustering}
+                disabled={scanIncomplete}
                 className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
               >
                 <span>⚡</span>
@@ -403,7 +259,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
         <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end">
           <button
             onClick={onClose}
-            disabled={isDownloading || isClustering}
+            disabled={isDownloading}
             className="px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 album-secondary text-xs font-medium transition-colors disabled:opacity-40"
           >
             关闭

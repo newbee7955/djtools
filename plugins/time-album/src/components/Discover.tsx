@@ -4,6 +4,7 @@ import { parseFilters, photoKey, rank } from '../lib/discovery'
 import { embed, imageBytes, stopModel } from '../lib/visual'
 import { createThumbnail } from '../lib/thumbnail-cache'
 import { useFeatureIndex } from '../lib/use-feature-index'
+import { useAlbumAnalysisActivity } from '../lib/album-analysis-activity'
 import { PhotoThumbnail } from './PhotoThumbnail'
 import type { DiscoveryPanel } from './AlbumNavigation'
 import { Organize } from './Organize'
@@ -48,14 +49,15 @@ export function Grid({ photos, view }: { photos: PhotoItem[]; view: Library['vie
 type Query = { label: string; text?: string; vector?: Float32Array; refId?: string }
 const organizeTabs = ['重复与优选', '场景', '照片文字', '多人合照'] as const
 
-export function Discover(props: Library & { open: DiscoveryPanel | null }) {
-  const { photos, scope, open, people, view } = props
+export function Discover(props: Library & { open: DiscoveryPanel | null; scanFailed?: boolean }) {
+  const { photos, scope, open, people, view, scanFailed } = props
   const scroll = useRef<HTMLElement>(null)
   const [organizeTab, setOrganizeTab] = useState<(typeof organizeTabs)[number]>('重复与优选')
   const tab = open?.section === '智能整理' ? organizeTab : open?.section
-  const index = useFeatureIndex('vision-v1:' + scope, photos, async (p) =>
-    embed(await imageBytes(p.thumbnailUrl || p.dataUrl!))
+  const index = useFeatureIndex('vision-v1:' + scope, photos,
+    async (p) => embed(await imageBytes(p.thumbnailUrl || p.dataUrl!)), true, scanFailed
   )
+  useAlbumAnalysisActivity(index.active)
   const [input, setInput] = useState('')
   const [query, setQuery] = useState<Query>()
   const [busy, setBusy] = useState(false)
@@ -145,9 +147,15 @@ export function Discover(props: Library & { open: DiscoveryPanel | null }) {
         {tab === '照片文字' && <ModelProgress group="ocr" />}
         {usesIndex && (
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-            本地图像索引 {index.count} / {photos.length}
+            <span>本地图像索引 {index.count} / {photos.length}</span>
+            {index.items && photos.length > 0 && !index.remaining && (
+              <span>{index.unavailable ? '可索引照片已处理' : '索引已完成'}</span>
+            )}
+            {index.active && index.waiting > 0 && <span>等待缩略图 {index.waiting} 张</span>}
+            {index.unavailable > 0 && <span>缩略图不可用 {index.unavailable} 张，重新扫描可重试。</span>}
             <button className="chip" onClick={() => index.run(!index.running)}>
-              {index.running ? '暂停索引' : index.count ? '继续索引' : '建立索引'}
+              {index.running ? (index.active ? '暂停索引' : '关闭自动索引') :
+                photos.length && index.items && !index.remaining ? '启用自动索引' : index.count ? '继续索引' : '建立索引'}
             </button>
             {index.error && <p role="alert">索引已暂停，继续索引可重试。{index.error}</p>}
           </div>
@@ -209,8 +217,8 @@ export function Discover(props: Library & { open: DiscoveryPanel | null }) {
                     list.length +
                     ' 张'
                   : '可输入人物名、年份和画面描述，也可以把参考图片拖到搜索框。首次搜索会在本机建立索引，已完成的照片可立即搜索。'}
-              {index.running && index.count < photos.length && (
-                <p>后台处理中，未生成缩略图的照片会稍后加入。可随时切换到时间轴。</p>
+              {index.active && (
+                <p>后台索引已启用，可切换到其他页面。新生成的缩略图会自动加入。</p>
               )}
             </div>
             <Grid photos={list} view={view} />
