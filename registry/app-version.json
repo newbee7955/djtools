@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.3.0/djtools-Setup-1.3.0.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.3.1/djtools-Setup-1.3.1.exe"
   ],
-  "version": "1.3.0",
+  "version": "1.3.1",
   "releaseDate": "2026-12-04",
   "productName": "豆角工具箱",
-  "changelog": "时光相册升级至 1.6.2。本地与 Samba 相册支持分批显示照片、优先加载可见缩略图、缓存索引并在后台增量扫描。\n新增中文搜图、以图搜图、找相似、重复照片分组、优选推荐、场景分类、中英文 OCR 和多人合照筛选。\n新增离线地图、旅行相册、家庭成长时间轴和视频画面搜索。首页提供八个入口，修复多个主题下按钮文字对比度不足的问题。\n本次安装包包含离线搜图和文字识别资源。首次建立 AI 索引需要一定时间，可随时暂停与续建。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.3.0/djtools-Setup-1.3.0.exe",
-  "size": 493976718,
-  "sha256": "b5875cdad4193e07d806bdda56b1cb47d75d1e54df9df4db47f52a422c29c67d",
-  "signature": "CY6HopJuoGijOoJLZ8Zvms4mLyWkSDq8QZ696Kiq7mTn67WnsB+xWRLCG0f8+EDUz1hpr4HWjcpVjlSXyxeCDQ=="
+  "changelog": "时光相册升级至 1.7.1。地图支持逐级展开、单张照片定位、复制 GPS 坐标和离线地名。手动开启街道地图后，向 OpenStreetMap 请求当前可见区域的地图切片，并在本地缓存。\n旅行卡片按拍摄顺序显示附近地名，展开后可查看首张照片的参考地点和坐标。\n远程协助配套信令服务修复异常掉线后在线统计不及时的问题。自建服务需单独升级服务端。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.3.1/djtools-Setup-1.3.1.exe",
+  "size": 496168191,
+  "sha256": "fd58049881f59c6929b96e1db745357d14dba94052c7a9e5102ef1c99d84c867",
+  "signature": "nMfdmhvG9dKzt7KVOWr0co816P+HqiiNgPiUPO6fxNukEI0F6LcZv93y76xibmDi40i03RsBYBQjdw6n8kx4BQ=="
 }
