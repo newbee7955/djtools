@@ -87,7 +87,7 @@
   },
   {
     "id": "remote-assist",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "publisher": "doujiao-official",
     "name": "远程协助",
     "description": "安全低延迟的双向远程桌面协助，支持9位设备代码互联与严格授权确认",
@@ -110,8 +110,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 55177,
-    "sha256": "a2e78916feab3b194b6e5e795d6353751aaaf4d131e38d81499e12a121db9611"
+    "size": 55201,
+    "sha256": "77808bed9d9214f6112f91ad84e2b0d90641c3535da9aca0d28460349092b55c"
   },
   {
     "id": "screen-pin",

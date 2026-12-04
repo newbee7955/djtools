@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain, screen } from 'electron'
+import { remoteDialogHtml } from './remote-dialog.ts'
 import { join } from 'node:path'
 import { readSessionGrant, type SessionGrant } from '../services/remote-assist/session-grant.ts'
 
@@ -15,26 +16,48 @@ export function cancelRemoteConsent(): void {
   active?.close()
 }
 
-export function requestRemoteConsent(parent: BrowserWindow | null, request: ConsentRequest): Promise<SessionGrant | null> {
+interface Confirmation {
+  heading: string
+  detail: string
+  action: string
+  subject?: string
+}
+
+export async function confirmRemoteAction(parent: BrowserWindow | null, confirm: Confirmation) {
+  return (await openPrompt(parent, { confirm })) === true
+}
+
+export async function requestRemoteConsent(parent: BrowserWindow | null, request: ConsentRequest): Promise<SessionGrant | null> {
+  const result = await openPrompt(parent, request)
+  return result === true ? null : result
+}
+
+function openPrompt(parent: BrowserWindow | null, request: ConsentRequest | { confirm: Confirmation }): Promise<SessionGrant | true | null> {
   if (active) return Promise.resolve(null)
+  const grant = 'confirm' in request ? null : request
+  const area = (parent && !parent.isDestroyed() ? screen.getDisplayMatching(parent.getBounds()) : screen.getPrimaryDisplay()).workAreaSize
   const win = new BrowserWindow({
     ...(parent && !parent.isDestroyed() ? { parent, modal: true } : {}),
-    title: '豆角工具箱 · 远程协助授权', width: 520, height: 556, show: false, autoHideMenuBar: true,
+    title: '豆角工具箱 · 远程协助', useContentSize: true, width: Math.min(500, area.width),
+    height: Math.min(grant ? (grant.shareDisplay ? 556 : 475) : 246, Math.max(200, area.height - 54)),
+    show: false, autoHideMenuBar: true, minimizable: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: join(__dirname, '../preload/remoteConsent.cjs') }
   })
   active = win
-  const displays = request.shareDisplay ? screen.getAllDisplays().map((d, i) => ({
+  const displays = grant?.shareDisplay ? screen.getAllDisplays().map((d, i) => ({
     id: String(d.id), title: (d.label || '显示器 ' + (i + 1)) + ' · ' + d.size.width + ' × ' + d.size.height
   })) : undefined
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
   return new Promise(resolve => {
-    let decision: SessionGrant | null = null
+    let decision: SessionGrant | true | null = null
     const onDecision = (event: Electron.IpcMainEvent, fields: any) => {
       if (win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return
-      if (fields && fields.permission) {
+      if (!grant) {
+        decision = fields?.confirmed === true ? true : null
+      } else if (fields && fields.permission) {
         const current = screen.getAllDisplays().map(item => String(item.id))
-        decision = readSessionGrant(fields, request.permission, displays?.map(d => d.id).filter(id => current.includes(id)))
+        decision = readSessionGrant(fields, grant.permission, displays?.map(d => d.id).filter(id => current.includes(id)))
       }
       win.close()
     }
@@ -50,11 +73,6 @@ export function requestRemoteConsent(parent: BrowserWindow | null, request: Cons
       win.webContents.send('remote-consent:model', { ...request, displays })
       win.show()
     })
-    const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
-      <style>body{font:15px system-ui,sans-serif;margin:26px;color:#172030;background:#fafbfd}h1{font-size:21px}select,button{font:inherit;padding:6px;margin:5px 0}fieldset{margin:12px 0;border:1px solid #c8ced8;border-radius:6px}label{display:inline-block;margin:5px}footer{display:flex;gap:12px;justify-content:flex-end}#peer{overflow-wrap:anywhere}</style>
-      <h1 id="heading"></h1><p id="peer"></p><p id="verification"></p><label>会话权限 <select id="permission"><option value="view">仅查看</option></select></label>
-      <label id="displayRow" hidden>共享屏幕 <select id="display"></select></label><div id="policies"></div>
-      <footer><button id="cancel" autofocus>取消</button><button id="allow" disabled>同意本次会话</button></footer></html>`
-    void win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => { if (!win.isDestroyed()) win.close() })
+    void win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(remoteDialogHtml)).catch(() => { if (!win.isDestroyed()) win.close() })
   })
 }

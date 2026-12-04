@@ -320,9 +320,10 @@ test('画质切换提供即时与确认反馈，且 applyConstraints 带超时�
   assert.match(source,/localVideoTrack\.applyConstraints/)
 })
 
-test('自动模式在首轮 ICE 同时收集直连与中继，受限网络可直接连上 TURN', async () => {
+test('新版手机优先协商直连，旧端保留原有自动模式，重试时启用 TURN', async () => {
   const source = await readSessionWindow()
   assert.match(source, /const directRtcConfig = \{[\s\S]*iceServers: directOnlyIceServers/)
+  assert.match(source, /sig\.icePhase === 'direct'[\s\S]*?pc\.setConfiguration\(directRtcConfig\)/)
   assert.match(source, /new RTCPeerConnection\(iceMode === 'direct-only' \? directRtcConfig : fullRtcConfig\)/)
   assert.match(source, /iceTransportPolicy: iceMode === 'relay-only' \? 'relay' : 'all'/)
   assert.match(source, /pc\.iceConnectionState === 'checking'[\s\S]*scheduleRelayFallback\(\)/)
@@ -384,6 +385,8 @@ test('ICE 诊断记录事件候选，并优先使用 transport.selectedCandidate
   assert.match(source, /recordObservedCandidate\(observedRemoteCandidates, cand\)/)
   assert.match(source, /report\.type === 'transport' && report\.selectedCandidatePairId/)
   assert.match(source, /stats\.get\(selectedPairId\)/)
+  assert.doesNotMatch(source, /compatiblePairs\.find/)
+  assert.match(source, /iceCandidatePoolSize: isController \? 2 : 0/)
 })
 
 test('连接状态在选中候选对识别前不谎报直连', async () => {

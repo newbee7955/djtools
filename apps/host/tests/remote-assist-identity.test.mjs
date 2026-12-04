@@ -97,6 +97,9 @@ test('DeviceIdentityStore: initializes an ephemeral safetyCode and supports manu
 
   // Refresh generates a new 6-digit code
   const refreshedCode = store.refreshSafetyCode()
+  const display = store.pairingDisplay(false)
+  assert.equal(display.value, refreshedCode)
+  assert.equal(display.expires, store.pairingDisplay(false).expires)
   assert.match(refreshedCode, /^\d{6}$/)
   assert.equal(store.getSafetyCode(), refreshedCode)
 

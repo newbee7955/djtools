@@ -3,8 +3,8 @@
   --bg-secondary: #1e293b;
   --bg-tertiary: #334155;
   --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --accent-color: #3b82f6;
+  --text-secondary: #c1cde0;
+  --accent-color: #91baff;
   --accent-hover: #2563eb;
   --success-color: #10b981;
   --warning-color: #f59e0b;
@@ -146,7 +146,6 @@ body {
   font-weight: 500;
   cursor: pointer;
   border: none;
-  transition: background-color 0.2s;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -154,7 +153,7 @@ body {
 }
 
 .btn-primary {
-  background-color: var(--accent-color);
+  background-color: #225bd2;
   color: #fff;
 }
 
@@ -163,13 +162,13 @@ body {
 }
 
 .btn-secondary {
-  background-color: var(--bg-tertiary);
+  background-color: var(--bg-secondary);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
 }
 
 .btn-danger {
-  background-color: var(--danger-color);
+  background-color: #b9233a;
   color: #fff;
 }
 
@@ -209,44 +208,19 @@ body {
   cursor: pointer;
 }
 
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.7);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-}
-
-.modal-content,
-.modal-card {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-  padding: 24px;
-  width: 90%;
-  max-width: 460px;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  z-index: 1001;
-}
-
-.safety-code-display {
-  text-align: center;
-  padding: 16px;
-  background: var(--bg-tertiary);
-  border-radius: 8px;
-  font-family: 'Consolas', monospace;
-  font-size: 32px;
-  font-weight: 800;
-  letter-spacing: 4px;
-  color: var(--accent-color);
+.field-label { color: var(--text-secondary); font-size: 13px; margin-bottom: 6px; }
+.pairing-box { gap: 10px; flex-wrap: wrap; padding-block: 12px; }
+#local-pairing-code { min-height: 52px; }
+.server-settings { gap: 12px; padding: 18px 22px; font-size: 13px; }
+.server-settings .input-field, select.input-field { font-family: inherit; font-size: 14px; font-weight: 500; letter-spacing: normal; }
+.settings-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.btn:focus-visible, input:focus-visible { outline: 3px solid var(--accent-color); outline-offset: 3px; }
+.btn:disabled { cursor: not-allowed; color: var(--text-secondary); background: var(--bg-tertiary); }
+@media (max-width: 520px) {
+  body { padding: 12px; }
+  .assist-card { padding: 16px; }
+  .header, .device-code-box, .header > div { flex-wrap: wrap; gap: 8px; }
+  .device-code { font-size: 21px; }
 }
 
 .active-session-banner {

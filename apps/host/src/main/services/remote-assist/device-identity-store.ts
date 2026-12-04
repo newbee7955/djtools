@@ -202,6 +202,11 @@ export class DeviceIdentityStore {
     return this.code.value
   }
 
+  public pairingDisplay(refresh: boolean): { value: string; expires: number } {
+    const value = refresh ? this.refreshSafetyCode() : this.getSafetyCode()
+    return { value, expires: this.code!.expires }
+  }
+
   public consumeSafetyCode(value: string): boolean {
     if (!this.code || this.code.expires <= this.now() || this.code.value !== value) return false
     this.code = undefined

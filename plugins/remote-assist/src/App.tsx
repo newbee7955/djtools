@@ -95,7 +95,7 @@ export default function App() {
   const [copied, setCopied] = useState(false)
   const [refreshingSafety, setRefreshingSafety] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [showServerModal, setShowServerModal] = useState(false)
+  const [showServerSettings, setShowServerSettings] = useState(false)
   const [serverUrlInput, setServerUrlInput] = useState('')
   const [clearServerToken, setClearServerToken] = useState(false)
   const [preferredFps, setPreferredFps] = useState<number>(() => {
@@ -299,7 +299,8 @@ export default function App() {
           await sdk.remoteAssist.setPreferredFps(preferredFps)
         } catch {}
       }
-      const status = await sdk.remoteAssist.requestSession(cleanTarget, permission, targetSafetyCode.trim() || undefined)
+      const status = await sdk.remoteAssist.requestSession(cleanTarget, permission, targetSafetyCode.replace(/\s/g, '') || undefined)
+      setTargetSafetyCode('')
       setSessionStatus(status)
     } catch (err: any) {
       setLoading(false)
@@ -441,14 +442,60 @@ export default function App() {
             onClick={() => {
               setServerUrlInput(deviceInfo.signalingUrl || '')
               setClearServerToken(false)
-              setShowServerModal(true)
+              setShowServerSettings(!showServerSettings)
             }}
             title="配置信令服务器地址"
           >
-            ⚙️ 设置
+            {showServerSettings ? '收起设置' : '信令设置'}
           </button>
         </div>
       </header>
+      {showServerSettings && (
+        <section className="assist-card server-settings" aria-label="信令设置">
+            <label className="card-title" htmlFor="server-url">信令服务器地址</label>
+            <input id="server-url" className="input-field" spellCheck={false} autoComplete="off"
+              value={serverUrlInput}
+              onChange={(e) => setServerUrlInput(e.target.value)}
+              placeholder="wss://signal.example.com/v1/signal"
+            />
+            <label><input type="checkbox" checked={clearServerToken} onChange={e => setClearServerToken(e.target.checked)} /> 清除该地址的连接令牌</label>
+            <div className="settings-actions">
+              <button
+                className="btn btn-secondary"
+                onClick={() => setServerUrlInput('wss://signal.doujiao.dev/v1/signal')}
+              >
+                默认地址
+              </button>
+              <button className="btn btn-secondary" onClick={() => setShowServerSettings(false)}>
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={async () => {
+                  try {
+                    if (sdk?.remoteAssist?.setSignalingUrl) {
+                      if (!await sdk.remoteAssist.setSignalingUrl(serverUrlInput, clearServerToken)) return
+                    }
+                    setServerUrlInput('')
+                    setShowServerSettings(false)
+                    sdk?.ui?.notify({
+                      message: '信令服务器地址已更新，正在连接...',
+                      type: 'info'
+                    })
+                    setTimeout(() => refreshDeviceInfo(), 300)
+                  } catch (err: any) {
+                    sdk?.ui?.notify({
+                      message: '连接失败，请检查信令地址和当前会话状态',
+                      type: 'error'
+                    })
+                  }
+                }}
+              >
+                保存并连接
+              </button>
+            </div>
+        </section>
+      )}
 
       {/* 本地物理抢占提示 */}
       {localOverride && (
@@ -499,7 +546,7 @@ export default function App() {
         {/* 卡片 1: 允许协助 */}
         <div className="assist-card">
           <div className="card-title">
-            <span>【允许协助】</span>
+            <span>允许协助</span>
             <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>让伙伴连接本机</span>
           </div>
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
@@ -508,7 +555,7 @@ export default function App() {
 
           <div style={{ marginTop: '8px' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-              本机设备代码:
+              本机设备代码
             </div>
             <div className="device-code-box">
               <span className="device-code">{deviceInfo.deviceCode}</span>
@@ -518,14 +565,16 @@ export default function App() {
             </div>
           </div>
 
-          <div style={{ marginTop: '12px' }}>
-            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-              一次性配对码在宿主窗口中显示，五分钟内有效。
+          <section>
+            <div className="field-label">本机一次性配对码</div>
+            <div className="device-code-box pairing-box">
+              <div id="local-pairing-code">等待配对码</div>
+              <button className="btn btn-secondary" onClick={handleRefreshSafetyCode}
+                disabled={refreshingSafety || (!!sessionStatus && sessionStatus.phase !== 'idle')}>
+                {refreshingSafety ? '刷新中…' : '刷新配对码'}
+              </button>
             </div>
-            <button className="btn btn-secondary" onClick={handleRefreshSafetyCode} disabled={refreshingSafety}>
-              {refreshingSafety ? '正在显示…' : '生成并查看配对码'}
-            </button>
-          </div>
+          </section>
 
           <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '12px' }}>
             状态: {deviceInfo.signalingStatus === 'connected'
@@ -539,11 +588,11 @@ export default function App() {
         {/* 卡片 2: 远程协助他人 */}
         <div className="assist-card">
           <div className="card-title">
-            <span>【远程协助他人】</span>
+            <span>远程协助他人</span>
             <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>连接伙伴桌面</span>
           </div>
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-            输入伙伴提供的 9 位设备代码与一次性配对码，选择协助模式发起连接。
+            输入对方的 9 位设备代码，按需填写配对码，再选择协助模式。
           </p>
 
           <div style={{ marginTop: '8px' }}>
@@ -621,7 +670,7 @@ export default function App() {
       {/* 卡片 3: 传输与共享 */}
       <div className="assist-card">
         <div className="card-title">
-          <span>【传输与共享】</span>
+          <span>传输与共享</span>
           <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>文件传输与剪贴板同步</span>
         </div>
 
@@ -798,69 +847,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* 信令服务器配置弹窗 */}
-      {showServerModal && (
-        <div className="modal-overlay">
-          <div className="modal-card">
-            <h2 style={{ fontSize: '16px', fontWeight: 600, marginBottom: '10px' }}>
-              ⚙️ 信令服务器配置
-            </h2>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '14px', lineHeight: '1.6' }}>
-              当前连接的公网信令服务地址。支持自定义公网 IP、域名，若服务端开启了密钥认证可拼接 Token 参数：
-            </p>
-            <input
-              type="text"
-              className="input-code"
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                marginBottom: '16px',
-                fontSize: '13px',
-                textAlign: 'left',
-                letterSpacing: 'normal'
-              }}
-              value={serverUrlInput}
-              onChange={(e) => setServerUrlInput(e.target.value)}
-              placeholder="wss://signal.example.com/v1/signal"
-            />
-            <label><input type="checkbox" checked={clearServerToken} onChange={e => setClearServerToken(e.target.checked)} /> 清除该地址的连接令牌</label>
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setServerUrlInput('wss://signal.doujiao.dev/v1/signal')}
-              >
-                默认地址
-              </button>
-              <button className="btn btn-secondary" onClick={() => setShowServerModal(false)}>
-                取消
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={async () => {
-                  try {
-                    if (sdk?.remoteAssist?.setSignalingUrl) {
-                      if (!await sdk.remoteAssist.setSignalingUrl(serverUrlInput, clearServerToken)) return
-                    }
-                    setShowServerModal(false)
-                    sdk?.ui?.notify({
-                      message: '信令服务器地址已更新，正在连接...',
-                      type: 'info'
-                    })
-                    setTimeout(() => refreshDeviceInfo(), 300)
-                  } catch (err: any) {
-                    sdk?.ui?.notify({
-                      message: `连接失败: ${err?.message || err}`,
-                      type: 'error'
-                    })
-                  }
-                }}
-              >
-                保存并连接
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+
     </div>
   )
 }

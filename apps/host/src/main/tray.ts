@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, Tray, nativeImage } from 'electron'
+import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { execSync } from 'child_process'
@@ -237,14 +237,14 @@ export class AppTrayManager {
     if (this.choosingPlayout || this.isQuitting) return
     this.choosingPlayout=true
     try {
-      const {response}=await dialog.showMessageBox({
-        type:'question', title:'远控视频播放', defaultId:1, cancelId:1,
-        message:enable ? '重新启动并使用局域网低延迟模式？' : '重新启动并恢复自适应缓冲？',
-        detail:(enable ? '此次启动中的 WebRTC 视频将尽快呈现。局域网适合此模式，网络抖动时可能跳帧。' : '接收端将根据网络抖动调节视频缓冲。')+
-          '请先保存工作。重启会结束当前会话和传输。',
-        buttons:['重新启动','取消']
+      const { confirmRemoteAction } = await import('./container/remote-consent')
+      const confirmed = await confirmRemoteAction(BrowserWindow.getFocusedWindow(), {
+        heading: enable ? '重启并启用低延迟播放？' : '重启并恢复自适应缓冲？',
+        detail: (enable ? '低延迟播放适合局域网，网络抖动时可能跳帧。' : '视频缓冲将根据网络状况自动调整。') +
+          '重启会结束当前协助和文件传输，请先保存工作。',
+        action: '重新启动'
       })
-      if (response!==0 || this.isQuitting) return
+      if (!confirmed || this.isQuitting) return
       app.relaunch({args:playoutLaunchArgs(process.argv.slice(1),enable,trials)})
       this.isQuitting=true
       app.quit()

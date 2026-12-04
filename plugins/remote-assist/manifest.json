@@ -3,7 +3,7 @@
   "id": "remote-assist",
   "publisher": "doujiao-official",
   "name": "远程协助",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "安全低延迟的双向远程桌面协助，支持9位设备代码互联与严格授权确认",
   "icon": "🖥️",
   "engines": {

@@ -1,4 +1,4 @@
-import { requestRemoteConsent } from '../container/remote-consent'
+import { confirmRemoteAction, requestRemoteConsent } from '../container/remote-consent'
 import { isValidDeviceCode, normalizePermission } from '../services/remote-assist/remote-assist-contract.ts'
 import { normalizeSignalingUrl } from '../services/remote-assist/signaling-client.ts'
 import { ipcMain, shell, session, dialog, type IpcMainInvokeEvent } from 'electron'
@@ -861,13 +861,11 @@ export function registerPluginIpcBridge(): void {
     return service.getDeviceInfo()
   })
 
-  handle('plugin:remote-assist:refresh-safety-code', async (event) => {
+  handle('plugin:remote-assist:refresh-safety-code', async (event, refresh = true) => {
     await checkRemoteAssistPermission(event.sender.id)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    const { dialog } = await import('electron')
-    const code = RemoteAssistService.getInstance().refreshSafetyCode()
-    await dialog.showMessageBox({ type: 'info', title: '本机一次性配对码', message: code, detail: '请通过可信渠道将此码告诉协助者。五分钟内有效，授权使用后失效。', buttons: ['关闭'] })
-    return ''
+    authorizePlugin(event, 'plugin:remote-assist:refresh-safety-code')
+    return RemoteAssistService.getInstance().pairingDisplay(refresh === true)
   })
 
   handle('plugin:remote-assist:request-session', async (event, targetCode: string, permission: any, safetyCode?: string) => {
@@ -896,11 +894,13 @@ export function registerPluginIpcBridge(): void {
   handle('plugin:remote-assist:set-signaling-url', async (event, url: string, clearSavedToken = false) => {
     await checkRemoteAssistPermission(event.sender.id)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')
-    const { dialog } = await import('electron')
+    const { BrowserWindow } = await import('electron')
     const normalized = normalizeSignalingUrl(url)
     const target = new URL(normalized)
-    const decision = await dialog.showMessageBox({ type: 'question', title: '更改远控信令服务器', message: '连接至 ' + target.host + '？', detail: '该服务将处理本机的远控连接请求。', buttons: ['取消', '更改'], defaultId: 0, cancelId: 0 })
-    if (decision.response !== 1) return false
+    if (!await confirmRemoteAction(BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow(), {
+      heading: '更改信令服务器？', subject: target.host, action: '确认更改',
+      detail: '此服务器将处理本机的远程协助请求。请确认地址可信。' + (clearSavedToken ? '同时会清除该地址已保存的令牌。' : '')
+    })) return false
     authorizePlugin(event,'plugin:remote-assist:set-signaling-url')
     return RemoteAssistService.getInstance().setSignalingUrl(normalized, clearSavedToken)
   })

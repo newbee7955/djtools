@@ -61,7 +61,8 @@ export function startSession(config) {
       iceServers: config.iceServers || [],
       bundlePolicy: 'max-bundle',
       iceTransportPolicy: iceMode === 'relay-only' ? 'relay' : 'all',
-      iceCandidatePoolSize: 2
+      // A controlled desktop waits for the offer before allocating any TURN resources.
+      iceCandidatePoolSize: isController ? 2 : 0
     };
 
     // ICE 诊断：用于定位"为什么走了中继而不是 P2P 直连"
@@ -760,20 +761,8 @@ export function startSession(config) {
             selectedPairId = report.selectedCandidatePairId;
           }
         });
-        let activePair = selectedPairId ? stats.get(selectedPairId) : null;
-        if (!activePair) {
-          const compatiblePairs = [];
-          stats.forEach(function (report) {
-            if (report.type === 'candidate-pair' && (report.selected || report.nominated || report.state === 'succeeded')) {
-              compatiblePairs.push(report);
-            }
-          });
-          activePair = compatiblePairs.find(function (report) { return report.selected; })
-            || compatiblePairs.find(function (report) { return report.nominated && report.state === 'succeeded'; })
-            || compatiblePairs.find(function (report) { return report.nominated; })
-            || compatiblePairs.find(function (report) { return report.state === 'succeeded'; })
-            || null;
-        }
+        // A successful check alone does not identify the transport carrying video.
+        const activePair = selectedPairId ? stats.get(selectedPairId) : null;
 
         if (activePair) {
           const localCand = stats.get(activePair.localCandidateId);
@@ -786,7 +775,7 @@ export function startSession(config) {
             const isLan = localCand.candidateType === 'host' && remoteCand.candidateType === 'host';
             modeKey = isRelay ? 'relay' : (isLan ? 'p2p-lan' : 'p2p-wan');
             modeText = isRelay ? '中继转发' : (isLan ? 'P2P 局域网' : 'P2P 直连');
-            modeTextFull = isRelay ? '中继转发' : (isLan ? 'P2P 局域网直连' : 'P2P 公网直连');
+            modeTextFull = isRelay ? '中继转发' : (isLan ? 'P2P 局域网直连' : 'P2P 直连');
             if (isRelay && !iceDiagState.reported) {
               iceDiagState.reported = true;
               void reportIceDiagnostics('连接模式=中继转发（未直连）· 连接即刻快照');
@@ -976,7 +965,7 @@ export function startSession(config) {
     }
 
     function initWebRTC() {
-      // 首代只收集 host/STUN 候选；只有一次受控的 ICE restart 才会启用 TURN。
+      // Legacy peers negotiate all routes at once. A direct-first controller opts in via its offer.
       pc = new RTCPeerConnection(iceMode === 'direct-only' ? directRtcConfig : fullRtcConfig);
 
       function handleConnectionFailed(reason) {
@@ -1234,13 +1223,18 @@ export function startSession(config) {
               console.warn('[ICE] 忽略旧代次 Offer:', incomingGeneration, '<', iceGeneration);
               return;
             }
+            if (iceMode === 'auto' && incomingGeneration === 0 && sig.icePhase === 'direct') {
+              // Do this before setting the first remote description and gathering the answer.
+              pc.setConfiguration(directRtcConfig);
+              icePhase = 'direct';
+            }
             const incomingPhase = sig.icePhase === 'relay-fallback' || incomingGeneration > 0 ? 'relay-fallback' : icePhase;
             if (incomingGeneration > iceGeneration) {
               iceGeneration = incomingGeneration;
               icePhase = incomingPhase;
               discardStaleCandidateQueues();
             }
-            if (incomingPhase === 'relay-fallback') {
+            if (incomingPhase === 'relay-fallback' && iceMode !== 'direct-only') {
               relayFallbackStarted = true;
               iceRestartInProgress = true;
               icePhase = 'relay-fallback';

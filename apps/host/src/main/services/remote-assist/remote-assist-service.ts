@@ -205,6 +205,11 @@ export class RemoteAssistService {
     return this.identityStore.refreshSafetyCode()
   }
 
+  public pairingDisplay(refresh: boolean) {
+    if (this.state.phase !== 'idle' || this.pendingRequest) return null
+    return this.identityStore.pairingDisplay(refresh)
+  }
+
   public async setSignalingUrl(url: string, clearSavedToken = false): Promise<boolean> {
     if (this.state.phase !== 'idle') throw new Error('请先结束当前会话')
     const normalized = resolveSignalingEdit(url, this.signalingClient.getSignalingUrl(), clearSavedToken)

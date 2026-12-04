@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { displayPairingCode, hidePairingCode } from './remote-pairing'
 import type {
   DoujiaoSDK,
   ShelfConfig,
@@ -444,9 +445,13 @@ const sdk: DoujiaoSDK = {
   },
 
   remoteAssist: {
-    getDeviceInfo: () => ipcRenderer.invoke('plugin:remote-assist:get-device-info'),
+    getDeviceInfo: async () => {
+      const info = await ipcRenderer.invoke('plugin:remote-assist:get-device-info')
+      if (document.getElementById('local-pairing-code')) void displayPairingCode(false).catch(() => {})
+      return info
+    },
     setSignalingUrl: (url: string, clearSavedToken = false) => ipcRenderer.invoke('plugin:remote-assist:set-signaling-url', url, clearSavedToken),
-    refreshSafetyCode: () => ipcRenderer.invoke('plugin:remote-assist:refresh-safety-code'),
+    refreshSafetyCode: async () => { await displayPairingCode(true); return '' },
     setPreferredFps: (fps: number) => ipcRenderer.invoke('plugin:remote-assist:set-preferred-fps', fps),
     requestSession: (targetDeviceCode: string, permission: RemoteAssistPermission, safetyCode?: string) =>
       ipcRenderer.invoke('plugin:remote-assist:request-session', targetDeviceCode, permission, safetyCode),
@@ -464,6 +469,10 @@ const sdk: DoujiaoSDK = {
     },
     onEvent: (callback: (event: RemoteAssistEvent) => void) => {
       const handler = (_: any, event: RemoteAssistEvent) => {
+        if (event.type === 'session-state') {
+          if (event.status.phase !== 'idle') hidePairingCode()
+          else void displayPairingCode(false).catch(() => {})
+        }
         try {
           callback(event)
         } catch (err) {
