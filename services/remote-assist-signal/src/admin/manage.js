@@ -5,7 +5,11 @@ const labels={disable:'禁用账号',enable:'恢复账号',unlock:'解除账号�
 const date=v=>v?new Date(v).toLocaleString():'—'
 async function api(path,data){
  const r=await fetch('/api/admin/'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json','X-Doujiao-Admin':'1','X-CSRF-Token':csrf},body:data?JSON.stringify(data):undefined})
- if(!r.ok){if(r.status===401)lock();throw Error(({401:'请重新登录或检查管理员密码。',403:'权限不足或确认密码错误。',404:'未启用账号管理。',429:'尝试过于频繁，请稍后再试。',503:'服务暂不可用或数据已变化，请刷新后重试。'})[r.status]||'操作失败。')}
+ if(r.status===401){
+  lock()
+  throw Error(path==='session'?'请输入管理员名称和密码。':path==='login'?'管理员名称或密码不正确。':'登录已过期，请重新登录。')
+ }
+ if(!r.ok)throw Error(({403:'权限不足或确认密码错误。',404:'未启用账号管理。',429:'尝试过于频繁，请稍后再试。',503:'服务暂不可用或数据已变化，请刷新后重试。'})[r.status]||'操作失败。')
  return r.json()
 }
 function lock(){++seq;csrf='';role='';account=null;action=null;el('list').replaceChildren();el('confirm').close();el('stepup').value='';el('console').hidden=true;el('logout').hidden=true;el('loginPanel').hidden=false}

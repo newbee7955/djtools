@@ -30,6 +30,11 @@ test('monitor UI displays live counts, searches across names and codes, handles 
   page.on('pageerror', error => errors.push(error.message))
   await page.goto('http://127.0.0.1:' + server.address().port)
   await page.getByText('工作室电脑', { exact: true }).waitFor()
+  const auto = page.getByRole('checkbox', { name: '每 5 秒刷新' })
+  await auto.click()
+  assert.equal(await auto.isChecked(), false)
+  await auto.press('Space')
+  assert.equal(await auto.isChecked(), true)
   assert.equal(await page.locator('tbody img').count(), 0)
   assert.equal(await page.locator('tbody tr').count(), 2)
   const screenshot = async name => {

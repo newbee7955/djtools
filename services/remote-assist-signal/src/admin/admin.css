@@ -20,20 +20,20 @@ h1{font-size:27px;letter-spacing:.2px;margin-bottom:4px}
 #status:before,.badge:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex-shrink:0}
 #status.live:before{color:#169875;box-shadow:0 0 0 4px #d9f1e9;margin:0 4px}
 #status.warn,.warning{color:#925006}
-button,label{cursor:pointer}
+button,.actions label{cursor:pointer}
 button,input{font:inherit;color:inherit}
 button{border:0;background:none;padding:0;font-weight:600}
-button:focus-visible,input:focus-visible,label:has(:focus-visible){outline:3px solid #73bcae;outline-offset:3px}
+button:focus-visible,input:focus-visible,.actions label:has(#auto:focus-visible){outline:3px solid #73bcae;outline-offset:3px}
 .actions{gap:20px}
 #refresh{border-radius:9px;background:var(--green);color:white;padding:10px 16px}
 #refresh:hover{background:#09553f}
 #refresh:disabled{cursor:progress;opacity:.75}
-label{position:relative}
-label input{width:100%;height:100%;position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
-label i{width:32px;height:19px;background:#87989f;padding:3px;border-radius:20px}
-label i:before{content:"";display:block;width:13px;height:13px;background:white;border-radius:50%}
-input:checked+i{background:#148669}
-input:checked+i:before{margin-left:auto}
+.actions label{position:relative}
+#auto{width:100%;height:100%;position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+#auto+i{width:32px;height:19px;background:#87989f;padding:3px;border-radius:20px}
+#auto+i:before{content:"";display:block;width:13px;height:13px;background:white;border-radius:50%}
+#auto:checked+i{background:#148669}
+#auto:checked+i:before{margin-left:auto}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
 article,.panel{border-radius:15px;border:1px solid #dfe7e9;background:white;box-shadow:0 2px 4px #1e364004}
 article{padding:20px 22px}

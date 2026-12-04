@@ -2,6 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createAdminServer} from '../src/admin-server.ts'
 import {createManagement,makeOperator} from '../src/admin-management.ts'
+async function checkInput(field, width) {
+ const box=await field.evaluate(input=>{
+  const r=input.getBoundingClientRect()
+  return {opacity:getComputedStyle(input).opacity,width:r.width,height:r.height,
+   inView:r.left>=0&&r.right<=innerWidth,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===input}
+ })
+ assert.equal(box.opacity,'1','text field must be painted')
+ assert.ok(box.width>=120&&box.height>=32&&box.inView&&box.hit,'field must be usable at '+width+'px')
+}
 test('administrator can look up an account, open its devices and confirm a destructive action in the browser',{skip:!process.env.CHROMIUM_PATH,timeout:30000},async t=>{
  const {chromium}=await import('playwright'),id='32113421-0982-46a5-a695-fe6e4493b86e',calls=[]
  const pass='local-test manager secret only'
@@ -17,12 +26,22 @@ test('administrator can look up an account, open its devices and confirm a destr
  const p=await browser.newPage({viewport:{width:580,height:820}}),errors=[]
  p.on('pageerror',e=>errors.push(String(e)));p.setDefaultTimeout(5000)
  await p.goto('http://127.0.0.1:'+srv.address().port+'/manage')
- await p.getByLabel('管理员名称').fill('local');await p.getByLabel('管理员密码',{exact:true}).fill(pass)
+ const name=p.getByLabel('管理员名称'),password=p.getByLabel('管理员密码',{exact:true})
+ for(const width of [803,360]){
+  await p.setViewportSize({width,height:820})
+  for(const field of [name,password])await checkInput(field,width)
+ }
+ await p.getByText('请输入管理员名称和密码。',{exact:true}).waitFor()
+ await name.click();await p.keyboard.type('local');await p.keyboard.press('Tab')
+ assert.equal(await password.evaluate(input=>input===document.activeElement&&input.type==='password'),true)
+ await p.keyboard.type(pass);assert.equal(await name.inputValue(),'local');assert.equal(await password.inputValue(),pass)
  await p.getByRole('button',{name:'登录',exact:true}).click()
  await p.getByText('alice@example.test',{exact:true}).waitFor()
+ await checkInput(p.getByLabel('查找账号'),360)
  await p.getByRole('button',{name:'设备与授权'}).click()
  await p.getByText('Lab PC',{exact:true}).waitFor()
  await p.getByRole('button',{name:'解绑设备'}).click()
+ await checkInput(p.getByLabel('再次输入管理员密码'),360)
  assert.ok(!calls.includes('unbind'))
  await p.getByRole('button',{name:'取消'}).click()
  await p.getByRole('button',{name:'解绑设备'}).click()
