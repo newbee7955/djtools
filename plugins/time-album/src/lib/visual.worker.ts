@@ -5,7 +5,7 @@ async function load() {
   const root = new URL('/album-assets/', self.location.href).href
   const wasm = await FilesetResolver.forRetrievalTasks(root.slice(0, -1))
   const response = await fetch(root + 'visual.litertlm')
-  if (!response.ok) throw Error('找不到搜图模型，请使用带有相册资源的豆角工具箱')
+  if (!response.ok) throw Error('搜图模型未就绪，请在「应用设置 → 相册模型」继续下载或导入离线包')
   const modelAssetBuffer = new Uint8Array(await response.arrayBuffer())
   return UniversalEmbedder.createFromOptions(wasm, {
     baseOptions: { modelAssetBuffer, delegate: 'CPU' },

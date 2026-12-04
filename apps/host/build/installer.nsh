@@ -17,7 +17,21 @@
   ${endif}
 !macroend
 
+!macro moveAlbumModel FILE GROUP
+  ${If} ${FileExists} "$INSTDIR\resources\album-assets\${FILE}"
+  ${AndIfNot} ${FileExists} "$APPDATA\doujiao\album-models\${FILE}"
+  ${AndIfNot} ${FileExists} "$APPDATA\doujiao\album-models\${GROUP}.removed"
+    CreateDirectory "$APPDATA\doujiao\album-models"
+    Rename "$INSTDIR\resources\album-assets\${FILE}" "$APPDATA\doujiao\album-models\${FILE}"
+    # Different drives may prevent a rename. The host also verifies and imports legacy files.
+    ClearErrors
+  ${EndIf}
+!macroend
+
 !macro customInstall
+  !insertmacro moveAlbumModel "visual.litertlm" "vision"
+  !insertmacro moveAlbumModel "chi_sim.traineddata.gz" "ocr"
+  !insertmacro moveAlbumModel "eng.traineddata.gz" "ocr"
   # 安装完成后清理历史残留的临时文件（严禁重命名已释放的新 exe）
   ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}.old"
     Delete /REBOOTOK "$INSTDIR\${APP_EXECUTABLE_FILENAME}.old"

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { AiToolsHostAPI } from '../shared/ai-tools-runtime'
+import type { AlbumModelAPI } from '../shared/album-models'
 
 // 仅向宿主外壳渲染页面暴露特权管理 API
 const aiToolsAPI: AiToolsHostAPI = {
@@ -13,7 +14,13 @@ const aiToolsAPI: AiToolsHostAPI = {
   aiToolsExecute: (name: string, args: Record<string, unknown>) => ipcRenderer.invoke('host:ai-tools:execute', name, args),
   aiToolsClearCalls: () => ipcRenderer.invoke('host:ai-tools:clear-calls'),
 }
+const albumModelsAPI: AlbumModelAPI = {
+  albumModelStatus: () => ipcRenderer.invoke('host:album-models:status'),
+  albumModelAction: (action, id) => ipcRenderer.invoke('host:album-models:action', action, id),
+  albumModelImport: () => ipcRenderer.invoke('host:album-models:import')
+}
 const hostAPI = {
+  ...albumModelsAPI,
   ...aiToolsAPI,
   // 插件容器切换与管理
   showPlugin: (pluginId: string) => ipcRenderer.invoke('host:plugins:show', pluginId),

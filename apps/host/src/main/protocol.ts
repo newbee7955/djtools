@@ -4,6 +4,7 @@ import { resolveChildPath } from './security/local-path.ts'
 import { pathToFileURL } from 'url'
 import { existsSync } from 'fs'
 import { PluginManager } from './plugins/plugin-manager'
+import { albumModelResponse } from './services/album-model-host'
 
 export const PLUGIN_PROTOCOL = 'doujiao-plugin'
 
@@ -41,6 +42,9 @@ export function registerPluginProtocol(): void {
       const pluginId = url.hostname
       if (pluginId === 'time-album' && url.pathname.startsWith('/album-assets/')) {
         const name = url.pathname.slice('/album-assets/'.length)
+        if (request.method !== 'GET') return new Response(null, { status: 405 })
+        const model = await albumModelResponse(name)
+        if (model) return model
         if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(name)) return new Response(null,{status:404})
         const root = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'release')
         const asset = join(root, 'album-assets', name)

@@ -68,6 +68,7 @@ test(
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       if (url.hostname !== 'album.test') return route.abort()
+      if (url.pathname === '/album-assets/model-status.json') return route.fulfill({ json: [] })
       const asset = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
       return route.fulfill({ path: fileURLToPath(new URL('../dist/' + asset, import.meta.url)) })
     })

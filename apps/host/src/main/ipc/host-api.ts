@@ -14,6 +14,8 @@ import { getDouyinLoginStatus, openDouyinLoginWindow } from '../auth/douyin-auth
 import { ProxyManager, NetworkProxyConfig } from '../network/proxy-manager'
 import { ConfigBackupService } from '../services/config-backup-service'
 import { AppTrayManager } from '../tray'
+import { albumModels } from '../services/album-model-host'
+import type { AlbumGroup } from '../../shared/album-models'
 
 export function registerHostIpc(mainWindow: BrowserWindow): void {
   const selections=new DirectorySelections()
@@ -26,6 +28,22 @@ export function registerHostIpc(mainWindow: BrowserWindow): void {
   moreMenuManager.init(mainWindow)
   const taskManager = DownloadTaskManager.getInstance()
   const pluginManager = PluginManager.getInstance()
+  handle('host:album-models:status', () => albumModels().status())
+  handle('host:album-models:action', async (_, action: string, id: AlbumGroup) => {
+    const models = albumModels()
+    if (action === 'pause') return models.pause(id)
+    if (action === 'remove') return models.remove(id)
+    if (action === 'download' || action === 'verify') return models.ensure(id, undefined, action === 'verify')
+    throw Error('未知模型操作')
+  })
+  handle('host:album-models:import', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择相册模型离线包', properties: ['openFile'], filters: [{ name: '相册模型', extensions: ['zip'] }]
+    })
+    if (result.canceled || !result.filePaths[0]) return false
+    await albumModels().importZip(result.filePaths[0])
+    return true
+  })
 
   function refreshPluginState(pluginId?: string) {
     if (pluginId === 'drop-shelf') ShelfManager.getInstance().syncAvailability()

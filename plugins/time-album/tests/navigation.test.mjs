@@ -16,8 +16,14 @@ test(
     page.setDefaultTimeout(5000)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
+    const requests = []
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
+      if (url.pathname === '/album-assets/model-status.json') return route.fulfill({ json: [
+        { id:'vision', name:'智能搜图', ready:false, busy:true, total:100, bytes:37 },
+        { id:'ocr', name:'照片文字识别', ready:false, busy:false, total:4671641, bytes:0 }
+      ] })
+      if (url.pathname.startsWith('/album-assets/')) requests.push(url.pathname)
       if (url.hostname !== 'album.test' || url.pathname.startsWith('/album-assets/')) return route.abort()
       const asset = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
       return route.fulfill({ path: fileURLToPath(new URL('../dist/' + asset, import.meta.url)) })
@@ -59,9 +65,12 @@ test(
     await page.getByText('开始查重', { exact: true }).waitFor()
     await page.getByText('照片文字', { exact: true }).click()
     await page.getByText('开始识字', { exact: true }).waitFor()
+    await page.getByText(/首次识字.*4.5 MB/).waitFor()
     await page.getByText('多人合照', { exact: true }).click()
     await page.getByText(/选择两位或更多人物/).waitFor()
     await go('智能搜图')
+    await page.getByText(/正在准备智能搜图模型.*37%/).waitFor()
+    assert.deepEqual(requests, [])
     await page.getByPlaceholder(/描述画面/).fill('海边')
     await go('地图')
     await page.getByLabel('照片拍摄地点').waitFor()

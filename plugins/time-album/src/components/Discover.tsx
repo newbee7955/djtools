@@ -7,6 +7,7 @@ import { useFeatureIndex } from '../lib/use-feature-index'
 import { PhotoThumbnail } from './PhotoThumbnail'
 import type { DiscoveryPanel } from './AlbumNavigation'
 import { Organize } from './Organize'
+import { ModelProgress } from './ModelProgress'
 import './discover.css'
 
 const Memories = lazy(() => import('./Memories').then((m) => ({ default: m.Memories })))
@@ -67,7 +68,7 @@ export function Discover(props: Library & { open: DiscoveryPanel | null }) {
     setBusy(true)
     setError('')
     setQuery(undefined)
-    index.run(true)
+    if (ref || file || parseFilters(input.trim(), people).text) index.run(true)
     try {
       let vector: Float32Array | undefined
       let text: string | undefined
@@ -138,6 +139,8 @@ export function Discover(props: Library & { open: DiscoveryPanel | null }) {
             ))}
           </nav>
         )}
+        {(usesIndex || tab === '视频') && <ModelProgress group="vision" />}
+        {tab === '照片文字' && <ModelProgress group="ocr" />}
         {usesIndex && (
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
             本地图像索引 {index.count} / {photos.length}

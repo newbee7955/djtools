@@ -18,6 +18,11 @@ before(async () => {
   }, load(id) { if (id === '\0ui-baseline') return 'export default function Panel(){return null}' } }] })
   await server.listen(); base = `http://127.0.0.1:${server.httpServer.address().port}`
   browser = await chromium.launch({ headless: true, executablePath: process.env.AI_UI_CHROMIUM || process.env.CHROMIUM_PATH })
+  // Vite compiles the entire settings shell on first navigation. Warm it in
+  // an isolated context before timing the actual interactions in fresh pages.
+  const warmup = await browser.newPage()
+  try { await warmup.goto(`${base}/apps/host/tests/fixtures/ai-panel.html?theme=light`) }
+  finally { await warmup.close() }
 })
 after(async () => { await browser?.close(); await server?.close() })
 async function open(options = {}, theme = 'light') {

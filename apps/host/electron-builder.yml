@@ -23,7 +23,8 @@ asarUnpack:
 extraResources:
   - from: release/album-assets
     to: album-assets
-    filter: ["**/*", "!**/*.tmp"]
+    # Old build directories can contain the full offline model set.
+    filter: ["**/*", "!**/*.tmp", "!**/*.part", "!**/*.litertlm", "!**/*.traineddata.gz", "!**/*.traineddata"]
   - from: ../../registry
     to: registry
   - from: native/clipboard-observer/bin

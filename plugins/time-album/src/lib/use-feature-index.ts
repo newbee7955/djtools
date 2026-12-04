@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PhotoItem } from '../types/album'
 import { photoKey } from './discovery'
 import { readFeatures, persist } from './visual'
+import { modelStatus } from './model-status'
 
 // One in-flight item per task. Persist before reporting progress so closing the view
 // or restarting the app never discards a completed batch.
@@ -11,7 +12,18 @@ export function useFeatureIndex<T>(
   analyze: (p: PhotoItem) => Promise<T>,
   enabled = true
 ) {
-  const [running, setRunning] = useState(() => localStorage.getItem(scope) === 'on')
+  const group = scope.startsWith('vision-v1:') ? 'vision' : scope.startsWith('ocr-v1:') ? 'ocr' : undefined
+  const [running, setRunning] = useState(() => !group && localStorage.getItem(scope) === 'on')
+  const manual = useRef(false)
+  useEffect(() => {
+    if (!group || localStorage.getItem(scope) !== 'on') return
+    let canceled = false
+    void modelStatus(group).then(status => {
+      // A saved indexing preference must never prompt to download on startup.
+      if (!canceled && !manual.current && status?.ready) setRunning(true)
+    })
+    return () => { canceled = true }
+  }, [scope, group])
   const [items, setItems] = useState<Map<string, T>>()
   const [error, setError] = useState('')
   const [revision, refresh] = useState(0)
@@ -22,6 +34,7 @@ export function useFeatureIndex<T>(
   const latest = useRef({ photos, analyze })
   latest.current = { photos, analyze }
   function run(next: boolean) {
+    manual.current = true
     localStorage.setItem(scope, next ? 'on' : 'off')
     setRunning(next)
     if (next) setError('')

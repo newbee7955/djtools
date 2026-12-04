@@ -271,6 +271,9 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
 }
 
 const hostShapes: Record<string, string> = {
+  'album-models:status': '',
+  'album-models:action': 's s',
+  'album-models:import': '',
   'plugins:show': 's',
   'plugins:hide': '',
   'plugins:list': '',
@@ -329,6 +332,9 @@ export function hasHostAction(channel: string) {
 export function validateHostArguments(channel: string, args: unknown[]) {
   if (!hasHostAction(channel)) throw Error('未知宿主操作')
   validatePluginArguments(channel, args)
+  if (channel === 'host:album-models:action' &&
+      (!['download', 'pause', 'remove', 'verify'].includes(String(args[0])) ||
+       !['vision', 'ocr'].includes(String(args[1])))) throw Error('相册模型参数无效')
   const data = args[0] as Record<string, unknown>
   if (
     [
