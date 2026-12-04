@@ -861,6 +861,14 @@ export function registerPluginIpcBridge(): void {
     return service.getDeviceInfo()
   })
 
+  handle('plugin:remote-assist:open-account', async (event) => {
+    await checkRemoteAssistPermission(event.sender.id)
+    const { openRemoteAccountWindow } = await import('../container/remote-account-window')
+    const { BrowserWindow } = await import('electron')
+    authorizePlugin(event,'plugin:remote-assist:open-account')
+    await openRemoteAccountWindow(BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow())
+  })
+
   handle('plugin:remote-assist:refresh-safety-code', async (event, refresh = true) => {
     await checkRemoteAssistPermission(event.sender.id)
     const { RemoteAssistService } = await import('../services/remote-assist/remote-assist-service')

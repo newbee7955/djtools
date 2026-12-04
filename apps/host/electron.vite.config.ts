@@ -29,6 +29,7 @@ export default defineConfig({
           index: resolve('src/preload/index.ts'),
           plugin: resolve('src/preload/plugin.ts'),
           moreMenu: resolve('src/preload/more-menu.ts'),
+          remoteAccount: resolve('src/preload/remote-account.ts'),
           remoteConsent: resolve('src/preload/remote-consent.ts'),
           screenshot: resolve('src/preload/screenshot.ts'),
           recordingOverlay: resolve('src/preload/recording-overlay.ts'),

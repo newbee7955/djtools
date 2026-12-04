@@ -4,6 +4,8 @@
  */
 
 import http from 'node:http'
+import { configuredAccounts, serveAccount } from './account/http.ts'
+import type { AccountService } from './account/service.ts'
 import crypto from 'node:crypto'
 import { SessionRegistry } from './session-registry.ts'
 import { listenMonitor, Negotiations } from './monitor.ts'
@@ -18,6 +20,7 @@ export interface SignalServerOptions {
   turnHost?: string
   authToken?: string
   idleTimeoutMs?: number
+  accounts?: AccountService
   monitorSocket?: string
 }
 
@@ -294,6 +297,7 @@ export class SignalServer {
   private challenges = new WeakMap<WebSocketConnection, { nonce: string; expiresAt: number }>()
   private server: http.Server
   private registry = new SessionRegistry()
+  private accounts?: AccountService
   private monitorSocket?: string
   private monitor?: http.Server
   private negotiations = new Negotiations()
@@ -309,12 +313,17 @@ export class SignalServer {
     this.port = options.port !== undefined ? options.port : 8080
     // Desktop clients send a heartbeat every 25 seconds. Allow three missed beats plus jitter.
     this.idleTimeoutMs = options.idleTimeoutMs ?? 90_000
+    this.accounts = options.accounts
     this.monitorSocket = options.monitorSocket
     this.turnSecret = options.turnSecret || process.env.TURN_SECRET
     this.turnHost = options.turnHost || process.env.TURN_HOST || 'turn.doujiao.dev'
     this.authToken = options.authToken || process.env.SIGNAL_AUTH_TOKEN || process.env.AUTH_TOKEN
 
     this.server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/v1/account/')) {
+        void serveAccount(this.accounts, req, res, code => this.registry.get(code))
+        return
+      }
       if (req.url === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ status: 'ok', onlineDevices: this.registry.count }))
@@ -392,6 +401,8 @@ export class SignalServer {
         clearTimeout(idle)
         socket.off('data', received)
         this.activeConnections.delete(conn)
+        if (registration?.publicKey) void this.accounts?.seen(registration.publicKey, registration.lastSeenAt)
+          .catch(() => console.warn('[accounts] could not record last seen'))
         const code = this.registry.unregisterBySocket(conn)
         if (code && this.monitorSocket) this.negotiations.remove(code)
       })
@@ -532,6 +543,7 @@ export class SignalServer {
   }
 
   public async start(): Promise<number> {
+    await this.accounts?.start()
     if (this.monitorSocket) {
       try {
         this.monitor = await listenMonitor(this.monitorSocket, () => ({
@@ -552,6 +564,7 @@ export class SignalServer {
   }
 
   public stop(): Promise<void> {
+    this.accounts?.stop()
     this.monitor?.close()
     this.monitor?.closeAllConnections()
     for (const conn of this.activeConnections) {
@@ -576,7 +589,7 @@ export class SignalServer {
 // 独立进程启动支持
 if (process.argv[1] && (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js'))) {
   const port = Number(process.env.PORT || 8080)
-  const server = new SignalServer({ port, bindHost: process.env.SIGNAL_BIND_HOST, monitorSocket: process.env.SIGNAL_MONITOR_SOCKET })
+  const server = new SignalServer({ port, accounts: configuredAccounts(), bindHost: process.env.SIGNAL_BIND_HOST, monitorSocket: process.env.SIGNAL_MONITOR_SOCKET })
   server.start().then((p) => {
     console.log(`[SignalServer] 豆角远程协助信令服务已启动，监听端口: ${p}`)
   })

@@ -29,6 +29,7 @@ import {
 import { readSessionGrant, transferPolicy, type SessionGrant } from './session-grant.ts'
 import { SignalingClient, resolveSignalingEdit } from './signaling-client.ts'
 import { RemoteInputHelper } from './remote-input-helper.ts'
+import { AccountClient } from './account-client.ts'
 import { InputSeqDedupe } from './input-seq-dedupe.ts'
 import {
   buildIceServers,
@@ -60,6 +61,7 @@ interface PendingIncomingRequest {
 }
 
 export class RemoteAssistService {
+  readonly account: AccountClient
   private identityStore: DeviceIdentityStore
   private signalingClient: SignalingClient
   private inputHelper?: RemoteInputHelper
@@ -128,6 +130,7 @@ export class RemoteAssistService {
     this.signalingClient = options.signalingClient || new SignalingClient()
     this.inputHelper = options.inputHelper
     this.displayName = options.displayName || os.hostname() || 'Doujiao Device'
+    this.account = new AccountClient({ getSignalUrl: () => this.signalingClient.getSignalingUrl(), store: this.identityStore, displayName: this.displayName })
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? RemoteAssistService.DEFAULT_HANDSHAKE_TIMEOUT_MS
   }
 

@@ -33,6 +33,25 @@ location /v1/signal {
 
 `/health` 的 `onlineDevices` 统计当前已注册的设备码。同一设备码重新连接时只计一次。连接正常关闭时立即注销。异常断网时，连续 90 秒未收到该连接的任何数据就注销，期间统计可能滞后。桌面端默认每 25 秒发送一次心跳。
 
+## 可选的邮箱账号服务
+
+旧设备码协助可以独立运行。账号服务还需要 PostgreSQL 和可投递邮件的 SMTP 发件账号。合并 `docker-compose.yml` 和 `compose.accounts.yaml` 会在容器网络内启动数据库。数据库不发布公网端口。首次启动前分别配置 `ACCOUNT_DB_ADMIN_PASSWORD`、`ACCOUNT_DB_PASSWORD` 和至少 32 字节的 `ACCOUNT_SECRET`，升级时保持这些值不变并备份数据库。
+
+设置 `ACCOUNT_SMTP_HOST`、`ACCOUNT_SMTP_FROM`，按邮件服务商要求设置 `ACCOUNT_SMTP_USER`、`ACCOUNT_SMTP_PASSWORD` 和端口。465 使用隐式 TLS，587 要求 STARTTLS。默认使用邀请注册，需配置 `ACCOUNT_INVITE`。设置 `ACCOUNT_REGISTRATION_MODE=closed` 可暂停新注册，不影响既有用户登录。
+
+在同一个 HTTPS 虚拟主机中加入账号接口。反向代理必须覆盖客户端传入的来源地址。只将实际直接连接到信令进程的可信代理 IP 配置为 `ACCOUNT_TRUSTED_PROXY`，禁止将任意来源设为可信代理。日志不得记录请求体、密码、Cookie 或 Authorization 头。
+
+```nginx
+location ^~ /v1/account/ {
+    client_max_body_size 8k;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_pass http://127.0.0.1:8080;
+}
+```
+
+Windows 在远程协助页打开「账号与设备」，Android 在连接页打开账号入口。先收取验证码、设置密码，然后登录并选择绑定本机。账号服务和信令必须属于同一个受信服务地址。设备列表按完整公钥和当前心跳判断在线状态。只有临时协助权限的连接仍然需要电脑端确认。
+
 ## 可选的只读连接后台
 
 后台使用 SSH 本地转发。信令进程只在专用 Unix 套接字输出设备和协商状态，独立后台通过回环连接读取 [Coturn 的 ps 统计](https://github.com/coturn/coturn/blob/master/src/apps/relay/turn_admin_server.c)。浏览器不接触 Coturn 管理密码，后台不保存历史、配对码、SDP、IP 地址或远控内容。默认部署不开启后台。

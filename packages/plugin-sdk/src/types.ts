@@ -783,6 +783,8 @@ export type RemoteAssistEvent =
   | { type: 'clipboard-applied'; kind: 'text' | 'image' | 'files' };
 
 export interface RemoteAssistApi {
+  /** Opens the trusted host account and devices window. */
+  openAccountWindow?(): Promise<void>;
   getDeviceInfo(): Promise<RemoteAssistDeviceInfo>;
   setSignalingUrl?(url: string, clearSavedToken?: boolean): Promise<boolean>;
   refreshSafetyCode?(): Promise<string>;

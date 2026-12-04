@@ -445,6 +445,7 @@ const sdk: DoujiaoSDK = {
   },
 
   remoteAssist: {
+    openAccountWindow: () => ipcRenderer.invoke('plugin:remote-assist:open-account'),
     getDeviceInfo: async () => {
       const info = await ipcRenderer.invoke('plugin:remote-assist:get-device-info')
       if (document.getElementById('local-pairing-code')) void displayPairingCode(false).catch(() => {})

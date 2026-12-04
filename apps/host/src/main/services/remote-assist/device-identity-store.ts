@@ -41,6 +41,7 @@ interface StoredIdentityPayload {
   encryptedPrivateKey: string
   privateKeyProtected?: boolean
   signalingUrl?: string
+  protectedAccountSession?: string
   protectedSignalingUrl?: string
   safetyCode?: string
   preferredFps?: number
@@ -197,6 +198,32 @@ export class DeviceIdentityStore {
     this.writeStoredPayload({ ...payload, signalingUrl: publicUrl, protectedSignalingUrl })
   }
 
+  public requireAccountEncryption(): SafeStorageAdapter {
+    const safe = this.resolveSafeStorage()
+    if (!safe?.isEncryptionAvailable()) throw new Error('请解锁系统凭据存储后再登录')
+    return safe
+  }
+
+  public saveAccountSession(origin: string, token: string): void {
+    const safe = this.requireAccountEncryption()
+    const payload = this.readStoredPayload() ?? { rawDeviceId:'', deviceCode:'', publicKey:'', encryptedPrivateKey:'' }
+    this.writeStoredPayload({ ...payload, protectedAccountSession: safe.encryptString(JSON.stringify({ origin,token })).toString('base64') })
+  }
+
+  public getAccountSession(origin: string): string | null {
+    const data = this.readStoredPayload()?.protectedAccountSession
+    if (!data) return null
+    const decrypted = this.requireAccountEncryption().decryptString(Buffer.from(data, 'base64'))
+    const session = JSON.parse(decrypted)
+    return session.origin === origin && typeof session.token === 'string' ? session.token : null
+  }
+
+  public clearAccountSession(origin: string, token: string): void {
+    if (this.getAccountSession(origin) !== token) return
+    const payload = this.readStoredPayload()!
+    this.writeStoredPayload({ ...payload, protectedAccountSession: undefined })
+  }
+
   public getSafetyCode(): string {
     if (!this.code || this.code.expires <= this.now()) return this.refreshSafetyCode()
     return this.code.value
@@ -309,6 +336,7 @@ export class DeviceIdentityStore {
         privateKeyProtected: true,
         signalingUrl: stored?.signalingUrl,
         protectedSignalingUrl: stored?.protectedSignalingUrl,
+        protectedAccountSession: stored?.protectedAccountSession,
         preferredFps: stored?.preferredFps
       })
     }

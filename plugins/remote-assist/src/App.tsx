@@ -448,6 +448,12 @@ export default function App() {
           >
             {showServerSettings ? '收起设置' : '信令设置'}
           </button>
+          {sdk?.remoteAssist?.openAccountWindow ? <button className="btn btn-secondary"
+            style={{ padding: '4px 8px', fontSize: '12px' }}
+            onClick={() => sdk.remoteAssist!.openAccountWindow!().catch(error =>
+              sdk.ui?.notify({ message:'无法打开账号窗口：'+String(error), type:'error' }))}>
+            账号与设备
+          </button> : <small title="更新豆角工具箱宿主可使用账号与设备。临时配对仍可使用。">账号功能需更新宿主</small>}
         </div>
       </header>
       {showServerSettings && (

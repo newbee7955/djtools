@@ -57,7 +57,7 @@ register('screen', 'capture', 'screen.capture')
 register('screen-recording', 'start stop cancel status support open show-in-folder', 'screen.record')
 register(
   'remote-assist',
-  'get-device-info refresh-safety-code request-session disconnect set-signaling-url set-preferred-fps',
+  'open-account get-device-info refresh-safety-code request-session disconnect set-signaling-url set-preferred-fps',
   'remote.desktop.view',
   'remote.desktop.control',
 )
@@ -184,7 +184,7 @@ shape('workspace', {
 shape('screen', { capture: 'o?' })
 shape('screen-recording', { start: 'o', 'stop cancel status support': '', 'open show-in-folder': 's' })
 shape('remote-assist', {
-  'get-device-info transfer:get-settings transfer:set-receive-dir transfer:choose-and-send transfer:open-receive-folder':
+  'open-account get-device-info transfer:get-settings transfer:set-receive-dir transfer:choose-and-send transfer:open-receive-folder':
     '',
   'refresh-safety-code': 'b?',
   'request-session': 's s s?',

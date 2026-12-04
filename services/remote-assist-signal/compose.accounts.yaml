@@ -1,0 +1,40 @@
+# Optional. Combine with docker-compose.yml and terminate HTTPS/WSS at your reverse proxy.
+services:
+  account-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: doujiao_accounts
+      POSTGRES_PASSWORD: ${ACCOUNT_DB_ADMIN_PASSWORD:?set a PostgreSQL bootstrap password}
+      ACCOUNT_DB_PASSWORD: ${ACCOUNT_DB_PASSWORD:?set a separate account service database password}
+    volumes:
+      - account-data:/var/lib/postgresql/data
+      - ./postgres/01-account-role.sql:/docker-entrypoint-initdb.d/01-account-role.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d doujiao_accounts"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  signal:
+    depends_on:
+      account-db:
+        condition: service_healthy
+    environment:
+      ACCOUNT_ENABLED: "1"
+      PGHOST: account-db
+      PGPORT: "5432"
+      PGDATABASE: doujiao_accounts
+      PGUSER: ra_service
+      PGPASSWORD: ${ACCOUNT_DB_PASSWORD:?set an account service database password}
+      ACCOUNT_SECRET: ${ACCOUNT_SECRET:?set a persistent random secret of at least 32 bytes}
+      ACCOUNT_REGISTRATION_MODE: ${ACCOUNT_REGISTRATION_MODE:-invite}
+      ACCOUNT_INVITE: ${ACCOUNT_INVITE:-}
+      ACCOUNT_TRUSTED_PROXY: ${ACCOUNT_TRUSTED_PROXY:-}
+      ACCOUNT_MAIL_GLOBAL_HOURLY: ${ACCOUNT_MAIL_GLOBAL_HOURLY:-500}
+      ACCOUNT_SMTP_HOST: ${ACCOUNT_SMTP_HOST:?set an SMTP hostname}
+      ACCOUNT_SMTP_PORT: ${ACCOUNT_SMTP_PORT:-587}
+      ACCOUNT_SMTP_FROM: ${ACCOUNT_SMTP_FROM:?set a verified sender address}
+      ACCOUNT_SMTP_USER: ${ACCOUNT_SMTP_USER:-}
+      ACCOUNT_SMTP_PASSWORD: ${ACCOUNT_SMTP_PASSWORD:-}
+volumes:
+  account-data:
