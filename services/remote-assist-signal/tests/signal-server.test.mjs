@@ -216,6 +216,13 @@ test('SignalServer: health expires a silent registration while a client sending 
   assert.equal(await count(), 0)
 })
 
+test('a failed monitor listener does not stop signaling', async t => {
+  const server = new SignalServer({ port: 0, monitorSocket: 'invalid\0socket' })
+  const port = await server.start()
+  t.after(() => server.stop())
+  assert.equal((await fetch('http://127.0.0.1:' + port + '/health')).status, 200)
+})
+
 test('private monitor follows signed sessions, activity and replacement without exposing credentials', { timeout: 6000 }, async t => {
   const id = crypto.randomUUID()
   const socketPath = process.platform === 'win32' ? '//./pipe/' + id : path.join(os.tmpdir(), id + '.sock')

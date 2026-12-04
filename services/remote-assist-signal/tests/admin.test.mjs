@@ -2,7 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { parseTurnSessions, readTurnSessions } from '../src/turn-monitor.ts'
-import { createAdminServer } from '../src/admin-server.ts'
+import { createAdminServer, createConfiguredAdmin } from '../src/admin-server.ts'
+
+test('missing TURN password does not block device monitoring', async t => {
+  const server = createConfiguredAdmin(async () => ({ devices: [], sessions: [], idleTimeoutMs: 90000 }),
+    'missing-directory/absent-password', 5766)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const data = await (await fetch('http://127.0.0.1:' + server.address().port + '/api/status',
+    { headers: { 'X-Doujiao-Monitor': '1' } })).json()
+  assert.equal(data.turn, null)
+  assert.deepEqual(data.signal.devices, [])
+})
 
 const listing = [
   '    1) id=000100000000000004, user <1800000000:123456789>:',

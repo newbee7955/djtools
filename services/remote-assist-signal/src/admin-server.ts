@@ -1,5 +1,6 @@
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { readTurnSessions, type TurnSnapshot } from './turn-monitor.ts'
 import type { SignalSnapshot } from './monitor.ts'
@@ -70,12 +71,18 @@ export function createAdminServer(signal: () => Promise<SignalSnapshot>, turn: (
   })
 }
 
+export function createConfiguredAdmin(signal: () => Promise<SignalSnapshot>, passwordFile: string | undefined, port: number) {
+  return createAdminServer(signal, async () => {
+    if (!passwordFile) throw new Error('TURN monitoring not configured')
+    const password = (await readFile(passwordFile, 'utf8')).trim()
+    return readTurnSessions(password, port)
+  })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const socket = process.env.SIGNAL_MONITOR_SOCKET
   if (!socket) throw new Error('SIGNAL_MONITOR_SOCKET is required')
-  const passwordFile = process.env.TURN_CLI_PASSWORD_FILE
-  const password = passwordFile ? readFileSync(passwordFile, 'utf8').trim() : ''
-  const server = createAdminServer(() => readSignal(socket),
-    () => readTurnSessions(password, Number(process.env.TURN_CLI_PORT || 5766)))
+  const server = createConfiguredAdmin(() => readSignal(socket),
+    process.env.TURN_CLI_PASSWORD_FILE, Number(process.env.TURN_CLI_PORT || 5766))
   server.listen(Number(process.env.ADMIN_PORT || 18081), '127.0.0.1')
 }

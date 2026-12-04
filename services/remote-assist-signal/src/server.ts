@@ -533,9 +533,14 @@ export class SignalServer {
 
   public async start(): Promise<number> {
     if (this.monitorSocket) {
-      this.monitor = await listenMonitor(this.monitorSocket, () => ({
-        devices: this.registry.snapshot(), sessions: this.negotiations.list(), idleTimeoutMs: this.idleTimeoutMs
-      }))
+      try {
+        this.monitor = await listenMonitor(this.monitorSocket, () => ({
+          devices: this.registry.snapshot(), sessions: this.negotiations.list(), idleTimeoutMs: this.idleTimeoutMs
+        }))
+      } catch {
+        this.monitorSocket = undefined
+        console.warn('[SignalServer] 无法启动本地监控，信令服务继续运行')
+      }
     }
     return new Promise((resolve) => {
       this.server.listen(this.port, this.bindHost, () => {
