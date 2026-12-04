@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { getSDK, type WorkspaceFileItem } from '@doujiao/plugin-sdk'
 import { commitAlbumIndex, previewKey, readAlbumIndex, sameFile } from './lib/local-album-index'
 import { LocalThumbnailQueue } from './lib/local-thumbnail-queue'
+import { AlbumNavigation, type AlbumSection, type DiscoveryPanel } from './components/AlbumNavigation'
 import { Discover } from './components/Discover'
 import { ThumbnailQueueContext } from './components/PhotoThumbnail'
 import {
@@ -72,7 +73,7 @@ export const App: React.FC = () => {
   })()
 
   // Navigation State
-  const [discover, setDiscover] = useState<{ reference?: PhotoItem } | null>(null)
+  const [discover, setDiscover] = useState<DiscoveryPanel | null>(null)
   const results = useRef<PhotoItem[]>([])
   const [viewMode, setViewMode] = useState<AlbumViewMode>('timeline')
 
@@ -136,6 +137,17 @@ export const App: React.FC = () => {
       } else {
         showToast('已回到相册时间轴顶部')
       }
+    }
+  }
+
+  const selectSection = (section: AlbumSection) => {
+    if (section === '人物' || section === '时间轴') {
+      setDiscover(null)
+      if (section === '人物') setViewMode('people')
+      else if (discover) setViewMode('timeline')
+      else handleTimelineClick()
+    } else {
+      setDiscover({ section })
     }
   }
 
@@ -897,6 +909,7 @@ export const App: React.FC = () => {
       clearPhotos: () => setPhotos([]),
       clearFaceRecords: clearAllCachedFaceRecords,
       activateSource: (source) => {
+        setDiscover(null)
         saveActiveAlbumSource(source)
         setAlbumSource(source)
       }
@@ -960,8 +973,8 @@ export const App: React.FC = () => {
     <div className="flex flex-col h-screen w-screen bg-background text-foreground select-none overflow-hidden">
       {/* Top Navigation & Toolbar */}
       <header className="flex-shrink-0 border-b border-border/60 bg-background/90 backdrop-blur-md px-4 py-2 z-30 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Brand, Views Switcher & Directory */}
-        <div className="flex items-center gap-3 min-w-0">
+        {/* Album and face indexing status */}
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center text-lg shadow-xs shrink-0">
               📸
@@ -1000,38 +1013,10 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {/* Primary View Switcher: [时间轴] | [人物] */}
-          <div className="flex items-center bg-muted/60 p-0.5 rounded-xl border border-border/40 shrink-0">
-            <button
-              onClick={handleTimelineClick}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                viewMode === 'timeline'
-                  ? 'bg-background shadow-xs text-foreground font-semibold'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              title="切换至相册时间轴视图，再次点击平滑回到顶部并还原全部照片"
-            >
-              <span>📅</span>
-              <span>时间轴</span>
-            </button>
-            <button
-              onClick={() => setViewMode('people')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-                viewMode === 'people'
-                  ? 'bg-background shadow-xs text-foreground'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <span>👥</span>
-              <span>人物 ({people.length})</span>
-            </button>
-            <button className="px-2.5 py-1 text-xs font-semibold text-orange-600 rounded-lg hover:bg-background" onClick={() => setDiscover({})}>智能搜图</button>
-          </div>
-
           {/* Global Face Scanning & Clustering Status Pill */}
           {photos.length > 0 && (
             <div
-              onClick={() => setViewMode('people')}
+              onClick={() => selectSection('人物')}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-medium cursor-pointer transition-all border shadow-2xs shrink-0 select-none ${
                 idleClusterState.status === 'completed' || (idleClusterState.processedCount >= photos.length && photos.length > 0)
                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
@@ -1087,7 +1072,7 @@ export const App: React.FC = () => {
         </div>
 
         {/* Center: Search Bar + Date Filter Toggle */}
-        <div className="flex items-center gap-1.5 flex-shrink min-w-0">
+        {!discover && <div className="flex items-center gap-1.5 flex-shrink min-w-0">
           <div className="relative min-w-[140px] w-40 sm:w-56 flex-shrink">
             <svg
               className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
@@ -1139,10 +1124,11 @@ export const App: React.FC = () => {
               )}
             </button>
           )}
-        </div>
+        </div>}
 
         {/* Right: Controls & Toggles */}
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          {!discover && <>
           {/* AI Toggle Button */}
           <button
             onClick={handleToggleAi}
@@ -1193,6 +1179,7 @@ export const App: React.FC = () => {
             <span className="hidden md:inline">幻灯片</span>
           </button>
 
+          </>}
           {/* Choose Folder / Source Button */}
           <button
             onClick={() => setIsSourceModalOpen(true)}
@@ -1231,8 +1218,14 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      <AlbumNavigation
+        active={discover?.section ?? (viewMode === 'people' ? '人物' : '时间轴')}
+        peopleCount={people.length}
+        onSelect={selectSection}
+      />
+
       {/* Date Range Filter Row (collapsible) */}
-      {viewMode === 'timeline' && showDateFilter && (
+      {!discover && viewMode === 'timeline' && showDateFilter && (
         <div className="flex-shrink-0 bg-muted/20 border-b border-border/40 px-5 py-2.5 flex flex-wrap items-center gap-3 z-20">
           <span className="text-[11px] text-muted-foreground font-semibold flex items-center gap-1 flex-shrink-0">
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1297,7 +1290,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Interactive Smart Tag Filter Bar (Shown when AI tags or custom tags exist) */}
-      {viewMode === 'timeline' && availableTags.length > 0 && (
+      {!discover && viewMode === 'timeline' && availableTags.length > 0 && (
         <div className="flex-shrink-0 bg-muted/30 border-b border-border/40 px-5 py-2 flex items-center gap-2 overflow-x-auto custom-scrollbar text-xs z-20">
           <span className="text-[11px] text-muted-foreground font-semibold flex-shrink-0 flex items-center gap-1">
             <span>🏷️ 智能筛选:</span>
@@ -1388,7 +1381,7 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <ThumbnailQueueContext.Provider value={thumbnails.current}>
-      <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-6 py-6 custom-scrollbar">
+      <main hidden={!!discover} ref={mainScrollRef} className="flex-1 overflow-y-auto px-6 py-6 custom-scrollbar">
         {viewMode === 'timeline' ? (
           <>
             {/* On This Day Memories Banner (Shown when not searching or tag-filtering) */}
@@ -1464,14 +1457,13 @@ export const App: React.FC = () => {
       <Discover key={albumSource.type === 'local' ? directory : albumSourceKey}
         scope={albumSource.type === 'local' ? 'local:' + directory : albumSourceKey}
         photos={photos} people={people} open={discover}
-        close={() => setDiscover(null)}
         view={(item, list) => { results.current = list; handleSelectPhoto(item) }} />
       {/* Photo Viewer Modal */}
       {selectedPhoto && (
         <PhotoViewerModal
           photo={selectedPhoto}
           photos={discover ? results.current : filteredPhotos}
-          onSimilar={() => { setDiscover({ reference: selectedPhoto }); setSelectedPhoto(null) }}
+          onSimilar={() => { setDiscover({ section: '智能搜图', reference: selectedPhoto }); setSelectedPhoto(null) }}
           people={people}
           onClose={() => setSelectedPhoto(null)}
           onSelectPhoto={handleSelectPhoto}

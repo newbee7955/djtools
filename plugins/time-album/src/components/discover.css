@@ -1,7 +1,49 @@
-.discover,
-.discover > header {
-  background-color: #f8fafc;
-  color: #172033;
+.album-navigation {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  padding: 7px 16px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.album-navigation button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 9px;
+  transition: background-color 120ms;
+}
+.album-navigation button:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.album-navigation button[aria-current='page'] {
+  background: #fff0de;
+  color: #a54008;
+  font-weight: 650;
+}
+.album-navigation button:focus-visible {
+  outline: 2px solid #e57624;
+  outline-offset: 1px;
+}
+@media (max-width: 799px) {
+  .album-navigation {
+    padding-inline: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 379px), (min-width: 800px) and (max-width: 859px) {
+  .album-navigation button {
+    gap: 3px;
+    font-size: 12px;
+  }
+  .album-navigation svg {
+    display: none;
+  }
 }
 .discover .chip,
 .discover input:not([type='file']),

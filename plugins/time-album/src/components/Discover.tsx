@@ -5,6 +5,7 @@ import { embed, imageBytes, stopModel } from '../lib/visual'
 import { createThumbnail } from '../lib/thumbnail-cache'
 import { useFeatureIndex } from '../lib/use-feature-index'
 import { PhotoThumbnail } from './PhotoThumbnail'
+import type { DiscoveryPanel } from './AlbumNavigation'
 import { Organize } from './Organize'
 import './discover.css'
 
@@ -44,13 +45,16 @@ export function Grid({ photos, view }: { photos: PhotoItem[]; view: Library['vie
 }
 
 type Query = { label: string; text?: string; vector?: Float32Array; refId?: string }
-type Panel = { reference?: PhotoItem }
-export function Discover(props: Library & { open: Panel | null; close: () => void }) {
-  const { photos, scope, open, people, view, close } = props
+const organizeTabs = ['重复与优选', '场景', '照片文字', '多人合照'] as const
+
+export function Discover(props: Library & { open: DiscoveryPanel | null }) {
+  const { photos, scope, open, people, view } = props
+  const scroll = useRef<HTMLElement>(null)
+  const [organizeTab, setOrganizeTab] = useState<(typeof organizeTabs)[number]>('重复与优选')
+  const tab = open?.section === '智能整理' ? organizeTab : open?.section
   const index = useFeatureIndex('vision-v1:' + scope, photos, async (p) =>
     embed(await imageBytes(p.thumbnailUrl || p.dataUrl!))
   )
-  const [tab, setTab] = useState('搜图')
   const [input, setInput] = useState('')
   const [query, setQuery] = useState<Query>()
   const [busy, setBusy] = useState(false)
@@ -90,11 +94,13 @@ export function Discover(props: Library & { open: Panel | null; close: () => voi
     }
   }
   useEffect(() => {
-    if (open?.reference) {
-      setTab('搜图')
+    if (open?.section === '智能搜图' && open.reference) {
       void search(open.reference)
     }
   }, [open])
+  useEffect(() => {
+    scroll.current?.scrollTo({ top: 0 })
+  }, [tab, open])
   useEffect(
     () => () => {
       token.current++
@@ -103,52 +109,44 @@ export function Discover(props: Library & { open: Panel | null; close: () => voi
     []
   )
   const list = useMemo(() => {
-    if (!open || !query) return []
+    if (tab !== '智能搜图' || !query) return []
     const filter = parseFilters(query.text || '', people)
     const candidates = photos.filter(filter.accept)
     return query.vector
       ? rank(candidates, index.items ?? new Map(), query.vector, query.refId).slice(0, 100)
       : candidates
-  }, [open, query, photos, people, index.items, index.revision])
-  if (!open) return null
+  }, [tab, query, photos, people, index.items, index.revision])
+  if (!open || !tab) return null
+  const usesIndex = tab === '智能搜图' || tab === '场景'
   return (
-    <section
-      className="discover fixed inset-0 z-40 bg-background text-foreground overflow-auto"
-      role="dialog"
-      aria-label="探索相册"
-    >
-      <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b bg-background px-6 py-4">
-        <div className="flex items-center gap-3">
-          <button className="chip" onClick={close}>
-            ← 相册
-          </button>
-          <strong>智能搜图</strong>
-        </div>
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          本地图像索引 {index.count} / {photos.length}
-          <button className="chip" onClick={() => index.run(!index.running)}>
-            {index.running ? '暂停索引' : index.count ? '继续索引' : '建立索引'}
-          </button>
-        </div>
-      </header>
-      <div className="mx-auto max-w-6xl px-6 py-5 space-y-4">
-        {index.error && <p role="alert">索引已暂停，继续索引可重试。{index.error}</p>}
-        <nav className="flex flex-wrap gap-2">
-          {['搜图', '重复与优选', '场景', '照片文字', '多人合照', '地图', '旅行', '成长', '视频'].map(
-            (name) => (
+    <section ref={scroll} className="discover flex-1 min-h-0 overflow-y-auto" aria-label={open.section}>
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 py-4 space-y-4">
+        {open.section === '智能整理' && (
+          <nav className="flex flex-wrap gap-2" aria-label="整理工具">
+            {organizeTabs.map((name) => (
               <button
                 key={name}
+                aria-pressed={name === tab}
                 className={'chip ' + (name === tab ? 'primary' : '')}
                 onClick={() => {
-                  setTab(name)
+                  setOrganizeTab(name)
                   if (name === '场景') index.run(true)
                 }}
               >
                 {name}
               </button>
-            )
-          )}
-        </nav>
+            ))}
+          </nav>
+        )}
+        {usesIndex && (
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            本地图像索引 {index.count} / {photos.length}
+            <button className="chip" onClick={() => index.run(!index.running)}>
+              {index.running ? '暂停索引' : index.count ? '继续索引' : '建立索引'}
+            </button>
+            {index.error && <p role="alert">索引已暂停，继续索引可重试。{index.error}</p>}
+          </div>
+        )}
         <div className="text-sm space-y-4">
           <Organize library={props} tab={tab} index={index} />
           <Suspense fallback={<p>正在加载…</p>}>
@@ -156,7 +154,7 @@ export function Discover(props: Library & { open: Panel | null; close: () => voi
             {tab === '视频' && <VideoSearch scope={scope} />}
           </Suspense>
         </div>
-        {tab === '搜图' && (
+        {tab === '智能搜图' && (
           <>
             <form
               className="flex flex-wrap gap-2"
@@ -207,7 +205,7 @@ export function Discover(props: Library & { open: Panel | null; close: () => voi
                     ' 张'
                   : '可输入人物名、年份和画面描述，也可以把参考图片拖到搜索框。首次搜索会在本机建立索引，已完成的照片可立即搜索。'}
               {index.running && index.count < photos.length && (
-                <p>后台处理中，未生成缩略图的照片会稍后加入。可随时返回相册。</p>
+                <p>后台处理中，未生成缩略图的照片会稍后加入。可随时切换到时间轴。</p>
               )}
             </div>
             <Grid photos={list} view={view} />
