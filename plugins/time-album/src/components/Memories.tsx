@@ -1,7 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
-import { geoEquirectangular, geoPath } from 'd3-geo'
-import { feature } from 'topojson-client'
-import world from 'world-atlas/land-50m.json'
+import { lazy, useMemo, useState } from 'react'
 import { getSDK } from '@doujiao/plugin-sdk'
 import { ages, locations, trips, type Place } from '../lib/memories'
 import { parseExifFromBytes, parseExifFromDataUrl } from '../lib/exif-parser'
@@ -10,115 +7,8 @@ import { useFeatureIndex } from '../lib/use-feature-index'
 import { Grid, type Library } from './Discover'
 import type { PhotoItem } from '../types/album'
 
-const coastline = geoPath(
-  geoEquirectangular()
-    .translate([500, 250])
-    .scale(1000 / (2 * Math.PI))
-)(feature(world, world.objects.land))
+const PhotoMap = lazy(() => import('./PhotoMap').then((m) => ({ default: m.PhotoMap })))
 const coord = (p: Place) => p.lat.toFixed(3) + '°, ' + p.lon.toFixed(3) + '°'
-function Atlas({ points, view }: { points: Place[]; view: Library['view'] }) {
-  const [zoom, scale] = useState(1)
-  const [center, move] = useState([500, 250])
-  const [selected, select] = useState<Place[]>([])
-  const drag = useRef<number[]>()
-  const groups = useMemo(() => {
-    const bins = new Map<string, Place[]>()
-    for (const p of points) {
-      const key = [Math.round((p.lon * zoom) / 12), Math.round((p.lat * zoom) / 12)].join()
-      if (!bins.has(key)) bins.set(key, [])
-      bins.get(key)!.push(p)
-    }
-    return Array.from(bins.values())
-  }, [zoom, points])
-  const x = (p: Place) => ((180 + p.lon) * 1000) / 360,
-    y = (p: Place) => ((90 - p.lat) * 500) / 180
-  return (
-    <>
-      <div className="flex flex-wrap items-center gap-2">
-        <button className="chip" onClick={() => scale(Math.min(1024, zoom * 2))}>
-          放大
-        </button>
-        <button className="chip" onClick={() => scale(Math.max(1, zoom / 2))}>
-          缩小
-        </button>
-        <button
-          className="chip"
-          onClick={() => {
-            move([500, 250])
-            scale(1)
-            select([])
-          }}
-        >
-          全球
-        </button>
-        <span className="text-xs">点击数字查看照片，拖动地图平移 · 离线海岸线数据来自 Natural Earth</span>
-      </div>
-      <svg
-        className="w-full rounded-2xl touch-none select-none"
-        style={{ background: '#dbecef', cursor: 'grab' }}
-        role="img"
-        aria-label="照片拍摄地点"
-        viewBox={[center[0] - 500 / zoom, center[1] - 250 / zoom, 1000 / zoom, 500 / zoom].join(' ')}
-        onPointerDown={(e) => {
-          if (e.target === e.currentTarget || (e.target as Element).tagName === 'path') {
-            drag.current = [e.clientX, e.clientY, ...center]
-            e.currentTarget.setPointerCapture(e.pointerId)
-          }
-        }}
-        onPointerMove={(e) => {
-          if (!drag.current) return
-          const [a, b, c, d] = drag.current,
-            unit = 1000 / e.currentTarget.clientWidth / zoom
-          move([
-            Math.max(0, Math.min(1000, c - (e.clientX - a) * unit)),
-            Math.max(0, Math.min(500, d - (e.clientY - b) * unit))
-          ])
-        }}
-        onLostPointerCapture={() => {
-          drag.current = undefined
-        }}
-      >
-        <path d={coastline} fill="#9fc5ad" stroke="#789c88" strokeWidth={0.5 / zoom} />
-        {groups.map((group) => {
-          const p = group[0]
-          const show = () => {
-            select(group)
-            move([x(p), y(p)])
-            scale(Math.min(1024, zoom * 2))
-          }
-          return (
-            <g
-              key={p.photo.id}
-              transform={'translate(' + x(p) + ' ' + y(p) + ') scale(' + 1 / zoom + ')'}
-              onClick={show}
-              role="button"
-              aria-label={coord(p) + ' 共 ' + group.length + ' 张'}
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') show()
-              }}
-              style={{ cursor: 'pointer' }}
-            >
-              <title>{coord(p)}</title>
-              <circle r={18} fill="#bc480e" stroke="white" strokeWidth={2} />
-              <text fill="white" textAnchor="middle" y={5} fontSize={group.length > 999 ? 11 : 14}>
-                {group.length}
-              </text>
-            </g>
-          )
-        })}
-      </svg>
-      {selected.length > 0 && (
-        <>
-          <p>
-            {coord(selected[0])} 附近 · {selected.length} 张
-          </p>
-          <Grid photos={selected.map((p) => p.photo)} view={view} />
-        </>
-      )}
-    </>
-  )
-}
 
 async function readLocation(photo: PhotoItem) {
   if (photo.dataUrl) {
@@ -149,7 +39,7 @@ export function Memories({ library, tab }: { library: Library; tab: string }) {
   return (
     <>
       <p>
-        {photos.length} 张照片中有 {points.length} 张带拍摄位置。位置仅在本机处理。
+        {photos.length} 张照片中有 {points.length} 张带拍摄位置。拍摄坐标从照片中读取，默认离线显示。
       </p>
       {older.length > gps.count && (
         <div className="flex items-center gap-2 flex-wrap">
@@ -160,7 +50,7 @@ export function Memories({ library, tab }: { library: Library; tab: string }) {
           {gps.error && <span role="alert">{gps.error}</span>}
         </div>
       )}
-      {tab === '地图' && <Atlas points={points} view={view} />}
+      {tab === '地图' && <PhotoMap points={points} view={view} />}
       {tab === '旅行' && (
         <>
           <p>

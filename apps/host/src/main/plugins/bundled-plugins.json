@@ -141,26 +141,35 @@
   },
   {
     "id": "time-album",
-    "version": "1.6.2",
+    "version": "1.7.0",
     "publisher": "doujiao-official",
     "name": "时光相册",
     "description": "本地与云端双模时光相册与摄影画廊，支持直连 AWS S3、私有 MinIO、阿里云 OSS、腾讯云 COS、Cloudflare R2 等对象存储（无需本地虚拟磁盘挂载），支持多源相册切换、全景时间轴瀑布流、人物分类相册与命名打标、端侧离线深度人脸识别与一键全自动人脸聚类、那年今日回忆唤醒、EXIF 摄影参数解析与时光放映机幻灯片",
     "icon": "📸",
-    "changelog": "修复人物聚类、模型下载、相册存储设置、搜图与放映等按钮文字对比度，统一亮色、深色及赛博主题下的悬停、选中与禁用状态。",
+    "changelog": "拍摄地图支持逐级放大、离线地名和逐张定位，显示并复制 GPS 坐标，可按需开启 OpenStreetMap 街道底图。",
     "permissions": [
       {
         "capability": "workspace"
       },
       {
         "capability": "object.storage"
+      },
+      {
+        "capability": "network.request",
+        "hosts": [
+          "tile.openstreetmap.org"
+        ],
+        "methods": [
+          "GET"
+        ]
       }
     ],
     "engines": {
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 651694,
-    "sha256": "8d6eac1f74f4aa24321a3b44b3d98085e149dbc9248ad6c97f92a50ceb9327b2"
+    "size": 1096590,
+    "sha256": "1188e9ff369fe85e3c22c0ecd5260b2e230d890ff1ebf07aa27855b94f267643"
   },
   {
     "id": "video-downloader",
