@@ -1,3 +1,4 @@
+import { version } from '../../package.json'
 import { getSDK } from '@doujiao/plugin-sdk'
 import { GridLayer, type Coords, type DoneCallback } from 'leaflet'
 
@@ -43,7 +44,7 @@ async function loadTile(key: string, active: () => boolean) {
     method: 'GET',
     timeout: 12000,
     responseType: 'arraybuffer',
-    headers: { 'User-Agent': 'Doujiao-TimeAlbum/1.7.0 (+https://github.com/newbee7955/djtools)' }
+    headers: { 'User-Agent': `Doujiao-TimeAlbum/${version} (+https://github.com/newbee7955/djtools)` }
   })
   if (response.status !== 200) throw Error('地图服务暂不可用')
   const blob = new Blob([new Uint8Array(response.data)], { type: 'image/png' })

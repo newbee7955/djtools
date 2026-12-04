@@ -6,23 +6,36 @@ export const validPoint = (p: GPS) =>
   Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180
 
 // A gazetteer point is a nearby landmark, not a reverse-geocoded address.
-export function nearestName(point: GPS, cities: City[]) {
-  let best = 50,
-    name = ''
+export function nearbyPlace(point: GPS, cities: City[]) {
+  if (!validPoint(point)) return
+  let distance = 50,
+    name = '',
+    area = ''
   const cos = Math.cos((point.lat * Math.PI) / 180)
   for (const [label, lat, lon] of cities) {
     const dy = (lat - point.lat) * 111.2
-    if (Math.abs(dy) >= best) continue
+    if (Math.abs(dy) >= Math.max(distance, 15)) continue
     const dx = Math.min(Math.abs(lon - point.lon), 360 - Math.abs(lon - point.lon)) * 111.2 * cos
     const dist = Math.hypot(dx, dy)
-    if (dist < best) {
-      best = dist
+    // The gazetteer is sorted by population. Prefer a recognizable nearby
+    // city in trip headings while preserving the nearest local reference.
+    if (!area && dist <= 15) area = label
+    if (dist < distance) {
+      distance = dist
       name = label
     }
   }
-  if (!name) return ''
+  if (name) return { name, area: area || name, distance }
+}
+
+export function nearestName(point: GPS, cities: City[]) {
+  const place = nearbyPlace(point, cities)
+  if (!place) return ''
+  const { name, distance } = place
   return (
-    name + '附近 · 距地名参考点约 ' + (best < 1 ? Math.round(best * 1000) + ' 米' : best.toFixed(1) + ' 公里')
+    name +
+    '附近 · 距地名参考点约 ' +
+    (distance < 1 ? Math.round(distance * 1000) + ' 米' : distance.toFixed(1) + ' 公里')
   )
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as L from 'leaflet'
 import { feature } from 'topojson-client'
 import world from 'world-atlas/land-50m.json'
-import cityData from '../lib/places.json'
+import cityData from '../lib/places.json' with { type: 'json' }
 import { clusters, coordinate, nearestName, validPoint, type City } from '../lib/map-places'
 import { StreetTiles } from '../lib/map-tiles'
 import type { GPS, Place } from '../lib/memories'
