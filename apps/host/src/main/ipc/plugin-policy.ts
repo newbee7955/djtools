@@ -184,8 +184,9 @@ shape('workspace', {
 shape('screen', { capture: 'o?' })
 shape('screen-recording', { start: 'o', 'stop cancel status support': '', 'open show-in-folder': 's' })
 shape('remote-assist', {
-  'get-device-info refresh-safety-code transfer:get-settings transfer:set-receive-dir transfer:choose-and-send transfer:open-receive-folder':
+  'get-device-info transfer:get-settings transfer:set-receive-dir transfer:choose-and-send transfer:open-receive-folder':
     '',
+  'refresh-safety-code': 'b?',
   'request-session': 's s s?',
   'disconnect transfer:cancel transfer:send-chat': 's',
   'set-signaling-url': 's b?',
