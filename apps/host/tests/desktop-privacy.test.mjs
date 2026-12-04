@@ -187,10 +187,11 @@ test('the tray exposes opt-in and timed pause and rebuilds its menu on automatic
   class Tray extends EventEmitter { setToolTip() { } setContextMenu(value) { menu = value } isDestroyed() { return false } destroy() { } }
   const modules = {
     electron: { Tray, nativeImage: { createFromPath: () => ({}) }, Menu: { buildFromTemplate: items => items },
-      dialog:{showMessageBox:async()=>({response:restartResponse})}, app: { getAppPath: () => dir, getPath: () => dir,
+      BrowserWindow: { getFocusedWindow: () => null }, app: { getAppPath: () => dir, getPath: () => dir,
         commandLine:{getSwitchValue:()=>''},relaunch:options=>launches.push(options),quit:()=>{quits++} } },
     './plugins/plugin-manager': { PluginManager: { getInstance: () => ({ isPluginAvailable: id => ['clipboard-history','remote-assist'].includes(id) }) } },
     './services/remote-assist/playout-mode.ts':await import('../src/main/services/remote-assist/playout-mode.ts'),
+    './container/remote-consent': { confirmRemoteAction: async () => restartResponse === 0 },
     './services/clipboard-service': { ClipboardHistoryService: { getInstance: () => h.history } },
     child_process: { execSync: () => '' }
   }

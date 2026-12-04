@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.3.4/djtools-Setup-1.3.4.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.0/djtools-Setup-1.4.0.exe"
   ],
-  "version": "1.3.4",
-  "releaseDate": "2026-12-04",
+  "version": "1.4.0",
+  "releaseDate": "2026-12-05",
   "productName": "豆角工具箱",
-  "changelog": "修复首次读取、刷新一次性配对码时被宿主参数校验拒绝的问题。配对码在页面内显示，支持倒计时和刷新，信令设置可在当前页展开，优化授权和确认窗口。\n远程协助 1.1.1 支持 Android 手机输入中文和表情。搭配 Android 0.10.0 优先尝试 P2P 直连，必要时再启用 TURN 中继。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.3.4/djtools-Setup-1.3.4.exe",
-  "size": 186391153,
-  "sha256": "a82c312d2cbd852590641faaeb2bbf27ace09500a60d5b2f62895dd9b447731d",
-  "signature": "fl9DgQxu02CSgF1NFtfakgdF7XjnKv4Q5jn9XDcu1mY0ON042GlrQafq0oFfKihX2H4Og5nLlGKXahXP9aKbCA=="
+  "changelog": "新增邮箱验证、账号登录与自有设备绑定。可在本机为指定控制设备授权，随时暂停、撤销或解绑；临时配对仍可用。\n远程协助插件升级至 1.2.0。配套信令服务增加账号管理、撤销审计和公开注册保护。账号功能需要服务端配置数据库及邮件投递。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.0/djtools-Setup-1.4.0.exe",
+  "size": 180856744,
+  "sha256": "d10beb4a051ed0034686c64c3ca2d83725a2925899f34775b28765b184b4b49c",
+  "signature": "UOgb8uP+vhMsbE0nt/PsUQ4boRVRzv22OvsTmhfhLfgnkIkW9llxm1YVemrw9zU0S3Ol62EuCzpaoNlLj5T7Aw=="
 }
