@@ -24,7 +24,7 @@ const PhotoCard = React.memo(function PhotoCard({
 
       {/* Subtle portrait badge if tagged */}
       {(photo.aiTags?.includes('人像') || !!photo.peopleIds?.length) && (
-        <div className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/50 backdrop-blur-xs text-white text-[9px] font-medium flex items-center gap-0.5 shadow-xs">
+        <div className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-xs text-white/95 text-[9px] font-medium flex items-center gap-0.5 shadow-xs">
           <span>👤</span>
           {photo.peopleIds && photo.peopleIds.length > 0 && (
             <span>已归类</span>
@@ -36,13 +36,13 @@ const PhotoCard = React.memo(function PhotoCard({
       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-between p-2">
         <div className="flex items-center justify-end">
           {photo.exif?.cameraModel && (
-            <span className="text-[10px] text-white/90 bg-black/50 backdrop-blur-xs px-1.5 py-0.5 rounded">
+            <span className="text-[10px] text-white/90 bg-black/75 backdrop-blur-xs px-1.5 py-0.5 rounded">
               📷 {photo.exif.cameraModel}
             </span>
           )}
         </div>
         <div>
-          <p className="text-[11px] text-white font-medium truncate drop-shadow-xs">
+          <p className="text-[11px] text-white/95 font-medium truncate drop-shadow-xs">
             {photo.name}
           </p>
           {photo.tags && photo.tags.length > 0 && (
@@ -56,7 +56,7 @@ const PhotoCard = React.memo(function PhotoCard({
                       onTagClick(t)
                     }
                   }}
-                  className="text-[9px] bg-white/20 hover:bg-white/35 backdrop-blur-xs text-white px-1.5 py-0.5 rounded transition-colors"
+                  className="text-[9px] bg-black/75 hover:bg-black/90 backdrop-blur-xs text-white/95 px-1.5 py-0.5 rounded transition-colors"
                 >
                   #{t}
                 </span>

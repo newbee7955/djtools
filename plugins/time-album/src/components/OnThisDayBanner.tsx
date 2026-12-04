@@ -40,7 +40,7 @@ export const OnThisDayBanner: React.FC<OnThisDayBannerProps> = ({
 
         <button
           onClick={() => onPlaySlideshow(allMemoryPhotos)}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium shadow transition-transform active:scale-95"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-memory text-white text-xs font-medium shadow transition-transform active:scale-95"
         >
           <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
             <path d="M8 5v14l11-7z" />

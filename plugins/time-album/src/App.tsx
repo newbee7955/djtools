@@ -1412,7 +1412,7 @@ export const App: React.FC = () => {
                 )}
                 <div className="flex gap-3">
                   {localLoadFailed && (
-                    <button className="rounded-lg bg-emerald-600 px-3 py-1.5 text-white hover:bg-emerald-500" onClick={loadPhotos}>
+                    <button className="rounded-lg bg-confirm px-3 py-1.5 text-white" onClick={loadPhotos}>
                       重试
                     </button>
                   )}

@@ -215,7 +215,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex bg-black/95 backdrop-blur-md text-white select-none">
+    <div className="album-media fixed inset-0 z-50 flex bg-black/95 backdrop-blur-md select-none">
       {/* Main View Area */}
       <div className="relative flex-1 flex flex-col h-full overflow-hidden">
         {/* Top Floating Bar */}
@@ -224,7 +224,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
             <span className="text-sm font-medium text-white/90 truncate max-w-xs md:max-w-md">
               {photo.name}
             </span>
-            <span className="text-xs text-white/50">
+            <span className="text-xs text-white/75">
               {currentIndex + 1} / {photos.length}
             </span>
           </div>
@@ -297,7 +297,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
             {/* Close */}
             <button
               onClick={onClose}
-              className="p-2 rounded-lg bg-white/10 hover:bg-red-500/80 text-white transition-colors ml-2"
+              className="p-2 rounded-lg bg-white/10 hover:bg-red-800 text-white transition-colors ml-2"
               title="关闭 (ESC)"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -329,7 +329,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
         {hasPrev && (
           <button
             onClick={handlePrev}
-            className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/40 hover:bg-black/80 backdrop-blur-md flex items-center justify-center text-white/80 hover:text-white transition-all shadow-lg"
+            className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md flex items-center justify-center text-white/80 transition-all shadow-lg"
             title="上一张 (←)"
           >
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -341,7 +341,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
         {hasNext && (
           <button
             onClick={handleNext}
-            className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/40 hover:bg-black/80 backdrop-blur-md flex items-center justify-center text-white/80 hover:text-white transition-all shadow-lg"
+            className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md flex items-center justify-center text-white/80 transition-all shadow-lg"
             title="下一张 (→)"
           >
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -356,26 +356,26 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
         <div className="w-84 h-full bg-neutral-900/95 border-l border-white/10 p-5 flex flex-col gap-5 overflow-y-auto backdrop-blur-xl animate-in slide-in-from-right duration-200">
           {/* Section: Basic Info */}
           <div>
-            <h4 className="text-xs uppercase tracking-wider text-white/40 font-semibold mb-3">
+            <h4 className="text-xs uppercase tracking-wider text-white/75 font-semibold mb-3">
               照片信息
             </h4>
             <div className="space-y-2 text-xs">
               <div>
-                <span className="text-white/40 block">文件名</span>
+                <span className="text-white/75 block">文件名</span>
                 <span className="text-white/90 break-all font-medium">{photo.name}</span>
               </div>
               <div>
-                <span className="text-white/40 block">拍摄时间</span>
+                <span className="text-white/75 block">拍摄时间</span>
                 <span className="text-white/90">
                   {photo.exif?.dateTimeOriginal || photo.date.toLocaleString()}
                 </span>
               </div>
               <div>
-                <span className="text-white/40 block">文件大小</span>
+                <span className="text-white/75 block">文件大小</span>
                 <span className="text-white/90">{formatFileSize(photo.size)}</span>
               </div>
               <div>
-                <span className="text-white/40 block">相对路径</span>
+                <span className="text-white/75 block">相对路径</span>
                 <span className="text-white/70 break-all font-mono text-[11px]">
                   {photo.relativePath}
                 </span>
@@ -386,7 +386,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
           {/* Section: Associated People */}
           <div className="border-t border-white/10 pt-4">
             <div className="flex items-center justify-between mb-2.5">
-              <h4 className="text-xs uppercase tracking-wider text-white/40 font-semibold flex items-center gap-1.5">
+              <h4 className="text-xs uppercase tracking-wider text-white/75 font-semibold flex items-center gap-1.5">
                 <span>👥</span>
                 <span>关联人物</span>
               </h4>
@@ -400,7 +400,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 
             {/* Face Analysis Status for this photo */}
             <div className="mb-2.5 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs flex items-center justify-between select-none">
-              <span className="text-white/50 flex items-center gap-1">
+              <span className="text-white/75 flex items-center gap-1">
                 <span>🤖</span>
                 <span>人脸扫描</span>
               </span>
@@ -440,7 +440,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                   </span>
                 ))
               ) : (
-                <span className="text-xs text-white/40 italic">暂未关联人物</span>
+                <span className="text-xs text-white/75 italic">暂未关联人物</span>
               )}
             </div>
 
@@ -449,7 +449,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
               <div className="mt-2 p-3 rounded-xl bg-neutral-800 border border-white/15 space-y-2 text-xs">
                 {unassociatedPeople.length > 0 && (
                   <div>
-                    <span className="text-white/50 text-[11px] block mb-1">选择已有的人物：</span>
+                    <span className="text-white/75 text-[11px] block mb-1">选择已有的人物：</span>
                     <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
                       {unassociatedPeople.map((p) => (
                         <button
@@ -465,7 +465,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                 )}
 
                 <div className="pt-2 border-t border-white/10">
-                  <span className="text-white/50 text-[11px] block mb-1">或新建人物：</span>
+                  <span className="text-white/75 text-[11px] block mb-1">或新建人物：</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
@@ -491,7 +491,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 
           {/* Section: Custom Tags */}
           <div className="border-t border-white/10 pt-4">
-            <h4 className="text-xs uppercase tracking-wider text-white/40 font-semibold mb-2.5 flex items-center gap-1.5">
+            <h4 className="text-xs uppercase tracking-wider text-white/75 font-semibold mb-2.5 flex items-center gap-1.5">
               <span>🏷️</span>
               <span>自定义标签</span>
             </h4>
@@ -501,7 +501,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                 photo.userTags.map((t) => (
                   <span
                     key={t}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-500/30 text-xs"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-yellow-900 text-yellow-100 border border-amber-500/30 text-xs"
                   >
                     <span>#{t}</span>
                     <button
@@ -514,7 +514,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                   </span>
                 ))
               ) : (
-                <span className="text-xs text-white/40 italic">暂无自定义标签</span>
+                <span className="text-xs text-white/75 italic">暂无自定义标签</span>
               )}
             </div>
 
@@ -542,7 +542,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
           {/* Section: Local AI Tags */}
           {photo.aiTags && photo.aiTags.length > 0 && (
             <div className="border-t border-white/10 pt-4">
-              <h4 className="text-xs uppercase tracking-wider text-white/40 font-semibold mb-2.5 flex items-center gap-1.5">
+              <h4 className="text-xs uppercase tracking-wider text-white/75 font-semibold mb-2.5 flex items-center gap-1.5">
                 <span>🤖</span>
                 <span>本地智能识别标签</span>
               </h4>
@@ -561,7 +561,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 
           {/* Section: EXIF Information */}
           <div className="border-t border-white/10 pt-4">
-            <h4 className="text-xs uppercase tracking-wider text-white/40 font-semibold mb-3">
+            <h4 className="text-xs uppercase tracking-wider text-white/75 font-semibold mb-3">
               EXIF 拍摄参数
             </h4>
             {photo.exif &&
@@ -569,19 +569,19 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
               <div className="space-y-2 text-xs">
                 {photo.exif.cameraMake && (
                   <div>
-                    <span className="text-white/40 block">相机品牌</span>
+                    <span className="text-white/75 block">相机品牌</span>
                     <span className="text-white/90">{photo.exif.cameraMake}</span>
                   </div>
                 )}
                 {photo.exif.cameraModel && (
                   <div>
-                    <span className="text-white/40 block">相机型号</span>
+                    <span className="text-white/75 block">相机型号</span>
                     <span className="text-white/90">{photo.exif.cameraModel}</span>
                   </div>
                 )}
                 {photo.exif.lensModel && (
                   <div>
-                    <span className="text-white/40 block">镜头型号</span>
+                    <span className="text-white/75 block">镜头型号</span>
                     <span className="text-white/90">{photo.exif.lensModel}</span>
                   </div>
                 )}
@@ -590,7 +590,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   {photo.exif.focalLength && (
                     <div className="p-2 rounded bg-white/5 border border-white/10">
-                      <span className="text-white/40 block text-[10px]">焦距</span>
+                      <span className="text-white/75 block text-[10px]">焦距</span>
                       <span className="font-semibold text-white/90">
                         {photo.exif.focalLength}
                       </span>
@@ -598,13 +598,13 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                   )}
                   {photo.exif.aperture && (
                     <div className="p-2 rounded bg-white/5 border border-white/10">
-                      <span className="text-white/40 block text-[10px]">光圈</span>
+                      <span className="text-white/75 block text-[10px]">光圈</span>
                       <span className="font-semibold text-white/90">{photo.exif.aperture}</span>
                     </div>
                   )}
                   {photo.exif.shutterSpeed && (
                     <div className="p-2 rounded bg-white/5 border border-white/10">
-                      <span className="text-white/40 block text-[10px]">快门</span>
+                      <span className="text-white/75 block text-[10px]">快门</span>
                       <span className="font-semibold text-white/90">
                         {photo.exif.shutterSpeed}
                       </span>
@@ -612,14 +612,14 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                   )}
                   {photo.exif.iso && (
                     <div className="p-2 rounded bg-white/5 border border-white/10">
-                      <span className="text-white/40 block text-[10px]">ISO</span>
+                      <span className="text-white/75 block text-[10px]">ISO</span>
                       <span className="font-semibold text-white/90">{photo.exif.iso}</span>
                     </div>
                   )}
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-white/40 italic">未读取到 EXIF 元数据</p>
+              <p className="text-xs text-white/75 italic">未读取到 EXIF 元数据</p>
             )}
           </div>
         </div>

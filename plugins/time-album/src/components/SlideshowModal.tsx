@@ -52,7 +52,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
   if (!currentPhoto) return null
 
   return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden select-none">
+    <div className="album-media fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden select-none">
       {/* Background Ambience Blur */}
       <div
         className="absolute inset-0 opacity-20 blur-3xl scale-125 transition-all duration-1000"
@@ -77,7 +77,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
 
       {/* Slide Subtitle & Meta Info */}
       <div className="relative z-20 flex flex-col items-center justify-center text-center p-4 bg-gradient-to-t from-black/90 via-black/40 to-transparent">
-        <h3 className="text-xl font-medium text-white tracking-wide drop-shadow-md">
+        <h3 className="text-xl font-medium text-white/95 tracking-wide drop-shadow-md">
           {currentPhoto.name}
         </h3>
         <p className="text-xs text-white/70 mt-1 flex items-center gap-2">
@@ -95,7 +95,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
           {/* Previous */}
           <button
             onClick={() => setCurrentIndex(prev => (prev - 1 + photos.length) % photos.length)}
-            className="p-1.5 rounded-full hover:bg-white/10 text-white/80 hover:text-white transition-colors"
+            className="p-1.5 rounded-full hover:bg-white/10 text-white/80 transition-colors"
             title="上一张 (←)"
           >
             <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
@@ -106,7 +106,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
           {/* Pause / Play */}
           <button
             onClick={() => setIsPlaying(!isPlaying)}
-            className="w-10 h-10 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground flex items-center justify-center transition-transform active:scale-95 shadow"
+            className="w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center transition-transform active:scale-95 shadow"
             title={isPlaying ? '暂停 (空格)' : '播放 (空格)'}
           >
             {isPlaying ? (
@@ -123,7 +123,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
           {/* Next */}
           <button
             onClick={() => setCurrentIndex(prev => (prev + 1) % photos.length)}
-            className="p-1.5 rounded-full hover:bg-white/10 text-white/80 hover:text-white transition-colors"
+            className="p-1.5 rounded-full hover:bg-white/10 text-white/80 transition-colors"
             title="下一张 (→)"
           >
             <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
@@ -156,7 +156,7 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
           {/* Close */}
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-red-500/60 text-white/80 hover:text-white transition-colors ml-1"
+            className="p-1.5 rounded-full hover:bg-red-800 text-white/80 transition-colors ml-1"
             title="退出放映 (ESC)"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

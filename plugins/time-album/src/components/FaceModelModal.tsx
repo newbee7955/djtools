@@ -357,7 +357,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
               </div>
               <button
                 onClick={handleClearCache}
-                className="px-2.5 py-1 rounded-lg text-xs text-slate-500 dark:text-slate-400 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                className="px-2.5 py-1 rounded-lg text-xs album-danger-link transition-colors"
                 title="删除已下载的模型文件以释放存储空间"
               >
                 清除缓存
@@ -367,7 +367,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
             <div className="flex items-center gap-3 pt-2">
               <button
                 onClick={handleStartClustering}
-                className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
+                className="flex-1 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
               >
                 <span>⚡</span>
                 <span>启动全自动人脸聚类 ({photos.length} 张照片)</span>
@@ -391,7 +391,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
 
             <button
               onClick={handleStartDownload}
-              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
+              className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
             >
               <span>⬇️</span>
               <span>立即下载离线模型 (约 6.6 MB)</span>
@@ -404,7 +404,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
           <button
             onClick={onClose}
             disabled={isDownloading || isClustering}
-            className="px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-transparent dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors disabled:opacity-40"
+            className="px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 album-secondary text-xs font-medium transition-colors disabled:opacity-40"
           >
             关闭
           </button>

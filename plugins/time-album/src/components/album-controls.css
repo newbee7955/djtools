@@ -1,0 +1,127 @@
+/* The host sets data-theme independently of the operating system. Keep
+   foregrounds and surfaces paired, including while a theme is changing. */
+:root {
+  --album-muted: 43 57 78;
+  --action-subtle: #27364d;
+  --action-hover: #384a63;
+  --action-label: #f1f5f9;
+  --action-soft: #28275b;
+  --action-soft-label: #e0e7ff;
+  --action-success: #86efca;
+  --action-danger: #fecaca;
+  --action-disabled: #293548;
+  --action-disabled-label: #c0cbdc;
+}
+
+:root[data-theme='light'] {
+  --album-muted: 235 240 247;
+  --action-subtle: #e9eff6;
+  --action-hover: #dbe5f1;
+  --action-label: #1e293b;
+  --action-soft: #e6e7ff;
+  --action-soft-label: #3730a3;
+  --action-success: #065f46;
+  --action-danger: #991b1b;
+  --action-disabled: #e2e8f0;
+  --action-disabled-label: #475569;
+}
+
+/* Use exact utility tokens here: the legacy host also matches substrings
+   inside hover variants, e.g. bg-indigo-50 inside hover:bg-indigo-500. */
+button:is(.bg-primary, .bg-confirm, .bg-memory).text-xs {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+button.bg-primary:hover:enabled {
+  background-color: #3730a3;
+}
+button.bg-confirm:hover:enabled {
+  background-color: #054f39;
+}
+button.bg-memory:hover:enabled {
+  background-color: #883408;
+}
+
+.album-soft-action {
+  color: var(--action-soft-label);
+  background-color: var(--action-soft);
+}
+.album-soft-action:hover {
+  border-color: currentColor;
+}
+.album-secondary,
+.album-remove {
+  color: var(--action-label);
+  background-color: var(--action-subtle);
+}
+.album-source-tab {
+  color: var(--action-label);
+}
+.album-source-active {
+  color: var(--action-label);
+  background-color: var(--action-subtle);
+  box-shadow: inset 0 3px 0 #0d9465;
+}
+.album-secondary:enabled:hover,
+.album-source-tab:hover {
+  background-color: var(--action-hover);
+}
+.album-confirm-link {
+  color: var(--action-success);
+}
+.album-danger-link {
+  color: var(--action-danger);
+}
+.album-confirm-link:hover,
+.album-danger-link:hover {
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+.album-remove:hover {
+  color: white;
+  background-color: #b91c1c;
+}
+
+/* Photo and slideshow controls always sit on a dark surface. */
+.album-media {
+  color: #fff;
+}
+.album-media button:not(.bg-primary) {
+  color: #fff;
+}
+.album-media button[class~='bg-white/10'] {
+  background-color: #344155;
+}
+.album-media button[class~='bg-white/10']:hover {
+  background-color: #475569;
+}
+.album-media button[class~='hover:bg-red-800']:hover {
+  background-color: #991b1b;
+}
+.album-media button.text-primary {
+  color: #c7d2fe;
+}
+:root:not([data-theme='light']) .text-primary {
+  color: #c7d2fe;
+}
+:root:not([data-theme='light']) .text-destructive {
+  color: #fecaca;
+}
+
+/* Keep disabled labels readable instead of fading the whole control.
+   Host theme text utilities use !important and are injected last. */
+#root button:disabled {
+  opacity: 1;
+  background: var(--action-disabled) !important;
+  color: var(--action-disabled-label) !important;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+#root button:disabled :is(span, svg) {
+  color: inherit !important;
+}
+#root button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px #64748b;
+}

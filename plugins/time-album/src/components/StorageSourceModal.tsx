@@ -235,7 +235,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-slate-700/70 transition-colors"
+            className="w-8 h-8 rounded-full flex items-center justify-center album-source-tab transition-colors"
           >
             ✕
           </button>
@@ -247,8 +247,8 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
             onClick={() => setActiveTab('local')}
             className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-xl transition-all border-t border-x ${
               activeTab === 'local'
-                ? 'bg-slate-900 border-slate-700/70 text-slate-100 -mb-px'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'album-source-active border-slate-700/70 -mb-px'
+                : 'border-transparent album-source-tab'
             }`}
           >
             <span>📁</span>
@@ -262,8 +262,8 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
             onClick={() => setActiveTab('s3')}
             className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-t-xl transition-all border-t border-x ${
               activeTab === 's3'
-                ? 'bg-slate-900 border-slate-700/70 text-slate-100 -mb-px'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'album-source-active border-slate-700/70 -mb-px'
+                : 'border-transparent album-source-tab'
             }`}
           >
             <span>🪣</span>
@@ -294,14 +294,14 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                   <button
                     onClick={onSelectLocalDirectory}
                     disabled={selectingDirectory}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 transition-colors shadow-sm"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-confirm text-white text-xs font-medium transition-colors shadow-sm"
                   >
                     <span>📁</span>
                     <span>{selectingDirectory ? '正在连接目录…' : '选择新文件夹'}</span>
                   </button>
                   <button
                     onClick={onOpenLocalDirectory}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium transition-colors"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg album-secondary text-xs font-medium transition-colors"
                   >
                     <span>↗</span>
                     <span>在资源管理器中打开</span>
@@ -316,7 +316,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                       await onSwitchToLocal()
                       onClose()
                     }}
-                    className="w-full py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors shadow-sm"
+                    className="w-full py-2.5 rounded-xl bg-confirm text-white text-xs font-semibold transition-colors shadow-sm"
                   >
                     切换回本地相册
                   </button>
@@ -353,19 +353,19 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                     <>
                       <button
                         onClick={() => setIsEditingProfile(true)}
-                        className="px-3 py-2 rounded-xl border border-slate-600/70 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+                        className="px-3 py-2 rounded-xl border border-slate-600/70 album-secondary text-xs font-medium transition-colors"
                       >
                         编辑
                       </button>
                       <button
                         onClick={() => handleDeleteProfile(selectedProfileId)}
-                        className="px-3 py-2 rounded-xl border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-medium transition-colors"
+                        className="px-3 py-2 rounded-xl border border-rose-500/40 album-danger-link text-xs font-medium transition-colors"
                       >
                         删除
                       </button>
                       <button
                         onClick={handleCreateNewProfile}
-                        className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border border-emerald-500/30 text-xs font-medium transition-colors flex items-center gap-1"
+                        className="px-3 py-2 rounded-xl album-confirm-link border border-emerald-500/30 text-xs font-medium transition-colors flex items-center gap-1"
                       >
                         <span>➕</span>
                         <span>新建</span>
@@ -374,7 +374,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                   ) : (
                     <button
                       onClick={() => setIsEditingProfile(false)}
-                      className="px-3 py-2 rounded-xl border border-slate-600/70 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+                      className="px-3 py-2 rounded-xl border border-slate-600/70 album-secondary text-xs font-medium transition-colors"
                     >
                       取消编辑
                     </button>
@@ -384,7 +384,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
 
               {/* Edit Profile Form Drawer */}
               {isEditingProfile && (
-                <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-950/20 space-y-4 animate-in fade-in">
+                <div className="p-4 rounded-xl border border-emerald-500/30 bg-confirm/5 space-y-4 animate-in fade-in">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-100">
                       {profiles.some((p) => p.id === profileForm.id) ? '编辑连接配置' : '新建对象存储连接'}
@@ -407,8 +407,8 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                             onClick={() => handleProviderSelect(type)}
                             className={`p-2 rounded-xl border text-center transition-all ${
                               isSel
-                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
-                                : 'bg-slate-800 hover:bg-slate-700 border-slate-600/70 text-slate-200'
+                                ? 'bg-confirm text-white border-emerald-500 shadow-sm'
+                                : 'album-secondary border-slate-600/70'
                             }`}
                           >
                             <div className="text-base">{preset.icon}</div>
@@ -473,7 +473,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-[11px] font-medium text-slate-400">SecretAccessKey *</label>
-                        <button type="button" onClick={() => setShowSecret(!showSecret)} className="text-[10px] text-emerald-400 hover:underline">
+                        <button type="button" onClick={() => setShowSecret(!showSecret)} className="text-[10px] album-confirm-link hover:underline">
                           {showSecret ? '隐藏' : '显示'}
                         </button>
                       </div>
@@ -513,7 +513,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                       type="button"
                       onClick={handleTestConnection}
                       disabled={testing}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium transition-colors disabled:opacity-50"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg album-secondary text-xs font-medium transition-colors disabled:opacity-50"
                     >
                       <span>🔌</span>
                       <span>{testing ? '测试中...' : '测试连通性'}</span>
@@ -521,7 +521,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                     <button
                       type="button"
                       onClick={handleSaveProfile}
-                      className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors shadow-sm"
+                      className="px-4 py-1.5 rounded-lg bg-confirm text-white text-xs font-semibold transition-colors shadow-sm"
                     >
                       保存配置
                     </button>
@@ -547,7 +547,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                       type="button"
                       onClick={handleFetchBuckets}
                       disabled={fetchingBuckets}
-                      className="text-xs text-emerald-400 hover:underline flex items-center gap-1"
+                      className="text-xs album-confirm-link hover:underline flex items-center gap-1"
                     >
                       {fetchingBuckets ? '正在获取...' : '🔄 自动获取可用存储桶'}
                     </button>
@@ -597,7 +597,7 @@ export const StorageSourceModal: React.FC<StorageSourceModalProps> = ({
                     <button
                       type="button"
                       onClick={handleApplyS3}
-                      className="w-full py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors shadow-sm flex items-center justify-center gap-2"
+                      className="w-full py-2.5 rounded-xl bg-confirm text-white text-xs font-semibold transition-colors shadow-sm flex items-center justify-center gap-2"
                     >
                       <span>🌟</span>
                       <span>确定切换至此对象存储相册</span>

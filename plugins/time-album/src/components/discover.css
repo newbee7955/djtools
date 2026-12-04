@@ -66,13 +66,12 @@
   background: #f3981917;
 }
 .discover .chip.primary {
-  background: #c9520b;
+  background: #ad410a;
   color: white;
   border-color: transparent;
 }
-.discover .chip:disabled {
-  opacity: 0.5;
-  cursor: default;
+.discover .chip.primary:enabled:hover {
+  background: #883408;
 }
 .discover-grid {
   display: grid;

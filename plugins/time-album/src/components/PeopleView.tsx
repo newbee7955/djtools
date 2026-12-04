@@ -353,7 +353,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             <button
               onClick={() => onPlaySlideshow(currentPersonPhotos)}
               disabled={currentPersonPhotos.length === 0}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-all"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-all"
             >
               <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
                 <path d="M8 5v14l11-7z" />
@@ -429,7 +429,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                             e.stopPropagation()
                             handleSetAvatar(photo.id)
                           }}
-                          className="px-2 py-1 rounded bg-black/60 hover:bg-black/90 text-white text-[10px] backdrop-blur-xs transition-colors"
+                          className="px-2 py-1 rounded bg-black/75 hover:bg-black/90 text-white text-[10px] backdrop-blur-xs transition-colors"
                           title="设为人物封面头像"
                         >
                           设为头像
@@ -440,7 +440,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                           e.stopPropagation()
                           handleRemovePhoto(photo.id)
                         }}
-                        className="p-1 rounded bg-red-600/80 hover:bg-red-600 text-white text-[10px] transition-colors"
+                        className="p-1 rounded bg-destructive hover:bg-red-800 text-white text-[10px] transition-colors"
                         title="从该人物中移除"
                       >
                         ✕
@@ -448,7 +448,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     </div>
 
                     <div className="pointer-events-auto">
-                      <p className="text-[11px] text-white font-medium truncate drop-shadow-xs">
+                      <p className="text-[11px] text-white/95 font-medium truncate drop-shadow-xs">
                         {photo.name}
                       </p>
                       <p className="text-[10px] text-white/70">{photo.dateStr}</p>
@@ -539,7 +539,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                 <button
                   onClick={handleBatchAddPhotos}
                   disabled={selectedAddPhotoIds.length === 0}
-                  className="px-4 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-colors"
+                  className="px-4 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-colors"
                 >
                   确定添加 ({selectedAddPhotoIds.length})
                 </button>
@@ -555,7 +555,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Top Toolbar: Compact & Clean */}
-      <div className="flex items-center justify-between gap-4 pb-2.5 border-b border-border/50">
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-2.5 border-b border-border/50">
         <div className="flex items-center gap-3">
           <h2 className="text-base font-bold tracking-tight text-foreground flex items-center gap-2">
             <span>👥 人物相册</span>
@@ -572,7 +572,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
         <div className="flex items-center gap-2">
           <button
             onClick={() => setShowFaceModelModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 text-xs font-medium transition-all shadow-2xs active:scale-95"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl album-soft-action border border-indigo-500/30 text-xs font-medium transition-all shadow-2xs active:scale-95"
             title="启动端侧离线深度神经网络自动聚类人脸"
           >
             <span>⚡</span>
@@ -580,9 +580,9 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           </button>
           <button
             onClick={() => setIsCreating(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium shadow-xs transition-all active:scale-95"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs transition-all active:scale-95"
           >
-            <span>➕</span>
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M8 2v12M2 8h12" /></svg>
             <span>新建人物</span>
           </button>
         </div>
@@ -710,26 +710,19 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             </div>
 
         {/* Right: Toggle, Help & Actions */}
-        <div className="flex items-center gap-2.5 flex-shrink-0 self-end sm:self-center">
-          {/* Toggle background clustering */}
-          <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground transition-colors mr-1">
-            <span>后台自动</span>
-            <div
-              onClick={(e) => {
-                e.preventDefault()
-                IdleClusterService.getInstance().setEnabled(!currentIdleState.enabled)
-              }}
-              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                currentIdleState.enabled ? 'bg-primary' : 'bg-muted'
-              }`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                  currentIdleState.enabled ? 'translate-x-4.5' : 'translate-x-1'
-                }`}
-              />
-            </div>
-          </label>
+        <div className="flex flex-wrap items-center gap-2.5 sm:self-center">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={currentIdleState.enabled}
+            onClick={() => IdleClusterService.getInstance().setEnabled(!currentIdleState.enabled)}
+            className="flex items-center gap-1.5 select-none text-xs text-muted-foreground hover:text-foreground mr-1"
+          >
+            后台自动
+            <span className={`inline-flex h-5 w-9 items-center rounded-full transition-colors ${currentIdleState.enabled ? 'bg-primary' : 'bg-slate-500'}`}>
+              <span className={`h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${currentIdleState.enabled ? 'translate-x-[19px]' : 'translate-x-[3px]'}`} />
+            </span>
+          </button>
 
           {/* Explanation Button */}
           <button
@@ -745,7 +738,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           {currentIdleState.status === 'no_model' ? (
             <button
               onClick={() => setShowFaceModelModal(true)}
-              className="px-3 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium shadow-xs transition-all active:scale-95"
+              className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs transition-all active:scale-95"
             >
               下载模型
             </button>
@@ -763,7 +756,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               <button
                 onClick={handleForceRun}
                 disabled={isForceRunning}
-                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium shadow-xs disabled:opacity-50 transition-all active:scale-95 flex items-center gap-1"
+                className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-all active:scale-95 flex items-center gap-1"
                 title="跳过空闲等待，全速增量分析剩余照片并实时归入人物库"
               >
                 <span>{isForceRunning ? '⏳' : '⚡'}</span>
@@ -798,7 +791,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                 onUpdatePeople([...people, p])
                 setSelectedPersonId(p.id)
               }}
-              className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 shadow-2xs"
+              className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-xs font-medium shadow-2xs"
             >
               一键归入新人物
             </button>
@@ -852,10 +845,10 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           <p className="text-xs text-muted-foreground/80 mt-1 max-w-sm text-center">
             点击上方「全量重聚」或「深度人脸聚类」自动归整，也可手动新建人物建立专属回忆相册。
           </p>
-          <div className="flex items-center gap-3 mt-5">
+          <div className="flex flex-wrap justify-center items-center gap-3 mt-5">
             <button
               onClick={() => handleResetAndRecluster()}
-              className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-medium shadow-xs hover:bg-indigo-500 flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs flex items-center gap-1.5"
             >
               <span>🔄</span>
               <span>立即全量聚类</span>
@@ -911,7 +904,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     e.stopPropagation()
                     handleDeletePerson(person.id, person.name)
                   }}
-                  className="absolute top-2.5 right-2.5 p-1 rounded-lg bg-muted/80 hover:bg-destructive text-muted-foreground hover:text-white opacity-0 group-hover:opacity-100 transition-all"
+                  className="absolute top-2.5 right-2.5 p-1 rounded-lg album-remove opacity-0 group-hover:opacity-100 transition-all"
                   title="删除人物"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1003,7 +996,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             <div className="pt-2 border-t border-border/50 flex items-center justify-end">
               <button
                 onClick={() => setShowIdleHelpModal(false)}
-                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 shadow-xs transition-colors"
+                className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs transition-colors"
               >
                 我知道了
               </button>
