@@ -22,6 +22,9 @@ test('session window embedded script executes without ReferenceError in simulate
     }) + ');'
 
     const signalCallbacks = []
+    const addedCandidates = []
+    const answerCreating = Promise.withResolvers(), allowAnswer = Promise.withResolvers()
+    const firstCandidateStarted = Promise.withResolvers(), allowFirstCandidate = Promise.withResolvers()
     const videoListeners = new Map()
     const sentInput = []
     const mockElement = {
@@ -81,8 +84,18 @@ test('session window embedded script executes without ReferenceError in simulate
       async setLocalDescription(desc) { this.localDescription = desc }
       async setRemoteDescription(desc) { this.remoteDescription = desc }
       async createOffer() { return { type: 'offer', sdp: 'mock-offer' } }
-      async createAnswer() { return { type: 'answer', sdp: 'mock-answer' } }
-      async addIceCandidate() {}
+      async createAnswer() {
+        answerCreating.resolve()
+        await allowAnswer.promise
+        return { type: 'answer', sdp: 'mock-answer' }
+      }
+      async addIceCandidate(candidate) {
+        addedCandidates.push(candidate?.candidate ?? null)
+        if (isCtrl && addedCandidates.length === 1) {
+          firstCandidateStarted.resolve()
+          await allowFirstCandidate.promise
+        }
+      }
       async getStats() { return new Map() }
       close() {}
     }
@@ -174,15 +187,36 @@ test('session window embedded script executes without ReferenceError in simulate
 
     for (const cb of signalCallbacks) {
       if (!isCtrl) {
-        await assert.doesNotReject(async () => {
-          await cb({ type: 'offer', sdp: { type: 'offer', sdp: 'mock-offer' }, iceGeneration: 0, icePhase: 'direct' })
-          await cb({ type: 'ice-candidate', candidate: { candidate: 'candidate:1 1 UDP 1 1.2.3.4 1234 typ host' }, iceGeneration: 0 })
-        }, 'Controlled peer failed to process offer/ice-candidate')
+        const host = 'candidate:1 1 UDP 2122260223 device.local 1234 typ host'
+        await cb({ type: 'ice-candidate', candidate: { candidate: host, sdpMid: '0', sdpMLineIndex: 0 }, iceGeneration: 0 })
+        const handlingOffer = cb({ type: 'offer', sdp: { type: 'offer', sdp: 'mock-offer' }, iceGeneration: 0, icePhase: 'direct' })
+        await answerCreating.promise
+        const handlingEnd = cb({ type: 'ice-candidate', candidate: null, iceGeneration: 0 })
+        allowAnswer.resolve()
+        await Promise.all([handlingOffer, handlingEnd])
+        assert.deepEqual(addedCandidates, [host, null], 'an end marker received during answer creation must follow the earlier LAN candidate')
+
+        addedCandidates.length = 0
+        const send = (candidate, generation) => cb({ type: 'ice-candidate', candidate: {candidate, sdpMid: '0', sdpMLineIndex: 0}, iceGeneration: generation })
+        for (let i = 0; i < 300; i++) await send(`candidate:${i} 1 UDP 2122260223 test.local 1234 typ host`, 1)
+        await send('candidate:far 1 UDP 2122260223 future.local 1234 typ host', 2)
+        await cb({ type: 'offer', sdp: { type: 'offer', sdp: 'restart' }, iceGeneration: 1, icePhase: 'relay-fallback' })
+        assert.equal(addedCandidates.length, 256, 'buffered candidates for a future ICE restart are bounded')
+        addedCandidates.length = 0
+        await send(host, 0)
+        await cb({ type: 'offer', sdp: { type: 'offer', sdp: 'next-restart' }, iceGeneration: 2, icePhase: 'relay-fallback' })
+        assert.equal(addedCandidates.length, 0, 'old and unannounced distant generations are not carried into a restart')
       } else {
-        await assert.doesNotReject(async () => {
-          await cb({ type: 'answer', sdp: { type: 'answer', sdp: 'mock-answer' }, iceGeneration: 0 })
-          await cb({ type: 'ice-candidate', candidate: { candidate: 'candidate:1 1 UDP 1 1.2.3.4 1234 typ host' }, iceGeneration: 0 })
-        }, 'Controller peer failed to process answer/ice-candidate')
+        const hosts = ['one.local', 'two.local'].map((name,i) => `candidate:${i+1} 1 UDP 2122260223 ${name} 1234 typ host`)
+        for (const host of hosts) {
+          await cb({ type: 'ice-candidate', candidate: { candidate: host, sdpMid: '0', sdpMLineIndex: 0 }, iceGeneration: 0 })
+        }
+        const handlingAnswer = cb({ type: 'answer', sdp: { type: 'answer', sdp: 'mock-answer' }, iceGeneration: 0 })
+        await firstCandidateStarted.promise
+        const handlingEnd = cb({ type: 'ice-candidate', candidate: null, iceGeneration: 0 })
+        allowFirstCandidate.resolve()
+        await Promise.all([handlingAnswer, handlingEnd])
+        assert.deepEqual(addedCandidates, [...hosts, null], 'new trickle messages must not overtake buffered LAN candidates')
       }
     }
 

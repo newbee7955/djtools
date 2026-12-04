@@ -923,7 +923,10 @@ export function startSession(config) {
     }
 
     function queueCandidate(generation, candidate) {
+      // Trickle may precede the next offer. Keep only this negotiation and the next.
+      if (generation > iceGeneration + 1) return;
       const queued = pendingCandidatesByGeneration.get(generation) || [];
+      if (queued.length >= 256) return;
       queued.push(candidate);
       pendingCandidatesByGeneration.set(generation, queued);
     }
@@ -958,10 +961,9 @@ export function startSession(config) {
     async function flushCandidatesForGeneration(generation) {
       const queued = pendingCandidatesByGeneration.get(generation) || [];
       pendingCandidatesByGeneration.delete(generation);
-      while (queued.length > 0) {
-        const cand = queued.shift();
-        await safeAddIceCandidate(cand);
-      }
+      // Submit the whole backlog in this turn. The peer connection serializes these
+      // operations; awaiting each one here lets a new end marker overtake the rest.
+      await Promise.all(queued.map(safeAddIceCandidate));
     }
 
     function initWebRTC() {
@@ -1253,6 +1255,7 @@ export function startSession(config) {
             }
             await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
             remoteDescriptionGeneration = iceGeneration;
+            void flushCandidatesForGeneration(iceGeneration);
 
             // 确保视频 Transceiver 方向为 sendonly
             try {
@@ -1272,9 +1275,6 @@ export function startSession(config) {
             const answer = await pc.createAnswer();
             const mungedAnswer = { type: answer.type, sdp: mungeLowLatencySdp(answer.sdp) };
             await pc.setLocalDescription(mungedAnswer);
-
-            // 在 localDescription 设置后再消费候选者，防止 InvalidStateError
-            await flushCandidatesForGeneration(iceGeneration);
 
             const localDesc = pc.localDescription.toJSON ? pc.localDescription.toJSON() : {
               type: pc.localDescription.type,
@@ -1302,7 +1302,6 @@ export function startSession(config) {
               console.warn('[ICE] 忽略旧代次候选:', incomingGeneration, '<', iceGeneration);
               return;
             }
-            if (sig.candidate) recordObservedCandidate(observedRemoteCandidates, sig.candidate);
             if (incomingGeneration > iceGeneration) {
               queueCandidate(incomingGeneration, sig.candidate);
               return;
