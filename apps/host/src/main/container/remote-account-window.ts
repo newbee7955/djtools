@@ -1,6 +1,6 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, screen } from 'electron'
 import { join } from 'node:path'
-import { requestRemoteConsent } from './remote-consent.ts'
+import { confirmRemoteAction, requestRemoteConsent } from './remote-consent.ts'
 import { remoteAccountHtml } from './remote-account-html.ts'
 import { RemoteAssistService } from '../services/remote-assist/remote-assist-service.ts'
 
@@ -19,6 +19,7 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
     webPreferences:{ sandbox: true, contextIsolation:true, nodeIntegration:false, devTools:false,
       preload:join(__dirname,'../preload/remoteAccount.cjs') }
   })
+  win.setContentProtection(true)
   active = win
   let busy = false
   const channel = 'remote-account:action'
@@ -33,20 +34,51 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
     if (busy) throw new Error('上一操作仍在进行')
     busy = true
     try {
+      // A remotely controlled desktop must never authorize new controllers or change account credentials.
+      if (['grant','code','complete','login','bind','trusted-connect'].includes(action)) service.requireLocalAccountUser()
       switch (action) {
         case 'status': {
           const info = await service.getDeviceInfo()
-          return {origin, deviceCode:info.deviceCode, displayName:info.displayName, email:await account.me(origin)}
+          return {origin, publicKey:service.localAccountKey(), deviceCode:info.deviceCode, displayName:info.displayName, email:await account.me(origin)}
         }
-        case 'login': return await account.login(origin,data.email,data.password)
+        case 'login': {
+          service.stopAccountAccess('account-changed')
+          const email=await account.login(origin,data.email,data.password)
+          await account.resumeBinding(origin)
+          return email
+        }
         case 'code': return await account.sendCode(origin,data.mode,data.email,data.invite)
         case 'complete': return await account.complete(origin,data.mode,data.email,data.code,data.password)
-        case 'logout': return await account.logout(origin)
+        case 'logout': service.stopAccountAccess('logout'); return await account.logout(origin)
         case 'bind': return await account.bind(origin)
         case 'devices': return await account.devices(origin)
+        case 'access': {
+          const grants=await account.grants(origin), local=service.localGrants(origin)
+          const displays=screen.getAllDisplays().filter(d=>d.id!==-1).map((d,i)=>({id:String(d.id),name:d.label||'显示器 '+(i+1)}))
+          return {grants, local, displays}
+        }
+        case 'grant': {
+          const epoch=service.requireLocalAccountUser()
+          const devices=await account.devices(origin), peer=devices.find(d=>d.publicKey===data.controllerKey)
+          const monitor=screen.getAllDisplays().find(d=>d.id!==-1 && String(d.id)===data.displayId)
+          if(!peer || !monitor || !['view','control'].includes(data.permission)) throw new Error('请选择设备、权限和显示器')
+          const fingerprint=peer.publicKey.slice(-18)
+          if(!await confirmRemoteAction(win,{heading:'允许此设备免确认连接本机？',subject:peer.name+' · '+peer.deviceCode,
+            detail:'控制端公钥尾段 '+fingerprint+'。可以在本机解锁时'+(data.permission==='control'?'查看并操作':'查看')+' '+(monitor.label||'显示器 '+monitor.id)+'。文件和剪贴板关闭。随时可在本窗口撤销。',action:'授权此设备'})) throw new Error('已取消授权')
+          authorized()
+          service.requireLocalAccountUser(epoch)
+          return await service.trustController(origin,peer.publicKey,data.permission,String(monitor.id))
+        }
+        case 'revoke': {
+          if(!await confirmRemoteAction(win,{heading:'撤销此设备授权？',detail:'使用此授权的会话会断开，以后需要重新授权。',action:'撤销授权'})) throw new Error('已取消撤销')
+          authorized()
+          return await service.revokeTrust(origin,data.grantId)
+        }
+        case 'pause': return service.pauseTrustedAccess(origin)
+        case 'trusted-connect': return await service.requestTrustedSession(origin,data.targetKey,data.permission==='control'?'control':'view')
         case 'connect': {
           const devices = await account.devices(origin)
-          const target = devices.find(row=>row.deviceCode === data.deviceCode && row.online && row.kind==='windows')
+          const target = devices.find(row=>row.publicKey === data.publicKey && row.deviceCode === data.deviceCode && row.online && row.kind==='windows')
           if (!target) throw new Error('目标电脑已离线或不在账号设备列表中')
           if (data.pair && !/^\d{6}$/.test(data.pair)) throw new Error('配对码应为六位数字')
           authorized()

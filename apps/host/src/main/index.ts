@@ -1,5 +1,5 @@
 import { requestRemoteConsent, cancelRemoteConsent } from './container/remote-consent'
-import { app, BrowserWindow, globalShortcut } from 'electron'
+import { app, BrowserWindow, globalShortcut, powerMonitor, screen } from 'electron'
 import { join } from 'path'
 import { execSync } from 'child_process'
 import log from 'electron-log'
@@ -176,6 +176,12 @@ app.whenReady().then(async () => {
   const { RemoteAssistService } = await import('./services/remote-assist/remote-assist-service')
   const { RemoteControlIndicator } = await import('./container/remote-control-indicator')
   const { RemoteAssistSessionWindow } = await import('./container/remote-assist-session-window')
+  const accountService=RemoteAssistService.getInstance()
+  accountService.setAccountIndicator((peer,control,sessionId)=>RemoteControlIndicator.getInstance().showForAccount(peer,control,()=>{
+    if(accountService.isAccountSession(sessionId))accountService.stopAccountAccess('indicator-stopped')
+  }))
+  for(const event of ['lock-screen','unlock-screen','suspend','resume'] as const) powerMonitor.on(event as 'lock-screen',()=>accountService.accountPowerEvent(event))
+  screen.on('display-removed',(_event,display)=>accountService.removedAccountDisplay(String(display.id)))
   let activeSessionWindow: any = null
 
   RemoteAssistService.getInstance().onEvent((event) => {
@@ -215,7 +221,7 @@ app.whenReady().then(async () => {
           }
         })
 
-        if (status.role === 'controlled') {
+        if (status.role === 'controlled' && !accountService.isAccountSession(status.sessionId)) {
           try {
             RemoteControlIndicator.getInstance().show(
               status.peerDeviceCode,

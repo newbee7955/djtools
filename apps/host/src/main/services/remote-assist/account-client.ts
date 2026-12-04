@@ -1,6 +1,8 @@
 import type { DeviceIdentityStore } from './device-identity-store.ts'
 import { deriveDeviceCodeFromPublicKey } from './device-identity-store.ts'
 
+import { validGrant, validAccessId, type DeviceGrant, type LeaseReview } from './account-access.ts'
+
 export function accountOrigin(signal: string): string {
   const url = new URL(signal)
   if (url.username || url.password || url.hash) throw new Error('无效的信令地址')
@@ -133,6 +135,37 @@ export class AccountClient {
           !(row.lastSeenAt===null || Number.isSafeInteger(row.lastSeenAt))) throw new Error('服务返回了无效的设备记录')
       return {deviceCode:row.deviceCode,publicKey:row.publicKey,name:row.name,kind:row.kind,online:row.online,lastSeenAt:row.lastSeenAt}
     })
+  }
+  async grants(origin:string):Promise<DeviceGrant[]> {
+    const {grants}=await this.request(origin,'grants',undefined,this.token(origin))
+    if (!Array.isArray(grants) || !grants.every(validGrant)) throw new Error('授权列表无效')
+    return grants
+  }
+  async createGrant(origin:string,controllerKey:string,permission:'view'|'control'):Promise<string> {
+    const {grantId}=await this.request(origin,'grants',{controllerKey,permission},this.token(origin))
+    if (!validAccessId(grantId)) throw new Error('服务端授权无效')
+    return grantId
+  }
+  async revokeGrant(origin:string,grantId:string) {
+    await this.request(origin,'grants/revoke',{grantId},this.token(origin))
+  }
+  async createLease(origin:string,grantId:string,sessionId:string,permission:'view'|'control') {
+    const {leaseId,expiresAt}=await this.request(origin,'leases',{grantId,sessionId,permission},this.token(origin))
+    if (!validAccessId(leaseId) || !Number.isSafeInteger(expiresAt)) throw new Error('服务端会话租约无效')
+    return {leaseId:leaseId as string,expiresAt:expiresAt as number}
+  }
+  async checkLease(origin:string,leaseId:string,sessionId:string):Promise<LeaseReview> {
+    const row=await this.request(origin,'leases/check',{leaseId,sessionId},this.token(origin))
+    if (!validGrant(row) || !Number.isSafeInteger((row as LeaseReview).expiresAt)) throw new Error('服务端返回了无效授权')
+    return row as LeaseReview
+  }
+  async endLease(origin:string,leaseId:string) {
+    await this.request(origin,'leases/end',{leaseId},this.token(origin))
+  }
+  async resumeBinding(origin:string) {
+    // Only re-prove an identity the account already owns. New bindings remain explicit.
+    const identity=await this.options.store.getOrCreate()
+    if ((await this.devices(origin)).some(row=>row.publicKey===identity.publicKey && row.kind==='windows')) await this.bind(origin)
   }
   async bind(origin:string) {
     const token=this.token(origin)

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 /**
  * 信令服务内存设备注册表 (纯内存，不落地存储任何用户数据)
  */
@@ -7,6 +8,7 @@ export interface RegisteredDevice {
   displayName?: string
   publicKey?: string
   socket: any
+  connectionId: string
   registeredAt: number
   lastSeenAt: number
 }
@@ -22,6 +24,7 @@ export class SessionRegistry {
       displayName,
       publicKey,
       socket,
+      connectionId: randomUUID(),
       registeredAt: now,
       lastSeenAt: now
     })

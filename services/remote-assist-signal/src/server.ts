@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { SessionRegistry } from './session-registry.ts'
 import { listenMonitor, Negotiations } from './monitor.ts'
 import { generateTurnCredentials } from './turn-credentials.ts'
-import { normalizeDeviceCode, verifyRegisterIdentity } from './identity.ts'
+import { deriveDeviceCodeFromPublicKey, normalizeDeviceCode, verifyRegisterIdentity } from './identity.ts'
 import { PEER_SIGNALS, verifyPeerMessage } from './wire-auth.ts'
 
 export interface SignalServerOptions {
@@ -403,6 +403,8 @@ export class SignalServer {
         this.activeConnections.delete(conn)
         if (registration?.publicKey) void this.accounts?.seen(registration.publicKey, registration.lastSeenAt)
           .catch(() => console.warn('[accounts] could not record last seen'))
+        if (registration) void this.accounts?.disconnected(registration.connectionId)
+          .catch(() => console.warn('[accounts] could not clean up disconnected leases'))
         const code = this.registry.unregisterBySocket(conn)
         if (code && this.monitorSocket) this.negotiations.remove(code)
       })
@@ -543,7 +545,14 @@ export class SignalServer {
   }
 
   public async start(): Promise<number> {
-    await this.accounts?.start()
+    await this.accounts?.start(r => {
+      for (const [key, connection] of [[r.controllerKey,r.controllerConnection],[r.targetKey,r.targetConnection]]) {
+        const dev=this.registry.get(deriveDeviceCodeFromPublicKey(key))
+        if (dev?.publicKey === key && dev.connectionId === connection)
+          dev.socket.send({v:1,type:'account-lease-revoked',from:'server',to:dev.deviceCode,timestamp:Date.now(),
+            payload:{leaseId:r.leaseId,sessionId:r.sessionId}})
+      }
+    })
     if (this.monitorSocket) {
       try {
         this.monitor = await listenMonitor(this.monitorSocket, () => ({

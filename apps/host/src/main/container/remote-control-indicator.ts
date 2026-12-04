@@ -21,7 +21,16 @@ export class RemoteControlIndicator {
     return RemoteControlIndicator.instance
   }
 
-  public show(controllerName: string = '协助者', isControl: boolean = true, onDisconnect: () => void): void {
+  public showForAccount(peer:string,control:boolean,onDisconnect:()=>void):Promise<boolean> {
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>resolve(false),4000)
+      const finish=(ok:boolean)=>{clearTimeout(timer);resolve(ok)}
+      try { this.show(peer,control,onDisconnect,()=>finish(true),()=>{finish(false);onDisconnect()}) }
+      catch { finish(false) }
+    })
+  }
+
+  public show(controllerName: string = '协助者', isControl: boolean = true, onDisconnect: () => void, onVisible?:()=>void,onLost?:()=>void): void {
     this.onDisconnectCallback = onDisconnect
 
     if (this.window && !this.window.isDestroyed()) {
@@ -212,10 +221,16 @@ export class RemoteControlIndicator {
       })
     }
 
-    this.window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+    const win=this.window
+    if(onLost){
+      win.once('closed',onLost)
+      win.webContents.once('render-process-gone',onLost)
+      win.on('hide',onLost)
+    }
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(()=>onLost?.())
 
     this.window.once('ready-to-show', () => {
-      this.window?.show()
+      if(this.window===win && !win.isDestroyed()){win.show();if(win.isVisible())onVisible?.();else onLost?.()}
     })
   }
 

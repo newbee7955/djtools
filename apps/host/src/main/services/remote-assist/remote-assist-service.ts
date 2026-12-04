@@ -29,6 +29,7 @@ import {
 import { readSessionGrant, transferPolicy, type SessionGrant } from './session-grant.ts'
 import { SignalingClient, resolveSignalingEdit } from './signaling-client.ts'
 import { RemoteInputHelper } from './remote-input-helper.ts'
+import { permits, validAccessId, type AccountRun } from './account-access.ts'
 import { AccountClient } from './account-client.ts'
 import { InputSeqDedupe } from './input-seq-dedupe.ts'
 import {
@@ -44,6 +45,8 @@ export interface RemoteAssistServiceOptions {
   signalingClient?: SignalingClient
   inputHelper?: RemoteInputHelper
   displayName?: string
+  account?: AccountClient
+  accountDesktop?: { unlocked():boolean; displayAvailable(id:string):boolean }
   handshakeTimeoutMs?: number
 }
 
@@ -61,6 +64,29 @@ interface PendingIncomingRequest {
 }
 
 export class RemoteAssistService {
+  private accountRun?: AccountRun
+  private accountEpoch=0
+  public requireLocalAccountUser(epoch?:number) {
+    if (!this.accountUnlocked() || this.state.role==='controlled' && this.state.phase!=='idle' || (epoch!==undefined && epoch!==this.accountEpoch)) {
+      throw new Error('请先结束受控会话并解锁本机，再管理设备授权')
+    }
+    return this.accountEpoch
+  }
+  public localAccountKey() { return this.identity?.publicKey || '' }
+  private accountLocked=false
+  private accountSuspended=false
+  private showAccountIndicator?: (peer:string,control:boolean,sessionId:string)=>Promise<boolean>
+  public setAccountIndicator(fn:(peer:string,control:boolean,sessionId:string)=>Promise<boolean>) { this.showAccountIndicator=fn }
+  public accountPowerEvent(event:'lock-screen'|'unlock-screen'|'suspend'|'resume') {
+    if(event==='lock-screen'||event==='unlock-screen') this.accountLocked=event==='lock-screen'
+    if(event==='suspend'||event==='resume') this.accountSuspended=event==='suspend'
+    if(this.accountLocked||this.accountSuspended){ this.accountEpoch++;this.stopAccountAccess(event) }
+  }
+  public removedAccountDisplay(displayId:string) {
+    if (this.accountRun?.role==='controlled' && this.accountRun.displayId===displayId) this.stopAccountAccess('display-removed')
+  }
+  private accountUnlocked() { return !this.accountLocked && !this.accountSuspended && this.accountDesktop.unlocked() }
+  private accountDesktop: NonNullable<RemoteAssistServiceOptions['accountDesktop']>
   readonly account: AccountClient
   private identityStore: DeviceIdentityStore
   private signalingClient: SignalingClient
@@ -130,7 +156,11 @@ export class RemoteAssistService {
     this.signalingClient = options.signalingClient || new SignalingClient()
     this.inputHelper = options.inputHelper
     this.displayName = options.displayName || os.hostname() || 'Doujiao Device'
-    this.account = new AccountClient({ getSignalUrl: () => this.signalingClient.getSignalingUrl(), store: this.identityStore, displayName: this.displayName })
+    this.accountDesktop = options.accountDesktop ?? {
+      unlocked: () => ['active','idle'].includes(require('electron').powerMonitor.getSystemIdleState(1)),
+      displayAvailable: id => require('electron').screen.getAllDisplays().some((d:{id:number})=>String(d.id)===id)
+    }
+    this.account = options.account ?? new AccountClient({ getSignalUrl: () => this.signalingClient.getSignalingUrl(), store: this.identityStore, displayName: this.displayName })
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? RemoteAssistService.DEFAULT_HANDSHAKE_TIMEOUT_MS
   }
 
@@ -157,6 +187,7 @@ export class RemoteAssistService {
     }
 
     this.signalingClient.onStatus((status) => {
+      if (status !== 'connected') this.stopAccountAccess('signaling-disconnected')
       this.emitter.emit('event', {
         type: 'signaling-status',
         status
@@ -214,11 +245,135 @@ export class RemoteAssistService {
   }
 
   public async setSignalingUrl(url: string, clearSavedToken = false): Promise<boolean> {
-    if (this.state.phase !== 'idle') throw new Error('请先结束当前会话')
+    if (this.state.phase !== 'idle' || this.accountRun) throw new Error('请先结束当前会话')
     const normalized = resolveSignalingEdit(url, this.signalingClient.getSignalingUrl(), clearSavedToken)
     await this.signalingClient.setSignalingUrl(normalized)
     this.identityStore.setSignalingUrl(normalized)
     return true
+  }
+
+  public isAccountSession(sessionId:string): boolean { return !!sessionId && this.accountRun?.sessionId===sessionId }
+
+  public stopAccountAccess(reason:string) {
+    if (this.accountRun) void this.disconnect(reason).catch(()=>{})
+  }
+
+  public localGrants(origin:string) {
+    this.account.ensureOrigin(origin)
+    return this.identityStore.getLocalAccountGrants(origin)
+  }
+
+  public async trustController(origin:string, controllerKey:string, permission:'view'|'control',displayId:string) {
+    const epoch=this.requireLocalAccountUser()
+    if (!this.accountDesktop.displayAvailable(displayId)) throw new Error('请解锁电脑并选择有效的显示器')
+    const targetKey=this.identity!.publicKey
+    if (controllerKey===targetKey || !(await this.account.devices(origin)).some(row=>row.publicKey===controllerKey)) throw new Error('无效的账号设备')
+    this.requireLocalAccountUser(epoch)
+    const grantId=await this.account.createGrant(origin,controllerKey,permission)
+    if (this.accountRun?.peerKey===controllerKey) this.stopAccountAccess('grant-replaced')
+    try {
+      this.requireLocalAccountUser(epoch)
+      const list=this.localGrants(origin).filter(g=>g.controllerKey!==controllerKey)
+      if (!this.accountUnlocked() || !this.accountDesktop.displayAvailable(displayId)) throw new Error('显示器或电脑锁定状态已改变')
+      this.identityStore.setLocalAccountGrants(origin,[...list,{grantId,controllerKey,targetKey,permission,displayId}])
+    } catch (e) { await this.account.revokeGrant(origin,grantId).catch(()=>{}); throw e }
+  }
+
+  public async revokeTrust(origin:string,grantId:string) {
+    const list=this.localGrants(origin)
+    if (this.accountRun?.grantId===grantId) this.stopAccountAccess('grant-revoked-locally')
+    this.identityStore.setLocalAccountGrants(origin,list.filter(g=>g.grantId!==grantId))
+    await this.account.revokeGrant(origin,grantId)
+  }
+
+  public pauseTrustedAccess(origin:string) {
+    this.stopAccountAccess('paused-by-user')
+    this.identityStore.setLocalAccountGrants(origin,[])
+  }
+
+  private accountUsable(run:AccountRun):boolean {
+    try {
+      if (this.accountRun!==run || this.account.origin()!==run.origin || this.signalingClient.getStatus()!=='connected' || !this.accountUnlocked() ||
+          (run.expiresAt && run.expiresAt<=Date.now())) return false
+      if (run.role==='controller') return true
+      const grant=this.identityStore.getLocalAccountGrants(run.origin).find(g=>g.grantId===run.grantId && g.controllerKey===run.controllerKey && g.targetKey===run.targetKey)
+      return !!grant && permits(grant.permission,run.permission) && grant.displayId===run.displayId && this.accountDesktop.displayAvailable(grant.displayId)
+    } catch { return false }
+  }
+  private deadline(run:AccountRun,expiresAt:number) {
+    if (!this.accountUsable(run) || !Number.isSafeInteger(expiresAt) || expiresAt<=Date.now()) throw new Error('会话租约已失效')
+    run.expiresAt=Math.min(expiresAt,Date.now()+30_000)
+    clearTimeout(run.hardTimer)
+    run.hardTimer=setTimeout(()=>{if(this.accountRun===run)this.stopAccountAccess('lease-expired')},Math.max(0,run.expiresAt-Date.now()))
+    run.hardTimer.unref?.()
+  }
+  private async reviewLease(run:AccountRun) {
+    if (!this.accountUsable(run)) throw new Error('当前设备不可使用此授权')
+    const result=await this.account.checkLease(run.origin,run.leaseId,run.sessionId)
+    if(result.sessionId!==run.sessionId || result.controllerKey!==run.controllerKey || result.targetKey!==run.targetKey ||
+       result.grantId!==run.grantId || result.permission!==run.permission) throw new Error('会话授权与设备或权限不符')
+    this.deadline(run,result.expiresAt)
+  }
+  private monitorLease(run:AccountRun) {
+    run.poll=setInterval(()=>{
+      if(this.accountRun!==run || run.checking)return
+      run.checking=true
+      void this.reviewLease(run).catch(()=>{if(this.accountRun===run)this.stopAccountAccess('lease-revoked')}).finally(()=>{run.checking=false})
+    },5000)
+    run.poll.unref?.()
+  }
+
+  public async requestTrustedSession(origin:string,targetKey:string,permission:'view'|'control') {
+    await this.initialize()
+    const [devices,grants]=await Promise.all([this.account.devices(origin),this.account.grants(origin)])
+    const device=devices.find(d=>d.kind==='windows' && d.online && d.publicKey===targetKey)
+    const grant=grants.find(g=>g.controllerKey===this.identity!.publicKey && g.targetKey===targetKey && permits(g.permission,permission))
+    if (!grant || !device) throw new Error('目标电脑离线或尚未授权本机')
+    if (this.state.phase!=='idle' || this.accountRun || this.approving || this.disconnecting || !this.accountUnlocked() || this.signalingClient.getStatus()!=='connected') throw new Error('当前不能发起账号会话')
+    const sessionId='s_'+crypto.randomUUID()
+    const run:AccountRun={...grant,role:'controller',origin,sessionId,leaseId:'',expiresAt:0,permission,peerKey:targetKey}
+    this.accountRun=run
+    const peerDeviceCode=formatDeviceCode(device.deviceCode)
+    this.signalingClient.clearOutboundQueue()
+    this.sessionGrant={permission,incoming:transferPolicy(),outgoing:transferPolicy()}
+    this.setState('requesting',{sessionId,role:'controller',permission,peerDeviceCode,startedAt:Date.now()})
+    try {
+      const lease=await this.account.createLease(origin,grant.grantId,sessionId,permission)
+      if(this.accountRun!==run){void this.account.endLease(origin,lease.leaseId).catch(()=>{});throw new Error('连接已取消')}
+      run.leaseId=lease.leaseId
+      this.deadline(run,lease.expiresAt)
+      await this.reviewLease(run)
+      this.monitorLease(run)
+      this.signalingClient.sendSignal('session-request',peerDeviceCode,{sessionId,accountLeaseId:run.leaseId,permission,fromDisplayName:this.displayName,
+        nonce:crypto.randomBytes(16).toString('hex'),timestamp:Date.now()})
+      this.startRequestTimeout()
+    } catch(error){ if (this.accountRun===run) await this.disconnect('lease-unavailable');throw error }
+  }
+
+  private async acceptTrustedRequest(envelope:RemoteAssistSignalEnvelope) {
+    const {accountLeaseId:leaseId,sessionId,permission}=envelope.payload
+    const decline=()=>this.signalingClient.sendSignal('session-response',envelope.from,{sessionId,accepted:false})
+    if (!validAccessId(leaseId) || !['view','control'].includes(permission) || !envelope.verifiedPeerKey || this.accountRun) {decline();return}
+    let run:AccountRun|undefined
+    try {
+      const origin=this.account.origin()
+      const local=this.identityStore.getLocalAccountGrants(origin).find(g=>g.controllerKey===envelope.verifiedPeerKey && g.targetKey===this.identity!.publicKey && permits(g.permission,permission))
+      if (!local) { decline();return }
+      run={...local,permission,sessionId,origin,role:'controlled',peerKey:envelope.verifiedPeerKey,leaseId,expiresAt:0}
+      this.accountRun=run
+      const req={requestId:'req_'+crypto.randomUUID(),sessionId,fromDeviceCode:envelope.from,fromDisplayName:envelope.from,permission,
+        safetyCode:'',nonce:envelope.payload.nonce,timestamp:Date.now()}
+      this.pendingRequest=req
+      this.setState('awaiting-consent',{sessionId,role:'controlled',permission,peerDeviceCode:envelope.from})
+      await this.reviewLease(run)
+      this.monitorLease(run)
+      if (!await this.showAccountIndicator?.(envelope.from,permission==='control',sessionId) || !this.accountUsable(run)) throw new Error('本机连接提示不可用')
+      const ok=await this.respondToSession(req.requestId,permission,{permission,approvedDisplayId:local.displayId,incoming:transferPolicy(),outgoing:transferPolicy()})
+      if(!ok && this.accountRun===run) await this.disconnect('trust-unavailable')
+    } catch {
+      if(!run || this.accountRun===run)decline()
+      if(run && this.accountRun===run)await this.disconnect('lease-unavailable')
+    }
   }
 
   public getSessionGrant(sessionId: string): SessionGrant | undefined {
@@ -252,6 +407,7 @@ export class RemoteAssistService {
     }
 
     const previousPhase = this.state.phase
+    if (phase==='awaiting-consent' && phase!==previousPhase) this.accountEpoch++
 
     this.state = {
       ...this.state,
@@ -352,6 +508,7 @@ export class RemoteAssistService {
     this.clearRequestTimeout()
     this.requestTimer = setTimeout(() => {
       if (this.state.phase === 'requesting') {
+        if(this.accountRun){ this.stopAccountAccess('request-timeout');return }
         console.log('[RemoteAssistService] 请求对方协助超时 (45s)，自动重置为 idle')
         const currentSid = this.state.sessionId
         this.setState('idle', { sessionId: '', peerDeviceCode: '' })
@@ -423,6 +580,7 @@ export class RemoteAssistService {
   public async respondToSession(requestId: string, decision: 'view' | 'control' | 'deny', grant?: SessionGrant): Promise<boolean> {
     const pending = this.pendingRequest
     if (!pending || pending.requestId !== requestId || this.state.phase !== 'awaiting-consent' || this.approving) return false
+    const run=this.accountRun
     const { sessionId, fromDeviceCode } = pending
     const deny = () => {
       this.clearConsentTimeout()
@@ -439,7 +597,7 @@ export class RemoteAssistService {
         if (!this.inputHelper) throw new Error('当前平台无法提供键鼠控制')
         await this.inputHelper.start(crypto.randomBytes(32).toString('hex'))
       }
-      if (this.pendingRequest !== pending || this.state.phase !== 'awaiting-consent') {
+      if (this.pendingRequest !== pending || this.state.phase !== 'awaiting-consent' || (run && !this.accountUsable(run))) {
         if (permission === 'control') await this.inputHelper?.stop()
         return false
       }
@@ -447,7 +605,8 @@ export class RemoteAssistService {
       this.sessionGrant = { ...grant, permission }
       this.pendingRequest = null
       this.setState('connecting', { sessionId, role: 'controlled', permission, peerDeviceCode: fromDeviceCode })
-      this.signalingClient.sendSignal('session-response', fromDeviceCode, { sessionId, accepted: true, permission })
+      if (run && this.accountRun!==run) return false
+      this.signalingClient.sendSignal('session-response', fromDeviceCode, { sessionId, accepted: true, permission, ...(run?{accountLeaseId:run.leaseId}:{}) })
       return true
     } catch {
       if (this.pendingRequest === pending) deny()
@@ -558,7 +717,7 @@ export class RemoteAssistService {
    * 校验入站信令确实来自当前会话对端设备
    */
   private isFromCurrentPeer(envelope: RemoteAssistSignalEnvelope): boolean {
-    if (!this.state.peerDeviceCode) return false
+    if (!this.state.peerDeviceCode || (this.accountRun && envelope.verifiedPeerKey!==this.accountRun.peerKey)) return false
     return normalizeDeviceCode(envelope.from) === normalizeDeviceCode(this.state.peerDeviceCode)
   }
 
@@ -573,6 +732,12 @@ export class RemoteAssistService {
   public async disconnect(reason: string = 'user-initiated'): Promise<boolean> {
     if (this.disconnecting) return false
     this.disconnecting = true
+    const run=this.accountRun
+    this.accountRun=undefined
+    if (run) {
+      clearInterval(run.poll);clearTimeout(run.hardTimer)
+      if(run.leaseId)void this.account.endLease(run.origin,run.leaseId).catch(()=>{})
+    }
     const { peerDeviceCode, sessionId } = this.state
     this.revokedInputSession = sessionId
     this.pendingRequest = null
@@ -624,6 +789,11 @@ export class RemoteAssistService {
   private handleIncomingSignal(envelope: RemoteAssistSignalEnvelope): void {
     if (this.disconnecting) return
     switch (envelope.type) {
+      case 'account-lease-revoked': {
+        const run=this.accountRun
+        if(envelope.from==='server' && run && envelope.payload?.leaseId===run.leaseId && envelope.payload?.sessionId===run.sessionId) this.stopAccountAccess('server-revoked')
+        return
+      }
       case 'session-request': {
         if (this.state.phase !== 'idle' || this.approving) return
         const payload = envelope.payload || {}
@@ -637,6 +807,7 @@ export class RemoteAssistService {
           return
         }
 
+        if (Object.hasOwn(payload,'accountLeaseId')) { void this.acceptTrustedRequest(envelope); return }
         const permission = normalizePermission(payload.permission)
 
         const localSafetyCode = this.identityStore.getSafetyCode()
@@ -694,6 +865,10 @@ export class RemoteAssistService {
         const payload = envelope.payload || {}
         this.clearRequestTimeout()
         if (payload.accepted === true) {
+          const run=this.accountRun
+          if(run && (payload.accountLeaseId!==run.leaseId || payload.permission!==run.permission || !this.accountUsable(run))) {
+            this.stopAccountAccess('unverified-lease-response');return
+          }
           const permission = this.state.permission === 'control' ? normalizePermission(payload.permission) : 'view'
           if (this.sessionGrant) this.sessionGrant = readSessionGrant({ ...this.sessionGrant, permission }, permission) ?? undefined
           this.setState('connecting', {

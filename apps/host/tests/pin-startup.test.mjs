@@ -96,7 +96,8 @@ function harness({ migrateStorage = () => {}, shelfEnabled = true } = {}) {
     globalShortcut: { register: (key, callback) => { shortcuts.set(key, callback); return true }, unregister: (key) => shortcuts.delete(key) },
     clipboard: { readImage: () => image(clipboardImage), readBuffer: () => Buffer.alloc(0), readText: () => '', readHTML: () => '' },
     nativeImage: { createFromDataURL: image },
-    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayMatching: () => electron.screen.getDisplayNearestPoint(),
+    powerMonitor: {on(){}},
+    screen: { on(){}, getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayMatching: () => electron.screen.getDisplayNearestPoint(),
       getDisplayNearestPoint: () => ({ scaleFactor: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
   }
   const singleton = (instance) => ({ getInstance: () => instance })
@@ -125,7 +126,7 @@ function harness({ migrateStorage = () => {}, shelfEnabled = true } = {}) {
     './services/clipboard-service': { ClipboardHistoryService: { async shutdown() {} } },
     './services/screenshot-service': { ScreenshotService: singleton({ init() {}, unregisterGlobalShortcuts() {} }) },
     './services/screen-recording-service': { ScreenRecordingService: singleton({ init() {}, shutdown() {} }) },
-    './services/remote-assist/remote-assist-service': { RemoteAssistService: singleton({ onEvent() {}, async disconnect() {} }) },
+    './services/remote-assist/remote-assist-service': { RemoteAssistService: singleton({ setAccountIndicator() {}, onEvent() {}, async disconnect() {} }) },
     './container/remote-control-indicator': { RemoteControlIndicator: singleton({ hide() {} }) },
     './container/remote-assist-session-window': { RemoteAssistSessionWindow: class {} },
     './services/app-update-service': { AppUpdateService: singleton({ startAutoCheck() {} }) }

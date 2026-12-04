@@ -204,6 +204,8 @@ export class SignalingClient {
             }
           } else if (envelope.type === 'pong' && this.status === 'connected') {
             this.lastPongAt = Date.now()
+          } else if (envelope.type === 'account-lease-revoked' && this.status === 'connected') {
+            this.emitter.emit('message', envelope)
           } else if (envelope.type === 'error') {
             this.emitter.emit('message', envelope)
           }
@@ -222,6 +224,7 @@ export class SignalingClient {
         if (this.seen.has(envelope.sig!) || this.seen.size >= 8192) return
         this.seen.set(envelope.sig!, now + 120_000)
         this.lastPongAt = now
+        envelope.verifiedPeerKey = parsed.publicKey
         this.emitter.emit('message', envelope)
       } catch (err: any) {
         const errorMsg = err?.message || String(err)

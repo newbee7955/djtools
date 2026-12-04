@@ -19,5 +19,9 @@ button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-vi
 <section id="member" hidden><div class="actions"><strong id="user"></strong><button id="logout">退出登录</button></div>
 <h2>我的设备</h2><p id="thisDevice"></p><div class="actions"><button id="bind">将本机绑定到账号</button><button id="refresh">刷新设备列表</button></div><div id="devices"></div>
 <div id="connectRow" hidden><h2 id="target"></h2><label>对端临时配对码（如有）<input id="pair" inputmode="numeric" maxlength="6" autocomplete="off"></label>
-<label>请求权限<select id="permission"><option value="view">仅查看</option><option value="control">查看及控制</option></select></label><p>连接前仍会要求双方确认本次会话。</p><button class="primary" id="connect">请求本次协助</button></div>
+<label>请求权限<select id="permission"><option value="view">仅查看</option><option value="control">查看及控制</option></select></label><p>连接前仍会要求双方确认本次会话。</p><button class="primary" id="connect">请求本次协助</button> <button id="oneClick" hidden>使用设备授权直接连接</button></div>
+<section id="access" hidden><h2>受信设备</h2><p>只向你控制的设备授权。双方登录且本机解锁时，指定设备可以直接连接所选屏幕。文件和剪贴板始终关闭。</p>
+<div id="trustList"></div><label>允许哪台设备连接本机<select id="controller"></select></label>
+<label>共享显示器<select id="display"></select></label><label>最高权限<select id="ceiling"><option value="view">仅查看</option><option value="control">查看及键鼠控制</option></select></label>
+<div class="actions"><button id="trust">授权此设备</button><button id="pause">停止本机全部免确认访问</button></div></section>
 </section><p id="message" role="status" aria-live="polite"></p></body></html>`

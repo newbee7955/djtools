@@ -29,6 +29,7 @@ export const MAX_INPUT_PAYLOAD_BYTES = 4096
 
 export type RemoteAssistSignalType =
   | 'register'
+  | 'account-lease-revoked'
   | 'registered'
   | 'challenge'
   | 'turn-refresh'
@@ -49,11 +50,13 @@ export interface RemoteAssistSignalEnvelope {
   to?: string
   timestamp: number
   payload?: any
+  verifiedPeerKey?: string // attached only after the signaling client verifies the signed envelope
   sig?: string
 }
 
 const VALID_SIGNAL_TYPES = new Set<RemoteAssistSignalType>([
   'register',
+  'account-lease-revoked',
   'registered',
   'challenge',
   'turn-refresh',

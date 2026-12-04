@@ -129,8 +129,11 @@ test('PostgreSQL account lifecycle and device presence', { skip: !database && 's
   await db.query('UPDATE ra_accounts SET disabled_at=now() WHERE email=$1',[b])
   assert.equal((await request('me', undefined, bob)).status, 401)
   await db.query('UPDATE ra_accounts SET disabled_at=NULL WHERE email=$1',[b])
-  assert.equal((await request('logout', {}, bob)).status, 200)
+  // Re-enabling the account must never revive the former bearer.
   assert.equal((await request('me', undefined, bob)).status, 401)
+  const fresh=(await request('login',{email:a,password:password+'x'})).data.token
+  assert.equal((await request('logout',{},fresh)).status,200)
+  assert.equal((await request('me',undefined,fresh)).status,401)
   const seen = (await db.query('SELECT action,outcome FROM ra_audit')).rows
   assert.ok(seen.some(x => x.action === 'login' && x.outcome === 'denied'))
   assert.ok(seen.some(x => x.action === 'reset.complete' && x.outcome === 'ok'))

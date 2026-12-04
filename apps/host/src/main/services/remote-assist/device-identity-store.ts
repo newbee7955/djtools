@@ -3,6 +3,7 @@
  * 基于 Ed25519 密钥对生成确定性 9 位设备代码，并使用 Electron safeStorage 加密保护私钥
  */
 
+import { validGrant, type LocalAccountGrant } from './account-access.ts'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -41,6 +42,7 @@ interface StoredIdentityPayload {
   encryptedPrivateKey: string
   privateKeyProtected?: boolean
   signalingUrl?: string
+  protectedLocalGrants?: string
   protectedAccountSession?: string
   protectedSignalingUrl?: string
   safetyCode?: string
@@ -224,6 +226,20 @@ export class DeviceIdentityStore {
     this.writeStoredPayload({ ...payload, protectedAccountSession: undefined })
   }
 
+  public getLocalAccountGrants(origin: string): LocalAccountGrant[] {
+    const cipher = this.readStoredPayload()?.protectedLocalGrants
+    if (!cipher) return []
+    const data = JSON.parse(this.requireAccountEncryption().decryptString(Buffer.from(cipher, 'base64')))
+    if (data.origin !== origin) return []
+    if (!Array.isArray(data.grants) || !data.grants.every((g:any)=>validGrant(g) && typeof (g as LocalAccountGrant).displayId==='string' && (g as LocalAccountGrant).displayId)) throw new Error('本机设备授权无效')
+    return data.grants
+  }
+  public setLocalAccountGrants(origin: string, grants: LocalAccountGrant[]): void {
+    const payload=this.readStoredPayload()
+    if (!payload) throw new Error('本机设备身份尚未建立')
+    this.writeStoredPayload({...payload, protectedLocalGrants:this.requireAccountEncryption().encryptString(JSON.stringify({origin,grants})).toString('base64')})
+  }
+
   public getSafetyCode(): string {
     if (!this.code || this.code.expires <= this.now()) return this.refreshSafetyCode()
     return this.code.value
@@ -337,6 +353,7 @@ export class DeviceIdentityStore {
         signalingUrl: stored?.signalingUrl,
         protectedSignalingUrl: stored?.protectedSignalingUrl,
         protectedAccountSession: stored?.protectedAccountSession,
+        protectedLocalGrants: stored?.protectedLocalGrants,
         preferredFps: stored?.preferredFps
       })
     }

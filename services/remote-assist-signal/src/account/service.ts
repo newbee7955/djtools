@@ -5,12 +5,14 @@ import type { Pool, PoolClient } from 'pg'
 import { deriveDeviceCodeFromPublicKey, normalizeDeviceCode } from '../identity.ts'
 import { loginBucket, networkPrefix, weakPassword } from './security.ts'
 import { verifyProof } from '../wire-auth.ts'
+import { accessRoute, ACCESS_ROUTES } from './access.ts'
+import { LeaseNotifications, type Revocation } from './lease-notifications.ts'
 
 type Purpose = 'register' | 'reset'
 type Db = Pick<PoolClient, 'query'>
 type Input = Record<string, unknown>
-type Session = { id: string, email: string, token_hash: string, device_key: string | null }
-export type Presence = (code: string) => { publicKey?: string, lastSeenAt: number } | undefined
+export type Session = { id: string, email: string, token_hash: string, device_key: string | null }
+export type Presence = (code: string) => { publicKey?: string, connectionId?: string, lastSeenAt: number } | undefined
 export interface AccountOptions {
   db: Pool
   secret: Buffer
@@ -47,25 +49,34 @@ export const MEMBER_ROUTES = new Set(['GET me','POST logout','POST devices/chall
 export class AccountService {
   readonly options: AccountOptions
   private dummyHash = ''
+  private notifications?: LeaseNotifications
   private sweep?: NodeJS.Timeout
   constructor(options: AccountOptions) {
     if (options.secret.length < 32) throw Error('ACCOUNT_SECRET must contain at least 32 bytes')
     this.options = options
   }
-  async start() {
+  async start(onRevoke?: (revocation: Revocation) => void) {
     const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8')
     await this.transaction(async db => {
       await db.query('SELECT pg_advisory_xact_lock(542661834)')
       await db.query(schema)
     })
     this.dummyHash = await hash(opaque(), passwordOptions)
+    if (onRevoke) {
+      this.notifications = new LeaseNotifications(this.options.db,onRevoke)
+      await this.notifications.start()
+    }
     this.sweep = setInterval(() => this.prune().catch(() => console.warn('[accounts] expired-record cleanup failed')), 15 * 60_000)
     this.sweep.unref()
   }
-  stop() { clearInterval(this.sweep) }
+  stop() { clearInterval(this.sweep); this.notifications?.stop() }
+  async disconnected(connectionId: string) {
+    await this.options.db.query('DELETE FROM ra_leases WHERE controller_connection=$1 OR target_connection=$1',[connectionId])
+  }
   private async prune() {
     await this.transaction(async db => {
       await db.query("DELETE FROM ra_login_failures WHERE last_failure < now()-interval '24 hours'")
+      await db.query("DELETE FROM ra_leases WHERE LEAST(controller_until,target_until)<=clock_timestamp()")
       for (const table of ['ra_challenges', 'ra_sessions', 'ra_email_codes', 'ra_limits']) {
         await db.query('DELETE FROM ' + table + ' WHERE expires_at <= now()')
       }
@@ -98,7 +109,7 @@ export class AccountService {
       [id ?? null, action, outcome, actor ?? null, subject ?? null])
   }
   async dispatch(route: string, body: Input, bearer: string, ip: string, presence: Presence): Promise<unknown> {
-    if (!PUBLIC_ROUTES.has(route) && !MEMBER_ROUTES.has(route)) deny(404, 'NOT_FOUND')
+    if (!PUBLIC_ROUTES.has(route) && !MEMBER_ROUTES.has(route) && !ACCESS_ROUTES.has(route)) deny(404, 'NOT_FOUND')
     const action = route.split(' ')[1].replaceAll('/', '.')
     let email: string | undefined
     let accountId: string | undefined
@@ -115,9 +126,14 @@ export class AccountService {
       if (!/^[A-Za-z0-9_-]{43}$/.test(bearer)) deny(401, 'UNAUTHORIZED')
       const tokenHash = digest(bearer)
       return await this.transaction(async db => {
-        const session = await this.auth(db, tokenHash)
+        const session = await this.auth(db, tokenHash,['POST logout','POST devices/bind','POST devices/challenge'].includes(route))
         email = session.email
         accountId = session.id
+        if (ACCESS_ROUTES.has(route)) {
+          const result = await accessRoute(db,route,body,session,presence)
+          if (route !== 'GET grants' && route !== 'POST leases/check') await this.audit(db,action,'ok',session.id,email)
+          return result
+        }
         if (route === 'GET me') return { email }
         if (route === 'POST logout') {
           await db.query('DELETE FROM ra_sessions WHERE token_hash=$1', [tokenHash])
@@ -146,9 +162,10 @@ export class AccountService {
       throw e
     }
   }
-  async auth(db: Db, tokenHash: string): Promise<Session> {
+  async auth(db: Db, tokenHash: string, exclusive=false): Promise<Session> {
     const row = (await db.query(`SELECT a.id,a.email,s.token_hash,s.device_key FROM ra_sessions s JOIN ra_accounts a ON a.id=s.account_id
-      WHERE s.token_hash=$1 AND s.expires_at>now() AND a.disabled_at IS NULL FOR SHARE OF a FOR UPDATE OF s`, [tokenHash])).rows[0]
+      WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND a.disabled_at IS NULL
+      FOR SHARE OF a FOR ${exclusive?'UPDATE':'SHARE'} OF s`, [tokenHash])).rows[0]
     if (!row) return deny(401, 'UNAUTHORIZED')
     return row
   }
