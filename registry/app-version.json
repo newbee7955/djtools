@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.0/djtools-Setup-1.4.0.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.1/djtools-Setup-1.4.1.exe"
   ],
-  "version": "1.4.0",
+  "version": "1.4.1",
   "releaseDate": "2026-12-05",
   "productName": "豆角工具箱",
-  "changelog": "新增邮箱验证、账号登录与自有设备绑定。可在本机为指定控制设备授权，随时暂停、撤销或解绑；临时配对仍可用。\n远程协助插件升级至 1.2.0。配套信令服务增加账号管理、撤销审计和公开注册保护。账号功能需要服务端配置数据库及邮件投递。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.0/djtools-Setup-1.4.0.exe",
-  "size": 180856744,
-  "sha256": "d10beb4a051ed0034686c64c3ca2d83725a2925899f34775b28765b184b4b49c",
-  "signature": "UOgb8uP+vhMsbE0nt/PsUQ4boRVRzv22OvsTmhfhLfgnkIkW9llxm1YVemrw9zU0S3Ol62EuCzpaoNlLj5T7Aw=="
+  "changelog": "修复远程协助在工具箱启动期间可能不显示首个确认窗口的问题。电脑已有请求或会话时会立即回复忙碌，免确认连接不可用时会回复拒绝。配合安卓 0.12.0 可在手机上看到对应原因。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.1/djtools-Setup-1.4.1.exe",
+  "size": 180856807,
+  "sha256": "08fe9fdb747a5340b07278c2d401c33fffe47808fce13de02633d664f2e3c62d",
+  "signature": "MvsMzv0Ln/ep7lUB3o7UqfpfLai1Htef1LxXNPxrtuUBvciGyNdZMkXV2mgx/1uKkjT+N3OQNQSKeTTrc0nyCw=="
 }
