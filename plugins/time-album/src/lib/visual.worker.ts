@@ -16,15 +16,16 @@ async function load() {
 // Serialize calls into the WASM runtime. The UI dispatches one background photo at a time.
 let chain = Promise.resolve()
 self.onmessage = ({ data: { id, input } }) => {
+  const loading = (engine ??= load())
   chain = chain.then(async () => {
     try {
-      const model = await (engine ??= load())
+      const model = await loading
       const output = typeof input === 'string' ? await model.embedText(input) : await model.embedImage(input)
       const vector = output.embeddings[0].floatEmbedding
       if (!vector?.length || !vector.every(Number.isFinite)) throw Error('特征提取失败')
       self.postMessage({ id, vector: new Float32Array(vector) })
     } catch (err) {
-      engine = undefined
+      if (loading === engine) engine = undefined
       self.postMessage({ id, error: String(err) })
     }
   })

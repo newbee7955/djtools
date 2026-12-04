@@ -5,13 +5,22 @@ import { createThumbnail } from './thumbnail-cache'
 async function createEngine() {
   const { createWorker } = await import('tesseract.js')
   const root = new URL('/album-assets/', location.href).href
-  return createWorker('chi_sim+eng', 1, {
-    workerPath: root + 'ocr-worker.js',
-    workerBlobURL: false,
-    corePath: root + 'tesseract-core-simd-lstm.wasm.js',
-    langPath: root.slice(0, -1),
-    cacheMethod: 'none',
-    errorHandler: (err) => console.warn('本地识字失败', err)
+  // Tesseract 7 does not reject its initialization promise on a language
+  // download failure. Settle cancellation here before creating the worker.
+  // One request prepares both files in the host. Tesseract then reads them
+  // locally by language code, including on older hosts with bundled assets.
+  const response = await fetch(root + 'chi_sim.traineddata.gz')
+  if (!response.ok) throw Error('识字模型未就绪，请在「应用设置 → 相册模型」继续下载或导入离线包')
+  await response.body?.cancel()
+  return new Promise<Awaited<ReturnType<typeof createWorker>>>((resolve, reject) => {
+    createWorker('chi_sim+eng', 1, {
+      workerPath: root + 'ocr-worker.js',
+      workerBlobURL: false,
+      corePath: root + 'tesseract-core-simd-lstm.wasm.js',
+      langPath: root.slice(0, -1),
+      cacheMethod: 'none',
+      errorHandler: reject
+    }).then(resolve, reject)
   })
 }
 let engine: ReturnType<typeof createEngine> | undefined, idle: number

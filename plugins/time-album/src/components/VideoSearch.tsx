@@ -106,6 +106,7 @@ export function VideoSearch({ scope }: { scope: string }) {
         }
       } catch (err) {
         if (active.current) fail(file.name + ' · ' + String(err))
+        if (String(err).includes('搜图模型未就绪')) break
       } finally {
         video.removeAttribute('src')
         video.load()

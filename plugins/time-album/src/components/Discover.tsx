@@ -68,7 +68,6 @@ export function Discover(props: Library & { open: DiscoveryPanel | null }) {
     setBusy(true)
     setError('')
     setQuery(undefined)
-    if (ref || file || parseFilters(input.trim(), people).text) index.run(true)
     try {
       let vector: Float32Array | undefined
       let text: string | undefined
@@ -87,7 +86,10 @@ export function Discover(props: Library & { open: DiscoveryPanel | null }) {
         const visual = parseFilters(text, people).text
         if (visual) vector = await embed(visual)
       }
-      if (token.current === current) setQuery({ label, text, vector, refId: ref?.id })
+      if (token.current === current) {
+        if (vector) index.run(true)
+        setQuery({ label, text, vector, refId: ref?.id })
+      }
     } catch (e) {
       if (token.current === current) setError(String(e))
     } finally {

@@ -17,6 +17,7 @@ test(
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     const requests = []
+    let ocrReady = false
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       if (url.pathname === '/album-assets/model-status.json') return route.fulfill({ json: [
@@ -24,6 +25,14 @@ test(
         { id:'ocr', name:'照片文字识别', ready:false, busy:false, total:4671641, bytes:0 }
       ] })
       if (url.pathname.startsWith('/album-assets/')) requests.push(url.pathname)
+      if (url.pathname.endsWith('.traineddata.gz') && !ocrReady) return route.fulfill({ status: 503, body: 'canceled' })
+      if (ocrReady && url.pathname.startsWith('/album-assets/')) {
+        const name = url.pathname.split('/').pop()
+        const file = name === 'ocr-worker.js' ? 'tesseract.js/dist/worker.min.js' :
+          name.endsWith('.traineddata.gz') ? '@tesseract.js-data/' + name.split('.')[0] + '/4.0.0_best_int/' + name :
+          'tesseract.js-core/' + name
+        return route.fulfill({ path:fileURLToPath(new URL('../../../node_modules/' + file, import.meta.url)) })
+      }
       if (url.hostname !== 'album.test' || url.pathname.startsWith('/album-assets/')) return route.abort()
       const asset = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
       return route.fulfill({ path: fileURLToPath(new URL('../dist/' + asset, import.meta.url)) })
@@ -82,6 +91,14 @@ test(
     await page.getByText('选择视频', { exact: true }).waitFor()
     await go('智能搜图')
     assert.equal(await page.getByPlaceholder(/描述画面/).inputValue(), '海边')
+    await go('智能整理')
+    await page.getByText('照片文字', { exact: true }).click()
+    await page.getByRole('button', { name: '开始识字', exact: true }).click()
+    await page.getByText(/任务已暂停.*识字模型未就绪/).waitFor()
+    assert.ok(requests.some(name => name.endsWith('.traineddata.gz')))
+    ocrReady = true
+    await page.getByRole('button', { name: '开始识字', exact: true }).click()
+    await page.getByText(/已处理 1 \/ 1 张/).waitFor({timeout:10000})
     await go('人物')
     assert.equal(await page.locator('.discover').count(), 0)
     await go('时间轴')
