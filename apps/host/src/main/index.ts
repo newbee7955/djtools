@@ -151,28 +151,12 @@ app.whenReady().then(async () => {
   const {upgradeInstalledBundles}=await import('./plugins/bundled-install')
   await upgradeInstalledBundles()
 
-  mainWindow = createWindow()
-  mainWindowHasOpened = true
-
-  // 3. 初始化全局屏幕截图服务 (注册全局快捷键 Alt+Shift+A 与 Ctrl+Alt+A)
-  const { ScreenshotService } = await import('./services/screenshot-service')
-  ScreenshotService.getInstance().init(mainWindow)
-  await startAiToolsRuntime()
-
-  // 3.1 初始化录屏服务窗口守卫
-  const { ScreenRecordingService } = await import('./services/screen-recording-service')
-  ScreenRecordingService.getInstance().init(mainWindow)
-
-  // 4. 初始化系统托盘（支持点击/双击唤醒及右键退出菜单）
-  AppTrayManager.getInstance().init(mainWindow)
-
-  // 4.1 注册远程协助紧急断开全局快捷键 CommandOrControl+Alt+Shift+Esc
+  // 先接好宿主授权与紧急断开，再让插件桥或页面使用远程协助。
   globalShortcut.register('CommandOrControl+Alt+Shift+Esc', async () => {
     const { RemoteAssistService } = await import('./services/remote-assist/remote-assist-service')
     await RemoteAssistService.getInstance().disconnect('emergency-shortcut')
   })
 
-  // 4.2 监听远程协助会话状态，联动悬浮条、托盘与会话窗口
   const { RemoteAssistService } = await import('./services/remote-assist/remote-assist-service')
   const { RemoteControlIndicator } = await import('./container/remote-control-indicator')
   const { RemoteAssistSessionWindow } = await import('./container/remote-assist-session-window')
@@ -255,6 +239,16 @@ app.whenReady().then(async () => {
       } catch {}
     }
   })
+
+  mainWindow = createWindow()
+  mainWindowHasOpened = true
+  AppTrayManager.getInstance().init(mainWindow)
+
+  const { ScreenshotService } = await import('./services/screenshot-service')
+  ScreenshotService.getInstance().init(mainWindow)
+  await startAiToolsRuntime()
+  const { ScreenRecordingService } = await import('./services/screen-recording-service')
+  ScreenRecordingService.getInstance().init(mainWindow)
 
   // 5. 启动主程序静默更新检测（延时 4 秒，不阻塞首屏）
   const { AppUpdateService } = await import('./services/app-update-service')

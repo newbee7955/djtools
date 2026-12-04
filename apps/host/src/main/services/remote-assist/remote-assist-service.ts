@@ -381,7 +381,7 @@ export class RemoteAssistService {
 
   private async acceptTrustedRequest(envelope:RemoteAssistSignalEnvelope) {
     const {accountLeaseId:leaseId,sessionId,permission}=envelope.payload
-    const decline=()=>this.signalingClient.sendSignal('session-response',envelope.from,{sessionId,accepted:false})
+    const decline=()=>this.signalingClient.sendSignal('session-response',envelope.from,{sessionId,accepted:false,reason:'trusted-unavailable'})
     if (!validAccessId(leaseId) || !['view','control'].includes(permission) || !envelope.verifiedPeerKey || this.accountRun) {decline();return}
     let run:AccountRun|undefined
     try {
@@ -617,7 +617,7 @@ export class RemoteAssistService {
     const { sessionId, fromDeviceCode } = pending
     const deny = () => {
       this.clearConsentTimeout()
-      this.signalingClient.sendSignal('session-response', fromDeviceCode, { sessionId, accepted: false })
+      this.signalingClient.sendSignal('session-response', fromDeviceCode, { sessionId, accepted: false, ...(run ? {reason:'trusted-unavailable'} : {}) })
       this.pendingRequest = null
       this.setState('idle', { sessionId: '', peerDeviceCode: '' })
     }
@@ -822,7 +822,8 @@ export class RemoteAssistService {
   }
 
   private handleIncomingSignal(envelope: RemoteAssistSignalEnvelope): void {
-    if (this.disconnecting || !this.leaseStillLive()) return
+    const unavailable = this.disconnecting || !this.leaseStillLive()
+    if (unavailable && envelope.type !== 'session-request') return
     switch (envelope.type) {
       case 'account-lease-revoked': {
         const run=this.accountRun
@@ -830,7 +831,6 @@ export class RemoteAssistService {
         return
       }
       case 'session-request': {
-        if (this.state.phase !== 'idle' || this.approving) return
         const payload = envelope.payload || {}
         const { sessionId, nonce, timestamp } = payload
         if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(sessionId) ||
@@ -839,6 +839,13 @@ export class RemoteAssistService {
         // 来源设备代码必须为合法 9 位数字，杜绝将任意字符串当作设备标识透传
         if (!isValidDeviceCode(envelope.from)) {
           console.warn('[Security] 拒绝来源非法的协助请求:', envelope.from)
+          return
+        }
+        if (unavailable || this.state.phase !== 'idle' || this.approving) {
+          // A repeated request for the occupied session must not cancel its original consent or handshake.
+          if (sessionId !== this.state.sessionId || !this.isFromCurrentPeer(envelope)) {
+            this.signalingClient.sendSignal('session-response', envelope.from, { sessionId, accepted: false, reason: 'peer-busy' })
+          }
           return
         }
 

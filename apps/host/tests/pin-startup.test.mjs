@@ -22,7 +22,7 @@ const [mainCode, pinCode, shelfCode, pluginViewCode, preloadCode] = await Promis
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
-function harness({ migrateStorage = () => {}, shelfEnabled = true } = {}) {
+function harness({ migrateStorage = () => {}, shelfEnabled = true, assist, onPluginBridge = () => {}, onConsent = async () => null } = {}) {
   const handlers = new Map(), shortcuts = new Map(), windows = [], shellLoads = [], intervals = new Set()
   let clipboardImage = null, readyTask, finishRuntime, quitting = false
   const runtimeStarted = new Promise((resolve) => { finishRuntime = resolve })
@@ -101,14 +101,14 @@ function harness({ migrateStorage = () => {}, shelfEnabled = true } = {}) {
       getDisplayNearestPoint: () => ({ scaleFactor: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
   }
   const singleton = (instance) => ({ getInstance: () => instance })
-  const tray = { getTrayIconPath: () => '/icon.png', init() {}, destroy() {}, getIsQuitting: () => quitting, setQuitting: (value) => { quitting = value } }
+  const tray = { getTrayIconPath: () => '/icon.png', showWindow() {}, init() {}, destroy() {}, getIsQuitting: () => quitting, setQuitting: (value) => { quitting = value } }
   const noop = () => {}
   const modules = {
     '../plugins/plugin-manager': { PluginManager: singleton({ isPluginAvailable: id => id === 'drop-shelf' && shelfEnabled }) },
     '../ipc/file-grants': {},
     './shelf-zip.ts': {},
     '../services/system-clipboard.ts': {systemClipboard: () => electron.clipboard},
-    './container/remote-consent': {cancelRemoteConsent: noop},
+    './container/remote-consent': {cancelRemoteConsent: noop, requestRemoteConsent: onConsent},
     electron,
     'electron-log': { default: { initialize() {}, functions: {} } },
     '@electron-toolkit/utils': { is: { dev: false } },
@@ -119,14 +119,14 @@ function harness({ migrateStorage = () => {}, shelfEnabled = true } = {}) {
     './security': { setupSecurityGuards: noop },
     '../security': { setupSecurityGuards: noop },
     './ipc/host-api': { registerHostIpc: noop },
-    './ipc/bridge': { registerPluginIpcBridge: noop },
+    './ipc/bridge': { registerPluginIpcBridge: onPluginBridge },
     './network/proxy-manager': { ProxyManager: singleton({ async init() {} }) },
     './tray': { AppTrayManager: singleton(tray) },
     './mcp/host-ipc': { registerAiToolsIpc: noop, startAiToolsRuntime: () => runtimeStarted, async stopAiToolsRuntime() {} },
     './services/clipboard-service': { ClipboardHistoryService: { async shutdown() {} } },
     './services/screenshot-service': { ScreenshotService: singleton({ init() {}, unregisterGlobalShortcuts() {} }) },
     './services/screen-recording-service': { ScreenRecordingService: singleton({ init() {}, shutdown() {} }) },
-    './services/remote-assist/remote-assist-service': { RemoteAssistService: singleton({ setAccountIndicator() {}, onEvent() {}, async disconnect() {} }) },
+    './services/remote-assist/remote-assist-service': { RemoteAssistService: singleton(assist ?? { setAccountIndicator() {}, onEvent() {}, async disconnect() {} }) },
     './container/remote-control-indicator': { RemoteControlIndicator: singleton({ hide() {} }) },
     './container/remote-assist-session-window': { RemoteAssistSessionWindow: class {} },
     './services/app-update-service': { AppUpdateService: singleton({ startAutoCheck() {} }) }
@@ -237,6 +237,29 @@ test('closing the only migration window keeps startup alive until the main windo
   assert.equal(h.shellLoads.length, 1)
   h.app.emit('window-all-closed')
   assert.equal(quitCalls, 1)
+})
+
+test('the first request after plugin startup reaches native consent while the AI runtime is still starting', async () => {
+  const events = new EventEmitter(), prompts = [], decisions = []
+  let indicator
+  const h = harness({
+    assist: {
+      onEvent: listener => events.on('event', listener),
+      setAccountIndicator: callback => { indicator = callback },
+      respondToSession: (...args) => decisions.push(args)
+    },
+    onPluginBridge: () => queueMicrotask(() => events.emit('event', {
+      type: 'incoming-request', requestId: 'early', fromDeviceCode: '222 333 444', fromDisplayName: 'Android', permission: 'view'
+    })),
+    onConsent: async (parent, req) => { prompts.push({ parent, req }); return null }
+  })
+  await flush()
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].parent, h.windows[0])
+  assert.equal(prompts[0].req.shareDisplay, true)
+  assert.deepEqual(decisions, [['early', 'deny', undefined]])
+  assert.equal(typeof indicator, 'function')
+  await h.completeStartup()
 })
 
 test('clipboard pin IPC is callable before the shell loads and while AI startup is pending', async () => {

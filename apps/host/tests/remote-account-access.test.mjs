@@ -38,6 +38,8 @@ test('account requests never fall back to manual when local grant missing, key m
  await tick()
  assert.equal(h.prompts(),0,kind);assert.equal(h.service.getState().phase,'idle',kind)
  assert.equal(h.ws.sentMessages.some(m=>m.type==='session-response'&&m.payload.accepted),false)
+ assert.deepEqual(h.ws.sentMessages.find(m=>m.type==='session-response')?.payload,
+   {sessionId:h.sessionId,accepted:false,reason:'trusted-unavailable'},kind)
  h.close()
  }
 })
