@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.5/djtools-Setup-1.4.5.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.6/djtools-Setup-1.4.6.exe"
   ],
-  "version": "1.4.5",
+  "version": "1.4.6",
   "releaseDate": "2026-12-05",
   "productName": "豆角工具箱",
-  "changelog": "远程协助修复通过向日葵、ToDesk 等远程桌面操作本机时点击「账号与设备」弹窗不可见的问题：改为仅在本机作为豆角远程协助被控端共享屏幕期间开启防捕获保护，空闲或作为控制端时保持正常显示。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.5/djtools-Setup-1.4.5.exe",
-  "size": 180861784,
-  "sha256": "40a9b88a888d01607e7d3f7f2c4f4e40485cef58044361eef643eb2aafa73f8a",
-  "signature": "gi0gQXRyxOXtIcoQdhI4Q93y7KoXkhU88vKi8JJQR7uvb5D3nZfFNVZ1cUyg53Aj/QRky7Qt/tTLMutgr6xSDA=="
+  "changelog": "1. 时光相册升级至 v1.8.0：人脸识别全面替换为 InsightFace ONNX（SCRFD + ArcFace 512 维特征）与余弦图聚类算法，根治同一人物分裂问题；新增照片右键菜单（复制图片/文件名/路径、在文件夹中显示、重命名、移入回收站删除、找相似、从当前张放映）。2. 远程协助修复电脑端输入焦点击活问题，支持手机端中英文实时输入；修复主窗口最小化/隐藏或切换插件时入站协助同意弹窗不可见导致手机提示“电脑未应答”的问题。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.6/djtools-Setup-1.4.6.exe",
+  "size": 151248948,
+  "sha256": "0edee10cf1d297a6d4bd8f9bd35c6bc1a3b4a40f35b378a2cfa6c9dacaa29aac",
+  "signature": "2wpzpn+xBrnsrKj4asqauKdpKDWUEzvo/L5u7KivR+u0KitAIxQiIKDdb6vpowSksybX6YFc2uhqLUJryYASBA=="
 }
