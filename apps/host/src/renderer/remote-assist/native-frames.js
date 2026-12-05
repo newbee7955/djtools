@@ -8,6 +8,7 @@ export async function openNativeCapture(api, initial, onLost, {
   const track = makeTrack()
   const writer = track.writable.getWriter()
   let profile = initial, waiter, stopped = false, lastTimestamp, lastCursor
+  let pendingRefresh = false, lastRefresh = -Infinity
   let actual = {capturePath:'dxgi',captureDropped:0}
   function stop() {
     if (stopped) return
@@ -19,7 +20,9 @@ export async function openNativeCapture(api, initial, onLost, {
   }
   async function next() {
     const requested = profile
-    const packet = await api.readDxgiFrame(requested)
+    const refresh = pendingRefresh
+    pendingRefresh = false
+    const packet = await api.readDxgiFrame(refresh ? {...requested,refresh:true} : requested)
     if (!packet || stopped) throw new Error('capture stopped')
     actual.captureDropped += packet.dropped || 0
     if (packet.cursor !== lastCursor && Object.hasOwn(shapes, packet.cursor)) {
@@ -44,7 +47,10 @@ export async function openNativeCapture(api, initial, onLost, {
     try { while (!stopped) await next() }
     catch { if (!stopped) { stop(); onLost() } }
   },0)
-  return {track,stop,settings:()=>({...actual}), configure: nextProfile => {
+  return {track,stop,settings:()=>({...actual}), requestFrame() {
+    const now = performance.now()
+    if (!stopped && now-lastRefresh >= 900) { pendingRefresh = true; lastRefresh = now }
+  }, configure: nextProfile => {
     if (stopped) return Promise.reject(new Error('native track ended'))
     if (profile.width===nextProfile.width && profile.height===nextProfile.height && profile.fps===nextProfile.fps) return Promise.resolve(actual)
     waiter?.reject(new Error('capture settings superseded'))

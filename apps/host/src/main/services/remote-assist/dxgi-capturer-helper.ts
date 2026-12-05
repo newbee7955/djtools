@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const directory = typeof __dirname === 'string' ? __dirname : path.dirname(fileURLToPath(import.meta.url))
 const MAGIC = 0x32474a44
 const HEADER = 32
-export interface CaptureProfile {width:number; height:number; fps:number}
+export interface CaptureProfile {width:number; height:number; fps:number; refresh?:boolean}
 export interface NativeFrame {width:number; height:number; dropped:number; cursor:number; timestamp:number; pixels:Uint8Array}
 interface Pending {resolve:(frame: NativeFrame)=>void; reject:(error:Error)=>void; timer:ReturnType<typeof setTimeout>}
 
@@ -51,7 +51,7 @@ export class DxgiCapturerHelper {
     const {width,height,fps} = profile
     if (![width,height].every(n=>Number.isInteger(n) && n >= 0 && n <= 8192) ||
         ![15,30,60].includes(fps)) throw new Error('invalid capture profile')
-    return this.command(['FRAME',this.token,width,height,fps].join(' '),false)
+    return this.command(['FRAME',this.token,width,height,fps,...(profile.refresh===true?['refresh']:[])].join(' '),false)
   }
 
   private command(line:string, hello:boolean):Promise<NativeFrame> {

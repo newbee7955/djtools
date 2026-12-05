@@ -26,7 +26,7 @@ export interface SessionWindowOptions {
   transferPolicy?: TransferPolicy
   outgoingTransferPolicy?: TransferPolicy
   service: RemoteAssistService
-  onDestroy?: () => void
+  onDestroy?: (window:RemoteAssistSessionWindow) => void
 }
 
 /**
@@ -152,7 +152,7 @@ export class RemoteAssistSessionWindow {
     if (!isController) {
       this.options.service.setInputDisplay(grant?.point ?? null)
       const revoked = (_event: unknown, display:Electron.Display) => {
-        if (String(display.id) !== id) return
+        if (!this.ownsSession() || this.isDestroyed || String(display.id) !== id) return
         this.cleanupDisplay?.()
         this.options.service.setInputDisplay(null)
         void this.dxgiCapturer?.stop()
@@ -171,12 +171,13 @@ export class RemoteAssistSessionWindow {
     const loaded = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
       ? this.window.loadURL(new URL(page,process.env.ELECTRON_RENDERER_URL).href)
       : this.window.loadFile(path.join(__dirname,'../renderer',page))
-    void loaded.catch(() => { if (!this.isDestroyed) void this.options.service.disconnect('session-ui-failed') })
+    void loaded.catch(() => { if (!this.isDestroyed && this.ownsSession()) void this.options.service.disconnect('session-ui-failed') })
 
     this.window.on('closed', () => {
+      if (this.isDestroyed) return
       this.window = null
       this.destroy()
-      void this.options.service.disconnect('window-closed')
+      if (this.ownsSession()) void this.options.service.disconnect('window-closed')
     })
   }
 
@@ -193,8 +194,10 @@ export class RemoteAssistSessionWindow {
     return resolveDisplayGrant(this.options.approvedDisplayId,screen.getAllDisplays(),p=>screen.dipToScreenPoint(p))
   }
 
+  private ownsSession():boolean { return this.options.service.getState().sessionId === this.options.sessionId }
+
   private isFromThisWindow(event: {sender:Electron.WebContents; senderFrame:Electron.WebFrameMain | null}): boolean {
-    return Boolean(this.window && !this.window.isDestroyed() && event.sender === this.window.webContents &&
+    return Boolean(!this.isDestroyed && this.ownsSession() && this.window && !this.window.isDestroyed() && event.sender === this.window.webContents &&
       event.senderFrame && event.senderFrame === this.window.webContents.mainFrame)
   }
 
@@ -416,7 +419,7 @@ export class RemoteAssistSessionWindow {
     if (this.isDestroyed) return
     this.isDestroyed = true
 
-    this.options.onDestroy?.()
+    this.options.onDestroy?.(this)
     this.unsubKeyboard?.()
     this.unsubKeyboard = undefined
 
@@ -435,7 +438,8 @@ export class RemoteAssistSessionWindow {
       this.unsubTransfer = null
     }
     if (this.transferSession) {
-      TransferService.getInstance().detach()
+      const transfers=TransferService.getInstance()
+      if (transfers.getSession()===this.transferSession) transfers.detach()
       this.transferSession = null
       this.transferAttachedSessionId = null
     }
@@ -443,7 +447,7 @@ export class RemoteAssistSessionWindow {
 
     this.cleanupDisplay?.()
     this.stopWatchingScreens?.()
-    if (this.options.role === 'controlled') this.options.service.setInputDisplay(null)
+    if (this.options.role === 'controlled' && this.ownsSession()) this.options.service.setInputDisplay(null)
     void this.dxgiCapturer?.stop()
 
     if (this.window && !this.window.isDestroyed()) {

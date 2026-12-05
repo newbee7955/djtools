@@ -3,6 +3,44 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 const read = (relativeUrl) => readFile(new URL(relativeUrl, import.meta.url), 'utf8')
+test('retired window close events cannot end a replacement session or clear its input display', async()=>{
+  const {default:ts}=await import('typescript')
+  const {runInNewContext}=await import('node:vm')
+  const {EventEmitter}=await import('node:events')
+  const {default:path}=await import('node:path')
+  const {default:fs}=await import('node:fs')
+  let win, current='first'
+  const ended=[], displays=[]
+  class Window extends EventEmitter {
+    webContents=Object.assign(new EventEmitter(),{setWindowOpenHandler(){},ipc:{handle(){}}})
+    constructor(){super();win=this}
+    loadFile(){return Promise.resolve()}
+    isDestroyed(){return false}
+    destroy(){} // Electron may dispatch 'closed' after the initiator returns.
+  }
+  const electron={BrowserWindow:Window,app:{isPackaged:true},screen:Object.assign(new EventEmitter(),{getAllDisplays:()=>[]}),ipcMain:new EventEmitter()}
+  const modules={electron,'node:path':path,path,fs,'node:fs':fs}
+  const exp={}
+  runInNewContext(ts.transpileModule(await read('../src/main/container/remote-assist-session-window.ts'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}
+  }).outputText,{exports:exp,__dirname:'.',process,console,require:id=>modules[id]??{
+    DisplayMediaController:class {register(){return ()=>{}}},
+    resolveDisplayGrant:()=>({displayId:'42',point:{x:1,y:2}}),
+    TransferService:{getInstance:()=>({onEvent:()=>()=>{}})}
+  }})
+  const service={getState:()=>({sessionId:current}),disconnect:reason=>{ended.push([current,reason])},
+    onWebRtcSignal:()=>()=>{},setInputDisplay:p=>displays.push(p),onKeyboardFocus:()=>()=>{}}
+  const open=id=>new exp.RemoteAssistSessionWindow({sessionId:id,service,role:'controlled',permission:'control',approvedDisplayId:'42'})
+  const first=open(current), old=win
+  current='second'
+  first.destroy()
+  open(current)
+  old.emit('closed')
+  assert.deepEqual(ended,[])
+  assert.ok(displays.every(Boolean))
+  win.emit('closed')
+  assert.deepEqual(ended,[['second','window-closed']])
+})
 const readSessionWindow = async () => {
   const ts = await read('../src/main/container/remote-assist-session-window.ts')
   const runtime = await read('../src/renderer/remote-assist/session.js')

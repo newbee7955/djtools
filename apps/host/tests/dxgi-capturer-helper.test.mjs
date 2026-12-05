@@ -7,6 +7,20 @@ import { DxgiCapturerHelper } from '../src/main/services/remote-assist/dxgi-capt
 
 const binary = fileURLToPath(new URL('../native/dxgi-screen-capturer/bin/doujiao-dxgi-capturer.exe',import.meta.url))
 const display = {x:-1000,y:500}
+test('static source emits one current sample through the private pipe when explicitly requested',async()=>{
+  const helper=new DxgiCapturerHelper({spawnHelper:()=>spawn(binary,['--synthetic-static'],{stdio:'pipe',windowsHide:true})})
+  const profile={width:64,height:36,fps:30}
+  try {
+    await helper.start(display)
+    const first=await helper.readFrame(profile)
+    assert.equal(first.width,64)
+    assert.equal((await helper.readFrame(profile)).width,0)
+    const fresh=await helper.readFrame({...profile,refresh:true})
+    assert.ok(fresh.timestamp>first.timestamp)
+    assert.deepEqual(first.pixels,fresh.pixels)
+    assert.equal((await helper.readFrame(profile)).width,0)
+  } finally {await helper.stop()}
+})
 test('packaged helper self-tests authentication, resizing and pointer-only updates without opening DXGI', () => {
   const r = spawnSync(binary,['--self-test'],{encoding:'utf8'})
   assert.equal(r.status,0,r.stderr)

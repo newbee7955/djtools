@@ -27,6 +27,40 @@ async function setup(leaseClock){
  return {service,ws,store,origin,id,local,data,account,incoming,sessionId,leaseId,grantId,changedCheck:fn=>{check=fn},lock:()=>{unlocked=false},removeDisplay:()=>{display=false},
   ended:()=>ending,stopped:()=>stopping,prompts:()=>prompts,close:()=>signalingClient.disconnect()}
 }
+test('a lost trusted acceptance is confirmed again only for the exact live lease, without starting another session',async()=>{
+ const h=await setup();h.store.setLocalAccountGrants(h.origin,[h.local])
+ let indications=0;h.service.setAccountIndicator(async()=>{indications++;return true})
+ const accepts=()=>h.ws.sentMessages.filter(m=>m.type==='session-response'&&m.payload.accepted).length
+ try{
+   h.incoming();await tick();assert.equal(accepts(),1)
+   h.incoming(peer,{nonce:'retry_1'});await tick();assert.equal(accepts(),2)
+   for(const payload of [{accountLeaseId:randomUUID()},{permission:'control'}])h.incoming(peer,{nonce:randomUUID(),...payload})
+   h.incoming(other,{nonce:randomUUID()});await tick();assert.equal(accepts(),2)
+   h.lock();h.incoming(peer,{nonce:'retry_after_lock'});await tick()
+   assert.equal(accepts(),2);assert.equal(indications,1)
+ }finally{await h.service.disconnect();h.close()}
+})
+test('a trusted reconnect during teardown can retry, and the old disconnect cannot end the new control session',async()=>{
+ const h=await setup(), permission='control'
+ h.store.setLocalAccountGrants(h.origin,[{...h.local,permission}])
+ const nextId='s_'+randomUUID(), nextLease=randomUUID()
+ const nextRequest=()=>h.incoming(peer,{sessionId:nextId,accountLeaseId:nextLease,permission,nonce:randomUUID()})
+ let current=h.sessionId
+ h.changedCheck(()=>({...h.data,permission,sessionId:current}))
+ try {
+   h.incoming(peer,{permission});await tick();assert.equal(h.service.getState().phase,'connecting')
+   const ended=h.service.disconnect()
+   current=nextId
+   nextRequest()
+   await ended;await tick()
+   assert.ok(h.ws.sentMessages.some(m=>m.type==='session-response' && m.payload.reason==='peer-finishing' && m.payload.accountLeaseId===nextLease))
+   nextRequest();await tick()
+   assert.ok(h.ws.sentMessages.some(m=>m.type==='session-response' && m.payload.accepted && m.payload.accountLeaseId===nextLease))
+   h.service.handleIncomingSignal({type:'disconnect',from:peer.deviceCode,verifiedPeerKey:peer.publicKey,payload:{sessionId:h.sessionId}})
+   assert.equal(h.service.getState().sessionId,nextId)
+   assert.equal(h.service.getState().phase,'connecting')
+ }finally{await h.service.disconnect();h.close()}
+})
 test('account requests never fall back to manual when local grant missing, key mismatched, display removed, or endpoint rejects',async()=>{
  for(const kind of ['missing','other','display','server','upgrade','lock']){
  const h=await setup()

@@ -200,8 +200,8 @@ app.whenReady().then(async () => {
           outgoingTransferPolicy: grant.outgoing,
           iceServers: RemoteAssistService.getInstance().getIceServers(),
           service: RemoteAssistService.getInstance(),
-          onDestroy: () => {
-            activeSessionWindow = null
+          onDestroy: closed => {
+            if(activeSessionWindow===closed) activeSessionWindow = null
           }
         })
 

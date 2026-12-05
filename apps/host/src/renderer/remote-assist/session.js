@@ -1200,6 +1200,8 @@ export function startSession(config) {
               const data=JSON.parse(msg.data)
               if (control.receive(data)) return
               if (data?.kind==='control') {
+                if (data.action==='request-frame' && typeof config.displayId==='string' && data.displayId===config.displayId)
+                  activeNative?.requestFrame()
                 if (data.action==='set-remote-cursor') applyRemoteCursorHidden(data.hidden)
                 if (data.action==='release-input' && permission==='control') window.remoteAssistSession.releaseInput(data.seq)
                 return

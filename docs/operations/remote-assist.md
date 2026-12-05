@@ -20,7 +20,7 @@ Windows 工具箱承担被控端，也可作为控制端；安卓应用只作控
 3. 做一次有人确认的测试。手机在「手动连接」输入 Windows 显示的 9 位设备码，按需填写 6 位一次性配对码，请求「仅查看」。电脑批准并选择屏幕后，确认手机出了画面，再断开。
 4. 给自己的设备启用免确认访问时，两端需登录同一邮箱账号并绑定本机。由 Windows 为指定手机、屏幕和权限创建授权，再从手机「设备」连接。普通请求仍由电脑确认。用一台测试设备撤销授权，验证现有会话结束。
 
-**配套版本。** [Windows 1.4.2](https://github.com/newbee7955/djtools/releases/tag/v1.4.2) 和[安卓 0.12.1（versionCode 13）](https://github.com/newbee7955/doujiao-remote-android/releases/tag/v0.12.1) 分别由各自仓库交付。信令镜像按后端源码提交标识，这次客户端升级无需重新部署服务端。
+**配套版本。** [Windows 1.4.3](https://github.com/newbee7955/djtools/releases/tag/v1.4.3) 和[安卓 0.12.2（versionCode 14）](https://github.com/newbee7955/doujiao-remote-android/releases/tag/v0.12.2) 分别由各自仓库交付。信令镜像按后端源码提交标识，这次客户端升级无需重新部署服务端。
 
 <a id="build"></a>
 ## 2. 打包、验签与交付
@@ -49,7 +49,7 @@ try { node --test apps/host/tests/remote-packaged-consent.test.mjs }
 finally { Remove-Item Env:DOUJIAO_PACKAGED_EXE }
 ```
 
-发版前同步根目录与 `apps/host` 的版本及锁文件。Windows 安装程序的 Authenticode、插件发布签名和应用更新清单签名用途不同。本地 1.4.2 EXE 没有 Authenticode 签名。发布自动更新时，以 [现有清单](../../registry/app-version.json) 的业务字段准备 `metadata.json`（版本、日期、产品名、变更说明、实际下载 URL 和回退 URL）。从受保护存储指定与宿主内置公钥匹配的 Ed25519 发布私钥。
+发版前同步根目录与 `apps/host` 的版本及锁文件。Windows 安装程序的 Authenticode、插件发布签名和应用更新清单签名用途不同。本地 1.4.3 EXE 没有 Authenticode 签名。发布自动更新时，以 [现有清单](../../registry/app-version.json) 的业务字段准备 `metadata.json`（版本、日期、产品名、变更说明、实际下载 URL 和回退 URL）。从受保护存储指定与宿主内置公钥匹配的 Ed25519 发布私钥。
 
 ```powershell
 node scripts/sign-app-update.mjs --manifest metadata.json --installer $exe --key $env:DOUJIAO_PUBLISHER_KEY_FILE --out signed.json
@@ -66,7 +66,7 @@ node scripts/sign-app-update.mjs --verify --manifest signed.json --installer $ex
 .\gradlew.bat -PrelayTest=false :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleRelease
 $unsigned = "app/build/outputs/apk/release/app-release-unsigned.apk"
 $bt = Join-Path $env:ANDROID_HOME "build-tools/36.1.0"  # 换成已安装且支持 -P 16 的版本
-$v = "0.12.1"                                          # 与本次 Gradle 配置一致
+$v = "0.12.2"                                          # 与本次 Gradle 配置一致
 $out = "delivery/DoujiaoRemote-$v.apk"
 New-Item delivery -ItemType Directory -Force | Out-Null
 & "$bt/zipalign.exe" -c -P 16 4 $unsigned

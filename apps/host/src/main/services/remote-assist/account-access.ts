@@ -23,6 +23,7 @@ export interface AccountRun extends DeviceGrant {
   hardTimer?:ReturnType<typeof setTimeout>
   poll?:ReturnType<typeof setInterval>
   checking?:boolean
+  repeatedAccepts?:number
 }
 export function validGrant(row:any):row is DeviceGrant {
   return !!row && validAccessId(row.grantId) && [row.targetKey,row.controllerKey].every(k=>typeof k==='string' && /^[a-zA-Z0-9+/]{59}=$|^[a-zA-Z0-9+/]{58}==$|^[a-zA-Z0-9+/]{60}$/.test(k)) &&

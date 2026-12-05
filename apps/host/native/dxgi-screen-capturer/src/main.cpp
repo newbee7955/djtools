@@ -179,7 +179,8 @@ int main(int argc,char** argv) {
         std::cout<<"private-pipe 1280x720 30fps self-test PASS\n";
         return 0;
     }
-    const bool synthetic=argc==2 && std::string(argv[1])=="--synthetic";
+    const bool still=argc==2 && std::string(argv[1])=="--synthetic-static";
+    const bool synthetic=still || (argc==2 && std::string(argv[1])=="--synthetic");
     if (argc!=1 && !synthetic) return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     _setmode(_fileno(stdout),_O_BINARY);
@@ -199,14 +200,22 @@ int main(int argc,char** argv) {
         std::istringstream in(line);
         if (!(in>>command>>secret>>w>>h>>fps) || command!="FRAME" || secret!=token ||
             w<0 || h<0 || w>8192 || h>8192 || (fps!=15 && fps!=30 && fps!=60)) return 1;
+        std::string option;
+        const bool profileChanged=fps!=lastFps;
+        const bool requested=bool(in>>option);
+        if (requested && (option!="refresh" || (in>>option))) return 1;
         std::this_thread::sleep_until(previous+std::chrono::microseconds(1000000/fps));
         previous=Clock::now();
         const Size limit{UINT(w),UINT(h)};
         if (synthetic) {
             const Size size=fit({1920,1080},limit);
-            Header hd{};hd.width=size.width;hd.height=size.height;
-            emit(hd,std::vector<uint8_t>(size_t(size.width)*size.height*4,++color));
-        } else if (!capture.next(limit,fps!=lastFps)) { Header err{};err.kind=3;emit(err);return 1; }
+            Header hd{};
+            if (still && !profileChanged && !requested) { hd.kind=1;emit(hd); }
+            else {
+                hd.width=size.width;hd.height=size.height;
+                emit(hd,std::vector<uint8_t>(size_t(size.width)*size.height*4,still?42:++color));
+            }
+        } else if (!capture.next(limit,profileChanged || requested)) { Header err{};err.kind=3;emit(err);return 1; }
         lastFps=fps;
     }
     return 0;

@@ -12,10 +12,11 @@ test('session window embedded script executes without ReferenceError in simulate
     bundle:true,format:'iife',globalName:'Ra',write:false})
   const runtime = bundled.outputFiles[0].text
 
-  for (const isCtrl of [true, false]) {
+  for (const [isCtrl,native] of [[true,false],[false,false],[false,true]]) {
     const script = runtime + '\nconst live = Ra.startSession(' + JSON.stringify({
       isController: isCtrl,
       permission: 'control',
+      displayId: '42',
       clipboardEnabled: true,
       iceMode: 'auto',
       iceServers: []
@@ -175,6 +176,18 @@ test('session window embedded script executes without ReferenceError in simulate
       Uint8Array
     }
     sandbox.window.document = mockDoc
+    const reads=[]
+    if (native) {
+      let first=true
+      sandbox.window.remoteAssistSession.readDxgiFrame=profile=>{
+        if(first){first=false;return Promise.resolve({width:2,height:2,timestamp:1,pixels:new Uint8Array(16)})}
+        return new Promise(resolve=>reads.push({profile,resolve}))
+      }
+      sandbox.window.remoteAssistSession.stopDxgi=()=>{}
+      sandbox.MediaStream=class { constructor(tracks){this.tracks=tracks} getVideoTracks(){return this.tracks} }
+      sandbox.MediaStreamTrackGenerator=class {writable={getWriter:()=>({write:async()=>{},close:async()=>{},releaseLock(){}})};stop(){} }
+      sandbox.VideoFrame=class {close(){}}
+    }
 
     const context = vm.createContext(sandbox)
     assert.doesNotThrow(() => vm.runInContext(script, context), `Script execution failed for isController=${isCtrl}`)
@@ -195,6 +208,21 @@ test('session window embedded script executes without ReferenceError in simulate
         allowAnswer.resolve()
         await Promise.all([handlingOffer, handlingEnd])
         assert.deepEqual(addedCandidates, [host, null], 'an end marker received during answer creation must follow the earlier LAN candidate')
+        if (native) {
+          const ch=Object.assign(instancePC.createDataChannel('doujiao-input'),{label:'doujiao-input',ordered:true})
+          instancePC.ondatachannel({channel:ch})
+          const nextRead=async()=>{
+            for(let i=0;!reads.length && i<200;i++) await new Promise(resolve=>setTimeout(resolve,2))
+            assert.ok(reads.length,'active desktop capture');return reads.shift()
+          }
+          const message=id=>ch.onmessage({data:JSON.stringify({kind:'control',action:'request-frame',displayId:id})})
+          const idle=await nextRead()
+          message('99'); idle.resolve({width:0,height:0})
+          const unchanged=await nextRead();assert.ok(!unchanged.profile.refresh)
+          message('42'); unchanged.resolve({width:0,height:0})
+          const forced=await nextRead();assert.equal(forced.profile.refresh,true)
+          forced.resolve({width:2,height:2,timestamp:2,pixels:new Uint8Array(16)})
+        }
 
         addedCandidates.length = 0
         const send = (candidate, generation) => cb({ type: 'ice-candidate', candidate: {candidate, sdpMid: '0', sdpMLineIndex: 0}, iceGeneration: generation })

@@ -844,7 +844,18 @@ export class RemoteAssistService {
         if (unavailable || this.state.phase !== 'idle' || this.approving) {
           // A repeated request for the occupied session must not cancel its original consent or handshake.
           if (sessionId !== this.state.sessionId || !this.isFromCurrentPeer(envelope)) {
-            this.signalingClient.sendSignal('session-response', envelope.from, { sessionId, accepted: false, reason: 'peer-busy' })
+            const finishing=this.disconnecting && envelope.verifiedPeerKey && validAccessId(payload.accountLeaseId)
+            this.signalingClient.sendSignal('session-response', envelope.from, { sessionId, accepted: false,
+              ...(finishing?{reason:'peer-finishing',accountLeaseId:payload.accountLeaseId}:{reason:'peer-busy'}) })
+          } else {
+            const run=this.accountRun
+            if (!unavailable && run?.role==='controlled' && (run.repeatedAccepts??0)<2 &&
+                (this.state.phase==='connecting' || this.state.phase==='connected') &&
+                run.sessionId===sessionId && run.leaseId===payload.accountLeaseId && run.permission===payload.permission &&
+                this.sessionGrant?.permission===run.permission && this.sessionGrant.approvedDisplayId===run.displayId && this.accountUsable(run)) {
+              run.repeatedAccepts=(run.repeatedAccepts??0)+1
+              this.signalingClient.sendSignal('session-response',envelope.from,{sessionId,accepted:true,permission:run.permission,accountLeaseId:run.leaseId})
+            }
           }
           return
         }

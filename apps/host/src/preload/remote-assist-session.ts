@@ -85,7 +85,7 @@ const sessionApi = {
   },
 
   armDisplayCapture: ():Promise<boolean> => ipcRenderer.invoke('remote-assist:session:arm-display'),
-  readDxgiFrame: (profile: {width:number; height:number; fps:number}) =>
+  readDxgiFrame: (profile: {width:number; height:number; fps:number; refresh?:boolean}) =>
     ipcRenderer.invoke('remote-assist:session:dxgi-frame', profile),
   stopDxgi: () => ipcRenderer.send('remote-assist:session:stop-dxgi'),
   releaseInput: (seq:number) => ipcRenderer.send('remote-assist:session:release-input',seq),
