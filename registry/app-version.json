@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.6/djtools-Setup-1.4.6.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.7/djtools-Setup-1.4.7.exe"
   ],
-  "version": "1.4.6",
+  "version": "1.4.7",
   "releaseDate": "2026-12-05",
   "productName": "豆角工具箱",
-  "changelog": "1. 时光相册升级至 v1.8.0：人脸识别全面替换为 InsightFace ONNX（SCRFD + ArcFace 512 维特征）与余弦图聚类算法，根治同一人物分裂问题；新增照片右键菜单（复制图片/文件名/路径、在文件夹中显示、重命名、移入回收站删除、找相似、从当前张放映）。2. 远程协助修复电脑端输入焦点击活问题，支持手机端中英文实时输入；修复主窗口最小化/隐藏或切换插件时入站协助同意弹窗不可见导致手机提示“电脑未应答”的问题。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.6/djtools-Setup-1.4.6.exe",
-  "size": 151248948,
-  "sha256": "0edee10cf1d297a6d4bd8f9bd35c6bc1a3b4a40f35b378a2cfa6c9dacaa29aac",
-  "signature": "2wpzpn+xBrnsrKj4asqauKdpKDWUEzvo/L5u7KivR+u0KitAIxQiIKDdb6vpowSksybX6YFc2uhqLUJryYASBA=="
+  "changelog": "时光相册升级至 v1.8.1：升级 InsightFace 512 维聚类时自动清理旧版分裂的自动分组（保留手动分组）、过滤街景远景极小模糊路人人脸、优化真实相册跨天跨角度聚类阈值、新增「清空旧归类并重扫」一键按钮，并按照片数量降序排列人物卡片。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.7/djtools-Setup-1.4.7.exe",
+  "size": 151249479,
+  "sha256": "51bf2a4ced2e31f1082221d9a81c414eb41dde16a154504438dace2dcac7a140",
+  "signature": "gPfeOR2zaZ06iMxNLziCZfOURUkbEvnLBmvwXbKlsyjZUkkH+456ucEIgvUHQZ0n+1KcN4y3HxEfKl38ZYw7CQ=="
 }
