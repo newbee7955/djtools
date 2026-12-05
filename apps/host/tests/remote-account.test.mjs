@@ -149,3 +149,19 @@ import { remoteAccountHtml } from '../src/main/container/remote-account-html.ts'
 test('local pause remains available when sign-in or the account service is unavailable',()=>{
  assert.ok(remoteAccountHtml.indexOf('id="pause"')<remoteAccountHtml.indexOf('id="guest"'))
 })
+test('account window only enables OS capture exclusion while this desktop is actively being controlled via remote assist',async()=>{
+ const contract=await import('../src/main/services/remote-assist/remote-assist-contract.ts')
+ assert.equal(typeof contract.shouldProtectAccountWindow,'function')
+ for(const phase of ['idle','requesting','awaiting-consent']){
+  assert.equal(contract.shouldProtectAccountWindow({role:'controlled',phase}),false,`controlled/${phase} should stay visible`)
+  assert.equal(contract.shouldProtectAccountWindow({role:'controller',phase}),false,`controller/${phase} should stay visible`)
+ }
+ for(const phase of ['connecting','connected','disconnecting']){
+  assert.equal(contract.shouldProtectAccountWindow({role:'controller',phase}),false,`controller/${phase} is not sharing local screen`)
+  assert.equal(contract.shouldProtectAccountWindow({role:'controlled',phase}),true,`controlled/${phase} must exclude account window from capture`)
+ }
+ const win=await readFile(new URL('../src/main/container/remote-account-window.ts',import.meta.url),'utf8')
+ assert.doesNotMatch(win,/win\.setContentProtection\(\s*true\s*\)/)
+ assert.match(win,/shouldProtectAccountWindow/)
+ assert.match(win,/service\.onEvent\(/)
+})

@@ -322,3 +322,18 @@ export function parseSignalEnvelope(value: unknown, now: number = Date.now()): R
 
   return result
 }
+
+/**
+ * 仅在本机作为被控端正在共享屏幕时对“账号与设备”窗口开启防捕获保护。
+ * 空闲或作为控制端时保持常规可见性，避免经向日葵/ToDesk 等远程桌面操作本机时弹窗完全隐形。
+ */
+export function shouldProtectAccountWindow(
+  status: Pick<RemoteAssistSessionStatus, 'role' | 'phase'>
+): boolean {
+  return (
+    status.role === 'controlled' &&
+    (status.phase === 'connecting' ||
+      status.phase === 'connected' ||
+      status.phase === 'disconnecting')
+  )
+}

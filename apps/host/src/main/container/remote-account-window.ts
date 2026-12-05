@@ -4,6 +4,7 @@ import { confirmRemoteAction, requestRemoteConsent } from './remote-consent.ts'
 import { AccountActionError, type HumanPurpose } from '../services/remote-assist/account-client.ts'
 import { remoteAccountHtml } from './remote-account-html.ts'
 import { RemoteAssistService } from '../services/remote-assist/remote-assist-service.ts'
+import { shouldProtectAccountWindow, type RemoteAssistSessionStatus } from '../services/remote-assist/remote-assist-contract.ts'
 
 let active: BrowserWindow | undefined
 
@@ -37,7 +38,18 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
     webPreferences:{ sandbox: true, contextIsolation:true, nodeIntegration:false, devTools:false,
       preload:join(__dirname,'../preload/remoteAccount.cjs') }
   })
-  win.setContentProtection(true)
+  let contentProtected = false
+  const syncContentProtection = (status: Pick<RemoteAssistSessionStatus, 'role' | 'phase'>) => {
+    const next = shouldProtectAccountWindow(status)
+    if (next === contentProtected || win.isDestroyed()) return
+    contentProtected = next
+    win.setContentProtection(next)
+  }
+  syncContentProtection(service.getState())
+  const unsubscribeProtection = service.onEvent((event) => {
+    if (event.type === 'session-state') syncContentProtection(event.status)
+    else if (event.type === 'session-ended') syncContentProtection({ role: 'controlled', phase: 'idle' })
+  })
   active = win
   let busy = false
   let humanPurpose:HumanPurpose|undefined
@@ -145,7 +157,7 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
       throw error
     } finally { busy = false }
   })
-  win.once('closed',()=>{ ipcMain.removeHandler(channel); if (active===win) active=undefined })
+  win.once('closed',()=>{ unsubscribeProtection(); ipcMain.removeHandler(channel); if (active===win) active=undefined })
   win.webContents.once('did-finish-load',()=>{
     win.webContents.send('remote-account:ready', {origin})
     presentAccountWindow(win, parent)

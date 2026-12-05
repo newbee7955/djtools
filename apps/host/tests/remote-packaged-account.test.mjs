@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -82,6 +83,24 @@ test('packaged remote assistance opens and reuses the native account and devices
   assert.ok(page, 'trusted account document')
   await page.waitForFunction(() => document.getElementById('origin')?.textContent === 'http://127.0.0.1:1')
   assert.ok(await page.locator('#email').isVisible())
+  await t.test('idle account window does not set WDA_EXCLUDEFROMCAPTURE on Windows so remote desktop tools can display it', {
+    skip: process.platform !== 'win32',
+  }, async () => {
+    const hwnd = await app.evaluate(({ BrowserWindow }, id) => {
+      const w = BrowserWindow.fromId(id)
+      return w ? w.getNativeWindowHandle().readBigUInt64LE(0).toString() : ''
+    }, ids[0])
+    assert.ok(hwnd, 'native HWND available')
+    const ps = [
+      `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DA { [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint dwAffinity); }'`,
+      `[uint32]$a = 0`,
+      `$ok = [DA]::GetWindowDisplayAffinity([IntPtr]::new([Int64]${hwnd}), [ref]$a)`,
+      `if (-not $ok) { throw 'GetWindowDisplayAffinity failed' }`,
+      `Write-Output $a`,
+    ].join('; ')
+    const affinity = Number(execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim())
+    assert.equal(affinity, 0, `expected WDA_NONE (0) when idle, got 0x${affinity.toString(16)}`)
+  })
   await click()
   await delay(150)
   assert.deepEqual(await accountWindows(), ids)
