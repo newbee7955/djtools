@@ -10,13 +10,14 @@ export interface PhotoFaceRecord {
 export type FaceCatalog = Map<string, PhotoFaceRecord[]>
 
 export const EMBEDDING_DIM = 512
-const MIN_SCORE = 0.50
-const ATTACH_CENTROID_SIM = 0.42
-const ATTACH_EXEMPLAR_SIM = 0.48
-const ATTACH_EXEMPLAR_MIN_CENTROID = 0.34
-const GRAPH_EDGE_SIM = 0.44
-const COHESION_MIN_SIM = 0.36
-const MERGE_CENTROID_SIM = 0.44
+const MIN_SCORE = 0.55
+const ATTACH_CENTROID_SIM = 0.38
+const ATTACH_EXEMPLAR_SIM = 0.44
+const ATTACH_EXEMPLAR_MIN_CENTROID = 0.31
+const GRAPH_EDGE_SIM = 0.38
+const COHESION_MIN_SIM = 0.32
+const MERGE_CENTROID_SIM = 0.40
+const MERGE_MIN_MEMBER_SIM = 0.25
 const MAX_EXEMPLARS = 16
 const CW_MAX_ITERATIONS = 25
 
@@ -152,7 +153,7 @@ function clusterUnassignedNodes(nodes: NodeItem[]): ProtoCluster[] {
       if (pi === nodes[j].row.photoId) continue
       const sim = cosineSimilarity(ui, nodes[j].unit)
       if (sim >= GRAPH_EDGE_SIM) {
-        const w = (sim - 0.34) * (sim - 0.34)
+        const w = (sim - 0.28) * (sim - 0.28)
         adj[i].push({ to: j, weight: w })
         adj[j].push({ to: i, weight: w })
       }
@@ -327,23 +328,33 @@ function clusterUnassignedNodes(nodes: NodeItem[]): ProtoCluster[] {
         }
         if (overlap) continue
 
-        // Cohesion check: merged union must satisfy leave-one-out >= COHESION_MIN_SIM
+        // Cohesion check: prevent chain-merges on small clusters while tolerating 1 noisy shot in large clusters
         const mergedSum = new Float32Array(EMBEDDING_DIM)
         for (let k = 0; k < EMBEDDING_DIM; k++) mergedSum[k] = a.sum[k] + b.sum[k]
+        const totalMembers = a.members.length + b.members.length
+        const strictSmall = totalMembers <= 6
         let cohesive = true
-        for (const m of a.members) {
-          if (leaveOneOutSimilarity(m.unit, mergedSum) < COHESION_MIN_SIM) {
-            cohesive = false
-            break
-          }
-        }
-        if (cohesive) {
-          for (const m of b.members) {
-            if (leaveOneOutSimilarity(m.unit, mergedSum) < COHESION_MIN_SIM) {
-              cohesive = false
-              break
+        let belowCohesion = 0
+        for (const list of [a.members, b.members]) {
+          for (const m of list) {
+            const loo = leaveOneOutSimilarity(m.unit, mergedSum)
+            if (strictSmall) {
+              if (loo < COHESION_MIN_SIM) {
+                cohesive = false
+                break
+              }
+            } else {
+              if (loo < MERGE_MIN_MEMBER_SIM) {
+                cohesive = false
+                break
+              }
+              if (loo < COHESION_MIN_SIM) belowCohesion++
             }
           }
+          if (!cohesive) break
+        }
+        if (cohesive && !strictSmall && belowCohesion / totalMembers > 0.15) {
+          cohesive = false
         }
         if (!cohesive) continue
 

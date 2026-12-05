@@ -9,7 +9,7 @@ const deps = {
   'face-recognition': ['loadFaceApiModels', 'detectFacesInImage', 'clusterFaces', 'findBestMatchingPerson'],
   'face-cache-store': ['getAnalyzedPhotoIdSet', 'getAllCachedFaceRecords', 'getLegacyEmptyPhotoIds','getCachedPhotoFace', 'savePhotoFaces', 'deletePhotoFaces'],
   'thumbnail-cache': ['getThumbnail'],
-  'people-store': ['getStoredPeople', 'createPerson', 'saveAllPeople','archiveLegacyPeople'],
+  'people-store': ['getStoredPeople', 'createPerson', 'saveAllPeople','archiveLegacyPeople','getPeopleArchiveSourceKey'],
   'face-image-source': ['faceImageSource','faceImagePreview'],
 }
 const { outputFiles } = await build({
@@ -40,12 +40,12 @@ function setup(options = {}) {
     savePhotoFaces: async id => { cache.add(id) },
     deletePhotoFaces: async ids => { for (const id of ids) cache.delete(id) },
     getStoredPeople: () => [], saveAllPeople: () => {},
-    archiveLegacyPeople() {}, faceImageSource: async p=>p.dataUrl, faceImagePreview: async()=>undefined,
+    archiveLegacyPeople() {}, getPeopleArchiveSourceKey: () => 'test-source', faceImageSource: async p=>p.dataUrl, faceImagePreview: async()=>undefined,
     detectFacesInImage: async url => { detections.push(url); return [] },
     ...options,
   }
   // The test drives idle slices directly. Only the full-speed loop's short UI yield runs.
-  const ctx = { io, localStorage: { getItem: () => null, setItem() {} },
+  const ctx = { io, localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     window: { addEventListener() {} }, setInterval() {}, clearTimeout() {},
     setTimeout(fn, ms) { if (ms === 20) queueMicrotask(fn) }, console }
   runInNewContext(outputFiles[0].text, ctx)

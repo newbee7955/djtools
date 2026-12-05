@@ -1,10 +1,10 @@
 import { PhotoItem, PersonProfile } from '../types/album'
 import { isFaceModelReady } from './face-model-storage'
 import { detectFacesInImage, loadFaceApiModels } from './face-recognition'
-import { getAnalyzedPhotoIdSet, savePhotoFaces, getAllCachedFaceRecords, getLegacyEmptyPhotoIds } from './face-cache-store'
+import { getAnalyzedPhotoIdSet, savePhotoFaces, getAllCachedFaceRecords, getLegacyEmptyPhotoIds, deletePhotoFaces } from './face-cache-store'
 import { faceCatalog, groupPhotoFaces, usableFace, type FaceCatalog, type PhotoFaceRecord } from './face-grouping'
 import { faceImageSource, faceImagePreview } from './face-image-source'
-import { archiveLegacyPeople, getStoredPeople, saveAllPeople } from './people-store'
+import { archiveLegacyPeople, getPeopleArchiveSourceKey, getStoredPeople, saveAllPeople } from './people-store'
 
 export type IdleClusterStatus =
   | 'uninitialized'
@@ -32,6 +32,8 @@ export interface IdleClusterState {
 type StateListener = (state: IdleClusterState) => void
 
 const STORAGE_KEY_ENABLED = 'doujiao_album_idle_cluster_enabled'
+const STORAGE_KEY_CLUSTER_ENGINE = 'doujiao_album_cluster_engine_v'
+const CURRENT_CLUSTER_ENGINE = 'insightface-512d-v1'
 const DEBOUNCE_IDLE_MS = 4000 // 4 秒无交互判定为交互空闲
 const GUARANTEED_TICK_MS = 15000 // 15 秒保底心跳机制，确保流水线永不卡死
 
@@ -399,8 +401,13 @@ export class IdleClusterService {
     this.catalog.set(photo.id,rows)
     this.facesFoundCount+=rows.length
     if (rows.length) {
-      const updated=groupPhotoFaces(rows,getStoredPeople(),this.catalog,false)
-      if(updated.changed) {saveAllPeople(updated.people);this.onPeopleUpdatedCallback?.(updated.people)}
+      // Do not attach new 512-d faces onto un-migrated legacy 128-d auto clusters;
+      // finishClustering() will wipe old auto clusters and rebuild cleanly with 512-d graph clustering.
+      const upgraded = localStorage.getItem(STORAGE_KEY_CLUSTER_ENGINE) === CURRENT_CLUSTER_ENGINE
+      if (upgraded) {
+        const updated=groupPhotoFaces(rows,getStoredPeople(),this.catalog,false)
+        if(updated.changed) {saveAllPeople(updated.people);this.onPeopleUpdatedCallback?.(updated.people)}
+      }
     }
   }
 
@@ -458,7 +465,7 @@ export class IdleClusterService {
   private async finishClustering(generation: number): Promise<void> {
     this.status = 'analyzing'
     this.notify()
-    await this.runInitialClustering(generation)
+    await this.runInitialClustering(generation, false)
     if (generation !== this.sourceGeneration) return
     this.status = 'completed'
     this.currentPhotoName = ''
@@ -480,15 +487,21 @@ export class IdleClusterService {
       return
     }
     const previous=getStoredPeople()
+    const needsUpgrade = localStorage.getItem(STORAGE_KEY_CLUSTER_ENGINE) !== CURRENT_CLUSTER_ENGINE
+    const effectiveRebuild = rebuild || (needsUpgrade && previous.some(p => p.grouping === 'auto' || (!p.grouping && /^人物\s*\d+$/.test(p.name))))
     // A full cache read also recovers unassigned faces after an interrupted scan.
     let retained=previous
-    if (rebuild) {
-      archiveLegacyPeople(previous.filter(p=>!p.grouping))
+    if (effectiveRebuild) {
+      const legacy = previous.filter(p=>!p.grouping)
+      if (legacy.length && (rebuild || getPeopleArchiveSourceKey())) {
+        archiveLegacyPeople(legacy)
+      }
       retained=previous.filter(p=>p.grouping==='manual' || !p.grouping && (!/^人物\s*\d+$/.test(p.name) || !p.photoIds.length))
         .map(p=>p.grouping?p:{...p,grouping:'manual' as const})
     }
     const result=groupPhotoFaces(rows,retained,this.catalog,true)
-    if (result.changed || rebuild) {
+    localStorage.setItem(STORAGE_KEY_CLUSTER_ENGINE, CURRENT_CLUSTER_ENGINE)
+    if (result.changed || effectiveRebuild) {
       saveAllPeople(result.people)
       this.onPeopleUpdatedCallback?.(result.people)
     }
@@ -496,6 +509,10 @@ export class IdleClusterService {
 
   public resetAndReclusterAll(onProgress?: (p: number, t: number) => void): Promise<void> {
     return this.startManualTask('regroup', onProgress)
+  }
+
+  public clearAutoAndRescanAll(onProgress?: (p: number, t: number) => void): Promise<void> {
+    return this.startManualTask('fresh-rescan', onProgress)
   }
 
   public forceRunAll(onProgress?: (p: number, t: number) => void): Promise<void> {
@@ -506,7 +523,7 @@ export class IdleClusterService {
     return this.startManualTask('legacy-empty')
   }
 
-  private startManualTask(mode: 'regroup' | 'incremental' | 'legacy-empty', onProgress?: (p: number, t: number) => void): Promise<void> {
+  private startManualTask(mode: 'regroup' | 'incremental' | 'legacy-empty' | 'fresh-rescan', onProgress?: (p: number, t: number) => void): Promise<void> {
     if (this.manualTask) return this.manualTask
     if (!(this.preparingPhotos ?? this.photos).length) return Promise.resolve()
     const generation = this.sourceGeneration
@@ -534,6 +551,23 @@ export class IdleClusterService {
       this.notify()
       await loadFaceApiModels()
       if (generation !== this.sourceGeneration) return
+      if (mode === 'fresh-rescan') {
+        const previous = getStoredPeople()
+        const legacy = previous.filter((p) => !p.grouping)
+        if (legacy.length && getPeopleArchiveSourceKey()) archiveLegacyPeople(legacy)
+        const keptManual = previous
+          .filter((p) => p.grouping === 'manual' || (!p.grouping && (!/^人物\s*\d+$/.test(p.name) || !p.photoIds.length)))
+          .map((p) => (p.grouping ? p : { ...p, grouping: 'manual' as const }))
+        saveAllPeople(keptManual)
+        this.onPeopleUpdatedCallback?.(keptManual)
+        localStorage.removeItem(STORAGE_KEY_CLUSTER_ENGINE)
+        await deletePhotoFaces(this.photos.map((p) => p.id))
+        if (generation !== this.sourceGeneration) return
+        this.catalog.clear()
+        this.facesFoundCount = 0
+        this.processedCount = 0
+        this.notify()
+      }
       await this.runFullSpeed(generation, mode === 'legacy-empty', onProgress)
     }).catch(err => {
       if (generation !== this.sourceGeneration) return

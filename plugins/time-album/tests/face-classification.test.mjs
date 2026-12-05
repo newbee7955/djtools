@@ -29,7 +29,7 @@ const group=[row('together',0,0,1),row('together',1,1.5,.99),row('solo-A',0,.15)
 
 function fixture(rows,initial=[]) {
   const data=new Map([['doujiao_album_people_v1',JSON.stringify(initial)]])
-  const ctx={rows,console,window:{addEventListener(){}},localStorage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)},setTimeout(){},clearTimeout(){},setInterval(){}}
+  const ctx={rows,console,window:{addEventListener(){}},localStorage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},setTimeout(){},clearTimeout(){},setInterval(){}}
   runInNewContext(bundle.outputFiles[0].text,ctx)
   const api=ctx.api, service=api.IdleClusterService.getInstance()
   api.setPeopleArchiveSource({type:'local',path:'test-album'})
@@ -71,6 +71,33 @@ test('one person across 120 varied pose/lighting photos consolidates into 1 clus
   await f.prepare()
   assert.equal(f.api.getStoredPeople().length, 1, 'same person across 120 varied shots must stay 1 person')
   assert.equal(f.api.getStoredPeople()[0].photoIds.length, 120)
+})
+
+test('upgrading from fragmented legacy auto clusters wipes old auto groups and consolidates into 1 person while keeping manual groups', async () => {
+  const rows = []
+  const fragmentedLegacyAuto = []
+  for (let i = 0; i < 60; i++) {
+    const pid = `p-${String(i).padStart(3, '0')}`
+    rows.push(row(pid, 0, ((i % 5) - 2) * 0.12, 0.9))
+    // Simulate 60 broken auto clusters left behind by old face-api
+    fragmentedLegacyAuto.push({
+      id: `old_auto_${i}`, name: `人物 ${i + 1}`, grouping: 'auto',
+      avatarPhotoId: pid, photoIds: [pid], faceRefs: [{ photoId: pid, faceIndex: 0 }],
+      createdAt: 1, updatedAt: 1
+    })
+  }
+  const manual = {
+    id: 'manual_mom', name: '妈妈', grouping: 'manual',
+    avatarPhotoId: 'manual-only', photoIds: ['manual-only'], faceRefs: [],
+    createdAt: 1, updatedAt: 1
+  }
+  const f = fixture(rows, [...fragmentedLegacyAuto, manual])
+  await f.prepare()
+  const stored = f.api.getStoredPeople()
+  assert.equal(stored.length, 2, '60 stale auto clusters must be replaced by 1 consolidated auto cluster + 1 manual person')
+  assert.ok(stored.some(p => p.id === 'manual_mom' && p.name === '妈妈'))
+  const autoCluster = stored.find(p => p.grouping === 'auto')
+  assert.equal(autoCluster.photoIds.length, 60)
 })
 
 test('explicit regroup uses cached faces and preserves manually created people, names and photos',async()=>{

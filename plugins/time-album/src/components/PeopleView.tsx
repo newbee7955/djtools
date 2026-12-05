@@ -110,13 +110,29 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const handleResetAndRecluster = async () => {
     if (groupActionsBusy) return
     if (!photos.length) { onToast('当前相册暂无照片'); return }
-    if (!window.confirm('使用本机已缓存的面孔重新分组？\n\n只更新自动分组，保留新版人工整理、旧版已命名人物和空组，不会删除照片。旧版默认姓名的人物可能包含人工调整，将先备份，可在「查看旧分组备份」中逐个恢复。')) return
+    if (!window.confirm('使用本机已缓存的面孔重新分组？\n\n会清除旧的自动分组并按新版 512 维图聚类重新聚合，保留手动整理、自定义姓名人物和空组，不会删除照片。旧版默认姓名的人物将先备份，可在「查看旧分组备份」中恢复。')) return
     try {
       await IdleClusterService.getInstance().resetAndReclusterAll()
-      onToast('已用缓存重新分组，人工整理的人物保持不变。')
+      onToast('已清空旧自动分组并重新聚类，人工整理的人物保持不变。')
       if (viewArchive && viewArchive === getPeopleArchiveSourceKey()) setArchived(getArchivedPeople())
     } catch (err: any) {
       onToast(err?.message || '未能用缓存重新分组')
+    }
+  }
+
+  const handleClearAutoAndRescan = async () => {
+    if (groupActionsBusy) return
+    if (!photos.length) { onToast('当前相册暂无照片'); return }
+    if (!window.confirm('清空所有自动归类记录和人脸缓存，并用 InsightFace 512 维模型重新全量识别？\n\n不会删除任何照片，已手动整理/命名的人物会保留。')) return
+    try {
+      await IdleClusterService.getInstance().clearAutoAndRescanAll()
+      const state = IdleClusterService.getInstance().getState()
+      if (state.status === 'completed') {
+        onToast(`全量重新识别完成，共聚合 ${getStoredPeople().length} 位人物`)
+      }
+    } catch (err: any) {
+      if (err?.message?.includes('尚未下载')) setShowFaceModelModal(true)
+      else onToast(err?.message || '全量重新识别失败')
     }
   }
 
@@ -129,12 +145,16 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     return map
   }, [photos])
 
-  // Only display people that belong to the current album (have at least 1 photo in photoMap or were created empty)
+  // Only display people that belong to the current album, sorted by photo count descending
   const displayPeople = React.useMemo(() => {
-    if (photos.length === 0) return people
-    return people.filter(
-      (p) => p.photoIds.length === 0 || p.photoIds.some((id) => photoMap.has(id))
-    )
+    const list = photos.length === 0
+      ? people
+      : people.filter((p) => p.photoIds.length === 0 || p.photoIds.some((id) => photoMap.has(id)))
+    return [...list].sort((a, b) => {
+      const countDiff = b.photoIds.length - a.photoIds.length
+      if (countDiff !== 0) return countDiff
+      return a.name.localeCompare(b.name, 'zh-CN')
+    })
   }, [people, photos, photoMap])
 
   // Currently selected person
@@ -722,6 +742,9 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           <button onClick={handleResetAndRecluster} disabled={groupActionsBusy}
             title="使用本机已缓存的面孔更新自动分组，保留照片和人工整理"
             className="px-3 py-1.5 rounded-xl bg-muted text-foreground text-xs font-medium disabled:opacity-50">用缓存重新分组</button>
+          <button onClick={handleClearAutoAndRescan} disabled={groupActionsBusy || !photos.length}
+            title="清空旧的自动归类与人脸缓存，使用 InsightFace 512 维模型重新全量扫描"
+            className="px-3 py-1.5 rounded-xl bg-muted text-foreground text-xs font-medium disabled:opacity-50">清空旧归类并重扫</button>
           {modelMissing && !canRescan ? (
             <button onClick={() => setShowFaceModelModal(true)}
               className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium">下载模型</button>

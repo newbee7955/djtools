@@ -11,8 +11,10 @@ import {
 
 const DET_MODEL_FILE = 'det_500m.onnx'
 const REC_MODEL_FILE = 'w600k_mbf.onnx'
-const DET_SCORE_THRESHOLD = 0.45
+const DET_SCORE_THRESHOLD = 0.52
 const DET_IOU_THRESHOLD = 0.4
+const MIN_FACE_WORK_PX = 28
+const MIN_EYE_DIST_WORK_PX = 12
 
 let detSession: ort.InferenceSession | null = null
 let recSession: ort.InferenceSession | null = null
@@ -207,6 +209,12 @@ export async function detectFacesInImage(
     const scaleY = origHeight / workH
 
     for (const face of rawDetections) {
+      // Skip tiny/blurry background crowd faces that cannot yield stable 512-d identities
+      if (Math.min(face.box.width, face.box.height) < MIN_FACE_WORK_PX) continue
+      const eyeDx = face.landmarks[1][0] - face.landmarks[0][0]
+      const eyeDy = face.landmarks[1][1] - face.landmarks[0][1]
+      if (Math.hypot(eyeDx, eyeDy) < MIN_EYE_DIST_WORK_PX) continue
+
       const aligned = warpFaceToArcFaceTensor(srcRgba, workW, workH, face.landmarks)
       const recInput = new ort.Tensor('float32', aligned, [1, 3, ARCFACE_INPUT_SIZE, ARCFACE_INPUT_SIZE])
       let recOutputs: ort.InferenceSession.OnnxValueMapType | null = null
