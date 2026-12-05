@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.3/djtools-Setup-1.4.3.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.4/djtools-Setup-1.4.4.exe"
   ],
-  "version": "1.4.3",
+  "version": "1.4.4",
   "releaseDate": "2026-12-05",
   "productName": "豆角工具箱",
-  "changelog": "远程协助修复手机切回前台后静止桌面无法继续点击，以及退出免确认控制后立即重连可能超时的问题。建议与安卓 0.12.2 一起升级。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.3/djtools-Setup-1.4.3.exe",
-  "size": 180858272,
-  "sha256": "1e21e343d7ab0b3fa937aa2e7086bfa24ee93419036b245050f87f489ce4c88e",
-  "signature": "Q5GKckAI2PUDoQrWKh5CzoEbhgqKr8AfPlu8MMlbuRqox8P7KoNqerlPRd73MbQdi+dSR3UePDJT7eqmto1GDw=="
+  "changelog": "时光相册改为按照片内单张人脸归类，改善合照误合并与小脸检出，支持手动合并/拆分人物、缓存重分、补扫旧版漏检并保留旧分组备份；远程协助修复桌面端「账号与设备」窗口移出屏幕后无法唤出及打开失败无提示的问题。建议与安卓 0.12.3 一起升级。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.4/djtools-Setup-1.4.4.exe",
+  "size": 180861661,
+  "sha256": "7f6a0310bd87b9c41cf4e433155831d1e2e4447689c6b2c2c68a659a111b69a0",
+  "signature": "6qf8ohzx6Xn3DlgBXkMUUhM4sRcmx7spjArJ7GUjT5ZDTaOeH/niXjHpS1xusX35TF3ZI8FjRIhv6BPBRkAOAA=="
 }
