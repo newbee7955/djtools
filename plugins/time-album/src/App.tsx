@@ -38,6 +38,7 @@ import {
 import {
   getStoredPeople,
   getStoredUserTags,
+  setPeopleArchiveSource,
   saveAllPeople
 } from './lib/people-store'
 import { OnThisDayBanner } from './components/OnThisDayBanner'
@@ -345,6 +346,7 @@ export const App: React.FC = () => {
       try {
         const currentDir = await sdk.workspace.getDirectory('time-album')
         if (sessionId !== scanSessionRef.current) return
+        setPeopleArchiveSource({type:'local',path:currentDir})
         setDirectory(currentDir)
         const snapshot = await readAlbumIndex(currentDir)
         if (sessionId !== scanSessionRef.current) return
@@ -430,6 +432,7 @@ export const App: React.FC = () => {
         }
       }
     } else if (currentSource.type === 's3') {
+      setPeopleArchiveSource(currentSource)
       const profiles = await getStoredS3Profiles().catch(()=>[])
       const profile = profiles.find((p) => p.id === currentSource.profileId)
       if (!profile) {

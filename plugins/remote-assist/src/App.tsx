@@ -96,8 +96,28 @@ export default function App() {
   const [refreshingSafety, setRefreshingSafety] = useState(false)
   const [loading, setLoading] = useState(false)
   const [showServerSettings, setShowServerSettings] = useState(false)
+  const [openingAccount, setOpeningAccount] = useState(false)
+  const [accountError, setAccountError] = useState('')
   const [serverUrlInput, setServerUrlInput] = useState('')
   const [clearServerToken, setClearServerToken] = useState(false)
+  const openAccount = async () => {
+    if (openingAccount || !sdk?.remoteAssist?.openAccountWindow) return
+    setOpeningAccount(true)
+    setAccountError('')
+    try {
+      await sdk.remoteAssist.openAccountWindow()
+    } catch (error) {
+      const message = String(error)
+      // Avoid putting server URLs, tokens or filesystem paths from a raw IPC error on screen.
+      setAccountError(/信令地址|信令服务已更改/.test(message)
+        ? '无法打开账号窗口。请在“信令设置”确认安全的服务地址，保存后重试。'
+        : /No handler registered|not a function/i.test(message)
+          ? '无法打开账号窗口。请更新豆角工具箱后重试。'
+          : '无法打开账号窗口。请重试；如果仍未打开，请重启豆角工具箱。')
+    } finally {
+      setOpeningAccount(false)
+    }
+  }
   const [preferredFps, setPreferredFps] = useState<number>(() => {
     const saved = localStorage.getItem('doujiao:remote-assist:default-fps')
     return saved ? Number(saved) : 60
@@ -450,12 +470,12 @@ export default function App() {
           </button>
           {sdk?.remoteAssist?.openAccountWindow ? <button className="btn btn-secondary"
             style={{ padding: '4px 8px', fontSize: '12px' }}
-            onClick={() => sdk.remoteAssist!.openAccountWindow!().catch(error =>
-              sdk.ui?.notify({ message:'无法打开账号窗口：'+String(error), type:'error' }))}>
-            账号与设备
+            onClick={openAccount} disabled={openingAccount} aria-busy={openingAccount}>
+            {openingAccount ? '正在打开…' : '账号与设备'}
           </button> : <small title="更新豆角工具箱宿主可使用账号与设备。临时配对仍可使用。">账号功能需更新宿主</small>}
         </div>
       </header>
+      {accountError && <p className="assist-card" role="alert">{accountError}</p>}
       {showServerSettings && (
         <section className="assist-card server-settings" aria-label="信令设置">
             <label className="card-title" htmlFor="server-url">信令服务器地址</label>

@@ -1,8 +1,10 @@
-import { DetectedFace, PhotoFaceRecord } from './face-recognition'
+import type { DetectedFace } from './face-recognition'
+import type { PhotoFaceRecord } from './face-grouping'
 
 const DB_NAME = 'doujiao_face_descriptors_db'
 const DB_VERSION = 1
 const STORE_NAME = 'photo_faces'
+const DETECTOR_REVISION = 2
 
 export interface CachedFaceData {
   descriptor: number[] // 128D array
@@ -15,6 +17,7 @@ export interface CachedPhotoFaceRecord {
   hasFace: boolean
   faces: CachedFaceData[]
   analyzedAt: number
+  detectorRevision?: number
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null
@@ -95,19 +98,40 @@ export async function savePhotoFaces(
         score: f.score,
         box: f.box
       })),
-      analyzedAt: Date.now()
+      analyzedAt: Date.now(),
+      detectorRevision: DETECTOR_REVISION
     }
 
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite')
       const store = tx.objectStore(STORE_NAME)
-      const req = store.put(record)
-      req.onsuccess = () => resolve()
-      req.onerror = () => reject(req.error)
+      store.put(record)
+      tx.oncomplete = () => resolve()
+      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('无法写入人脸缓存'))
     })
   } catch (err) {
     console.warn('[FaceCache] 写入人脸缓存失败:', photoId, err)
+    throw err
   }
+}
+
+/** Existing face indexes can be referenced by manually curated people. Only revisit old negatives. */
+export async function getLegacyEmptyPhotoIds(): Promise<Set<string>> {
+  const db = await openFaceCacheDB()
+  return new Promise((resolve, reject) => {
+    const ids = new Set<string>()
+    const tx = db.transaction(STORE_NAME, 'readonly')
+    const cursor = tx.objectStore(STORE_NAME).openCursor()
+    cursor.onsuccess = () => {
+      const entry = cursor.result
+      if (!entry) return
+      const row: CachedPhotoFaceRecord = entry.value
+      if (!row.hasFace && !row.faces?.length && (row.detectorRevision ?? 1) < DETECTOR_REVISION) ids.add(row.photoId)
+      entry.continue()
+    }
+    tx.oncomplete = () => resolve(ids)
+    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('无法读取旧版人脸缓存'))
+  })
 }
 
 /**
@@ -125,9 +149,10 @@ export async function getAllCachedFaceRecords(): Promise<PhotoFaceRecord[]> {
         const records: PhotoFaceRecord[] = []
         for (const item of list) {
           if (item.hasFace && item.faces) {
-            for (const f of item.faces) {
+            for (const [faceIndex,f] of item.faces.entries()) {
               records.push({
                 photoId: item.photoId,
+                faceIndex,
                 descriptor: new Float32Array(f.descriptor),
                 score: f.score
               })

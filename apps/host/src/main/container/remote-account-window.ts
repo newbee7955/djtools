@@ -7,11 +7,28 @@ import { RemoteAssistService } from '../services/remote-assist/remote-assist-ser
 
 let active: BrowserWindow | undefined
 
+function presentAccountWindow(win: BrowserWindow, parent: BrowserWindow | null) {
+  if (win.isMinimized()) win.restore()
+  const bounds = win.getBounds()
+  // A live window can still sit on the old virtual desktop after a monitor is disconnected.
+  const reachable = screen.getAllDisplays().some(({workArea: area}) =>
+    Math.min(bounds.x + bounds.width, area.x + area.width) - Math.max(bounds.x, area.x) >= 64 &&
+    bounds.y >= area.y && bounds.y + 24 <= area.y + area.height)
+  if (!reachable) {
+    const display = parent && !parent.isDestroyed() ? screen.getDisplayMatching(parent.getBounds()) : screen.getPrimaryDisplay()
+    const area = display.workArea
+    win.setPosition(area.x + Math.max(0,Math.floor((area.width-bounds.width)/2)),
+      area.y + Math.max(0,Math.floor((area.height-bounds.height)/2)))
+  }
+  win.show()
+  win.focus()
+}
+
 export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
-  if (active && !active.isDestroyed()) { active.show(); active.focus(); return }
+  if (active && !active.isDestroyed()) { presentAccountWindow(active, parent); return }
   const service = RemoteAssistService.getInstance()
   await service.initialize()
-  if (active && !active.isDestroyed()) { active.show(); active.focus(); return }
+  if (active && !active.isDestroyed()) { presentAccountWindow(active, parent); return }
   const account = service.account
   const origin = account.origin()
   const win = new BrowserWindow({
@@ -131,7 +148,7 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
   win.once('closed',()=>{ ipcMain.removeHandler(channel); if (active===win) active=undefined })
   win.webContents.once('did-finish-load',()=>{
     win.webContents.send('remote-account:ready', {origin})
-    win.show()
+    presentAccountWindow(win, parent)
   })
   try { await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(remoteAccountHtml)) }
   catch (error) { if (!win.isDestroyed()) win.close(); throw error }

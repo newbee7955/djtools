@@ -3,7 +3,7 @@
   "id": "remote-assist",
   "publisher": "doujiao-official",
   "name": "远程协助",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "支持邮箱账号、自有设备和逐次确认的远程协助",
   "icon": "🖥️",
   "engines": {
@@ -13,6 +13,7 @@
   "entrypoints": {
     "ui": "dist/index.html"
   },
+  "changelog": "改善账号与设备窗口的打开反馈和失败提示。",
   "permissions": [
     {
       "capability": "remote.desktop.view"

@@ -42,6 +42,9 @@ export interface PersonProfile {
   name: string
   avatarPhotoId?: string
   photoIds: string[]
+  grouping?: 'auto' | 'manual'
+  faceRefs?: { photoId: string; faceIndex: number }[]
+  excludedPhotoIds?: string[]
   createdAt: number
   updatedAt: number
 }

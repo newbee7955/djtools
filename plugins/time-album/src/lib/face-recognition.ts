@@ -1,5 +1,5 @@
 import * as faceapi from '@vladmandic/face-api'
-import { getModelFile, isFaceModelReady, FACE_MODEL_FILES } from './face-model-storage'
+import { getModelFile, isFaceModelReady } from './face-model-storage'
 
 // Track loaded state
 let isLoaded = false
@@ -104,189 +104,77 @@ export interface DetectedFace {
   score: number
 }
 
-/**
- * Detect faces in an image and compute 128D descriptors
- */
+function decodeFaceImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    const finish = (error?: Error) => {
+      clearTimeout(timer)
+      img.onload = null
+      img.onerror = null
+      if (error) {
+        img.removeAttribute('src')
+        reject(error)
+      } else {
+        resolve(img)
+      }
+    }
+    const timer = setTimeout(() => finish(new Error('图片加载超时')), 10000)
+    if (/^https?:/i.test(src)) img.crossOrigin = 'anonymous'
+    img.onload = () => finish()
+    img.onerror = () => finish(new Error('图片加载失败，无法进行面部检测'))
+    img.src = src
+  })
+}
+
+/** Detect every face separately, returning boxes in the original image coordinates. */
 export async function detectFacesInImage(
-  imgOrDataUrl: HTMLImageElement | string
+  imgOrDataUrl: HTMLImageElement | string,
+  preview?: () => Promise<string | undefined>
 ): Promise<DetectedFace[]> {
   await loadFaceApiModels()
-
-  let imgElement: HTMLImageElement
-  let createdElement = false
-  let objectUrlToRevoke: string | null = null
-
+  let image: HTMLImageElement
   if (typeof imgOrDataUrl === 'string') {
     try {
-      imgElement = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const img = new Image()
-        const timer = setTimeout(() => {
-          reject(new Error('图片加载超时'))
-        }, 10000)
-
-        if (!imgOrDataUrl.startsWith('data:') && !imgOrDataUrl.startsWith('blob:')) {
-          img.crossOrigin = 'anonymous'
-        }
-
-        img.onload = () => {
-          clearTimeout(timer)
-          resolve(img)
-        }
-        img.onerror = () => {
-          clearTimeout(timer)
-          reject(new Error('图片加载失败，无法进行面部检测'))
-        }
-        img.src = imgOrDataUrl
-      })
-    } catch (primaryErr) {
-      // 容错降级：若直接 Image 跨域受阻，尝试 fetch 获取 blob 并构建同源 ObjectURL
-      if (imgOrDataUrl.startsWith('http://') || imgOrDataUrl.startsWith('https://')) {
-        try {
-          const resp = await fetch(imgOrDataUrl)
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-          const blob = await resp.blob()
-          const objUrl = URL.createObjectURL(blob)
-          objectUrlToRevoke = objUrl
-          imgElement = await new Promise<HTMLImageElement>((res, rej) => {
-            const fallbackImg = new Image()
-            fallbackImg.onload = () => res(fallbackImg)
-            fallbackImg.onerror = () => rej(new Error('Blob图片解析失败'))
-            fallbackImg.src = objUrl
-          })
-        } catch {
-          throw primaryErr
-        }
-      } else {
-        throw primaryErr
-      }
+      image = await decodeFaceImage(imgOrDataUrl)
+    } catch (error) {
+      const fallback = await preview?.()
+      if (!fallback || fallback === imgOrDataUrl) throw error
+      image = await decodeFaceImage(fallback)
     }
-    createdElement = true
   } else {
-    imgElement = imgOrDataUrl
+    image = imgOrDataUrl
   }
 
+  const width = image.naturalWidth || image.width
+  const height = image.naturalHeight || image.height
+  const canvas = document.createElement('canvas')
   try {
-    // inputSize: 320 provides blazing fast detection on CPU/WebGL
-    // scoreThreshold: 0.25 detects casual portraits accurately
+    // face-api otherwise makes multiple full-resolution canvases for landmarks and crops.
+    const scale = Math.min(1, 1600 / Math.max(width, height))
+    canvas.width = Math.max(1, Math.round(width * scale))
+    canvas.height = Math.max(1, Math.round(height * scale))
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) throw new Error('无法创建人脸识别画布')
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+    if (typeof imgOrDataUrl === 'string') image.removeAttribute('src')
+
     const options = new faceapi.TinyFaceDetectorOptions({
-      inputSize: 320,
+      inputSize: Math.max(320, Math.min(704, Math.ceil(Math.max(width, height) / 32) * 32)),
       scoreThreshold: 0.25
     })
-
-    const results = await faceapi
-      .detectAllFaces(imgElement, options)
-      .withFaceLandmarks(true)
-      .withFaceDescriptors()
-
-    return results.map((res) => ({
+    const results = await faceapi.detectAllFaces(canvas, options).withFaceLandmarks(true).withFaceDescriptors()
+    return results.map(({ detection, descriptor }) => ({
       box: {
-        x: Math.round(res.detection.box.x),
-        y: Math.round(res.detection.box.y),
-        width: Math.round(res.detection.box.width),
-        height: Math.round(res.detection.box.height)
+        x: Math.round(detection.box.x * width / canvas.width),
+        y: Math.round(detection.box.y * height / canvas.height),
+        width: Math.round(detection.box.width * width / canvas.width),
+        height: Math.round(detection.box.height * height / canvas.height)
       },
-      descriptor: res.descriptor,
-      score: res.detection.score
+      descriptor,
+      score: detection.score
     }))
   } finally {
-    if (objectUrlToRevoke) {
-      try {
-        URL.revokeObjectURL(objectUrlToRevoke)
-      } catch {}
-    }
-    if (createdElement && imgElement) {
-      imgElement.src = ''
-    }
+    if (typeof imgOrDataUrl === 'string') image.removeAttribute('src')
+    canvas.width = canvas.height = 0
   }
-}
-
-
-export interface PhotoFaceRecord {
-  photoId: string
-  descriptor: Float32Array
-  score: number
-}
-
-export interface FaceCluster {
-  clusterId: string
-  representativePhotoId: string
-  photoIds: string[]
-  descriptors: Float32Array[]
-}
-
-/**
- * Euclidean distance between two 128D face vectors
- */
-export function euclideanDistance(a: Float32Array, b: Float32Array): number {
-  return faceapi.euclideanDistance(a, b)
-}
-
-/**
- * Cluster faces into persons using greedy leader-follower clustering
- * Threshold: 0.58 is ideal for MobileNet / ResNet-34 128D descriptors
- */
-export function clusterFaces(
-  records: PhotoFaceRecord[],
-  threshold = 0.58
-): FaceCluster[] {
-  const sorted = [...records].sort((a, b) => b.score - a.score)
-  const clusters: FaceCluster[] = []
-
-  for (const item of sorted) {
-    let bestCluster: FaceCluster | null = null
-    let minDistance = Infinity
-
-    for (const cluster of clusters) {
-      for (const desc of cluster.descriptors) {
-        const dist = euclideanDistance(item.descriptor, desc)
-        if (dist < threshold && dist < minDistance) {
-          minDistance = dist
-          bestCluster = cluster
-        }
-      }
-    }
-
-    if (bestCluster) {
-      if (!bestCluster.photoIds.includes(item.photoId)) {
-        bestCluster.photoIds.push(item.photoId)
-      }
-      bestCluster.descriptors.push(item.descriptor)
-    } else {
-      clusters.push({
-        clusterId: `cluster_${Date.now()}_${clusters.length + 1}`,
-        representativePhotoId: item.photoId,
-        photoIds: [item.photoId],
-        descriptors: [item.descriptor]
-      })
-    }
-  }
-
-  return clusters
-}
-
-/**
- * 在已知人物的特征向量库中，为指定的人脸寻找最佳匹配人物
- * @param descriptor 待检测的 128 维人脸特征向量
- * @param peopleDescriptors 已知人物的特征集合，包含每个人物的 personId 与代表性面部向量
- * @param threshold 距离匹配阈值（默认 0.53，在 128 维空间中具有极高的精确率与召回率）
- */
-export function findBestMatchingPerson(
-  descriptor: Float32Array,
-  peopleDescriptors: Array<{ personId: string; descriptors: Float32Array[] }>,
-  threshold = 0.53
-): { personId: string; distance: number } | null {
-  let bestMatch: { personId: string; distance: number } | null = null
-  let minDistance = Infinity
-
-  for (const person of peopleDescriptors) {
-    for (const d of person.descriptors) {
-      const dist = euclideanDistance(descriptor, d)
-      if (dist < threshold && dist < minDistance) {
-        minDistance = dist
-        bestMatch = { personId: person.personId, distance: dist }
-      }
-    }
-  }
-
-  return bestMatch
 }

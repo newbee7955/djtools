@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { PersonProfile, PhotoItem } from '../types/album'
 import {
-  addPhotoToPerson,
+  getStoredPeople, addPhotoToPerson,
   removePhotoFromPerson,
   createPerson,
   addTagToPhoto,
@@ -39,11 +39,14 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   const [showPersonDropdown, setShowPersonDropdown] = useState(false)
   const [newPersonNameInput, setNewPersonNameInput] = useState('')
 
+  const [personError, setPersonError] = useState('')
+
   // Reset transform when photo changes
   useEffect(() => {
     setRotation(0)
     setScale(1)
     setNewTagInput('')
+    setPersonError('')
     setShowPersonDropdown(false)
     setNewPersonNameInput('')
   }, [photo?.id])
@@ -130,57 +133,30 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   const associatedPeople = people.filter((p) => p.photoIds.includes(photo.id))
   const unassociatedPeople = people.filter((p) => !p.photoIds.includes(photo.id))
 
-  // Handle linking to a person
+  const commitAssociation = (edit: () => void): boolean => {
+    try {
+      edit()
+      const stored = getStoredPeople()
+      onUpdatePeople(stored)
+      onUpdatePhoto({ ...photo, peopleIds: stored.filter(p => p.photoIds.includes(photo.id)).map(p => p.id) })
+      setPersonError('')
+      return true
+    } catch (err: any) {
+      setPersonError(err?.message || '人物分组保存失败')
+      return false
+    }
+  }
+
   const handleLinkPerson = (personId: string) => {
-    addPhotoToPerson(personId, photo.id)
-    const updatedPeople = people.map((p) =>
-      p.id === personId
-        ? {
-            ...p,
-            photoIds: Array.from(new Set([...p.photoIds, photo.id])),
-            avatarPhotoId: p.avatarPhotoId || photo.id
-          }
-        : p
-    )
-    onUpdatePeople(updatedPeople)
-    const currentPeopleIds = photo.peopleIds || []
-    onUpdatePhoto({
-      ...photo,
-      peopleIds: Array.from(new Set([...currentPeopleIds, personId]))
-    })
-    setShowPersonDropdown(false)
+    if (commitAssociation(() => addPhotoToPerson(personId, photo.id))) setShowPersonDropdown(false)
   }
 
-  // Handle unlinking from a person
   const handleUnlinkPerson = (personId: string) => {
-    removePhotoFromPerson(personId, photo.id)
-    const updatedPeople = people.map((p) =>
-      p.id === personId
-        ? {
-            ...p,
-            photoIds: p.photoIds.filter((id) => id !== photo.id),
-            avatarPhotoId: p.avatarPhotoId === photo.id ? p.photoIds[0] || undefined : p.avatarPhotoId
-          }
-        : p
-    )
-    onUpdatePeople(updatedPeople)
-    const currentPeopleIds = photo.peopleIds || []
-    onUpdatePhoto({
-      ...photo,
-      peopleIds: currentPeopleIds.filter((id) => id !== personId)
-    })
+    commitAssociation(() => removePhotoFromPerson(personId, photo.id))
   }
 
-  // Handle creating a new person and linking directly
   const handleCreateAndLinkPerson = () => {
-    if (!newPersonNameInput.trim()) return
-    const newPerson = createPerson(newPersonNameInput.trim(), [photo.id])
-    onUpdatePeople([...people, newPerson])
-    const currentPeopleIds = photo.peopleIds || []
-    onUpdatePhoto({
-      ...photo,
-      peopleIds: [...currentPeopleIds, newPerson.id]
-    })
+    if (!newPersonNameInput.trim() || !commitAssociation(() => createPerson(newPersonNameInput, [photo.id]))) return
     setNewPersonNameInput('')
     setShowPersonDropdown(false)
   }
@@ -420,6 +396,8 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
                 </span>
               )}
             </div>
+
+            {personError && <p role="alert" className="text-xs text-red-300 mb-2">{personError}</p>}
 
             {/* Current associated people pills */}
             <div className="flex flex-wrap gap-1.5 mb-2">

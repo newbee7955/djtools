@@ -7,9 +7,10 @@ import { build } from 'esbuild'
 const deps = {
   'face-model-storage': ['isFaceModelReady'],
   'face-recognition': ['loadFaceApiModels', 'detectFacesInImage', 'clusterFaces', 'findBestMatchingPerson'],
-  'face-cache-store': ['getAnalyzedPhotoIdSet', 'getAllCachedFaceRecords', 'getCachedPhotoFace', 'savePhotoFaces', 'deletePhotoFaces'],
+  'face-cache-store': ['getAnalyzedPhotoIdSet', 'getAllCachedFaceRecords', 'getLegacyEmptyPhotoIds','getCachedPhotoFace', 'savePhotoFaces', 'deletePhotoFaces'],
   'thumbnail-cache': ['getThumbnail'],
-  'people-store': ['getStoredPeople', 'createPerson', 'saveAllPeople'],
+  'people-store': ['getStoredPeople', 'createPerson', 'saveAllPeople','archiveLegacyPeople'],
+  'face-image-source': ['faceImageSource','faceImagePreview'],
 }
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/lib/idle-cluster-service.ts', import.meta.url))],
@@ -35,9 +36,11 @@ function setup(options = {}) {
   const io = {
     isFaceModelReady: async () => true, loadFaceApiModels: async () => {},
     getAnalyzedPhotoIdSet: async () => new Set(cache), getAllCachedFaceRecords: async () => [],
+    getLegacyEmptyPhotoIds: async () => new Set(),
     savePhotoFaces: async id => { cache.add(id) },
     deletePhotoFaces: async ids => { for (const id of ids) cache.delete(id) },
     getStoredPeople: () => [], saveAllPeople: () => {},
+    archiveLegacyPeople() {}, faceImageSource: async p=>p.dataUrl, faceImagePreview: async()=>undefined,
     detectFacesInImage: async url => { detections.push(url); return [] },
     ...options,
   }
@@ -197,4 +200,25 @@ test('pausing while validating an album stops the manual scan before the next ph
   await work
   assert.deepEqual(detected, ['one', 'two'])
   assert.equal(service.getState().backgroundActive, false)
+})
+test('opt-in missed face scan retries old negatives and missing photos without touching identified faces',async()=>{
+  const legacy = new Set(['old-empty','another-album'])
+  const {cache,service,detections} = setup({getLegacyEmptyPhotoIds:async()=>new Set(legacy),
+    savePhotoFaces:async id=>{legacy.delete(id);cache.add(id)}})
+  for (const id of ['old-empty','known-face','current-negative']) cache.add(id)
+  await service.setPhotos(['old-empty','known-face','current-negative','new'].map(id=>({id,name:id,dataUrl:id})))
+  await service.forceRunAll()
+  assert.deepEqual(detections,['new'])
+  await service.retryLegacyEmptyPhotos()
+  await service.retryLegacyEmptyPhotos()
+  assert.deepEqual(detections,['new','old-empty'])
+})
+test('temporary read failure is never recorded as a no-face photo and can be retried',async()=>{
+  let offline=true
+  const {cache,service}=setup({faceImageSource:async p=>offline?undefined:p.dataUrl})
+  await service.setPhotos(photos);await service.forceRunAll()
+  assert.equal(cache.size,0);assert.equal(service.getState().unreadableCount,2)
+  offline=false
+  await service.forceRunAll()
+  assert.deepEqual([...cache],['one','two']);assert.equal(service.getState().unreadableCount,0)
 })

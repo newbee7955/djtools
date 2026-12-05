@@ -6,11 +6,12 @@ import {
   deletePerson,
   removePhotoFromPerson,
   setPersonAvatar,
-  addPhotoToPerson
+  addPhotosToPerson, getStoredPeople, mergePeople, splitPerson, getArchivedPeople,
+  getPeopleArchiveSourceKey, findRestoredPerson, restoreArchivedPerson
 } from '../lib/people-store'
 import { PhotoThumbnail } from './PhotoThumbnail'
 import { IdleClusterService, IdleClusterState } from '../lib/idle-cluster-service'
-import { reconcilePeopleForPhotos } from '../lib/album-source-change'
+import { isFaceModelReady } from '../lib/face-model-storage'
 
 const FaceModelModal = React.lazy(() =>
   import('./FaceModelModal').then((m) => ({ default: m.FaceModelModal }))
@@ -40,7 +41,12 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const [showFaceModelModal, setShowFaceModelModal] = useState(false)
-  const [showRecommendation, setShowRecommendation] = useState(true)
+  const [editingGroups, setEditingGroups] = useState<'merge' | 'split' | null>(null)
+  const [mergeSourceId, setMergeSourceId] = useState('')
+  const [splitPhotos, setSplitPhotos] = useState<string[]>([])
+  const [splitName, setSplitName] = useState('')
+  const [viewArchive, setViewArchive] = useState<string | null>(null)
+  const [archived, setArchived] = useState<PersonProfile[]>([])
   const [newPersonName, setNewPersonName] = useState('')
   const [editingPersonId, setEditingPersonId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
@@ -59,55 +65,56 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
 
   const currentIdleState = idleState || internalIdleState
   const isForceRunning = currentIdleState.isForceRunning
+  const modelMissing = currentIdleState.status === 'no_model'
+  const [canRescan, setCanRescan] = useState(false)
+  React.useEffect(() => {
+    let active = true
+    if (showFaceModelModal) setCanRescan(false)
+    else void isFaceModelReady().then(ready => { if (active) setCanRescan(ready) })
+    return () => { active = false }
+  }, [modelMissing, showFaceModelModal])
+
+  const groupActionsBusy = Boolean(scanIncomplete || isForceRunning || currentIdleState.status === 'analyzing' || currentIdleState.status === 'paused')
+  const archiveSource = getPeopleArchiveSourceKey()
 
   const handleForceRun = async () => {
-    if (photos.length === 0) {
-      onToast('当前相册暂无照片')
-      return
-    }
-    // 若当前人物数为 0 且面孔数为 0，但照片已被标记过（因之前跨域错误被判为 0 人脸），自动转为全量重聚
-    if (
-      displayPeople.length === 0 &&
-      currentIdleState.facesFoundCount === 0 &&
-      currentIdleState.processedCount >= photos.length
-    ) {
-      await handleResetAndRecluster(true)
-      return
-    }
-
+    if (groupActionsBusy) return
+    if (!photos.length) { onToast('当前相册暂无照片'); return }
     try {
-      onToast('⚡ 正在全速提取人脸特征并执行增量聚类...')
       await IdleClusterService.getInstance().forceRunAll()
-      if (IdleClusterService.getInstance().getState().status === 'completed') onToast('✨ 增量人脸聚类完成！')
+      const state = IdleClusterService.getInstance().getState()
+      if (state.status === 'completed') onToast(state.unreadableCount
+        ? `本轮扫描结束，${state.unreadableCount} 张照片读取失败，可再次增量扫描。`
+        : state.facesFoundCount ? '增量人脸聚类完成' : '扫描已完成，没有检测到面孔。你仍可以手动建立人物。')
     } catch (err: any) {
-      if (err?.message?.includes('尚未下载')) {
-        setShowFaceModelModal(true)
-      } else {
-        alert(err.message || '聚类失败')
-      }
+      if (err?.message?.includes('尚未下载')) setShowFaceModelModal(true)
+      else onToast(err?.message || '增量聚类失败')
     }
   }
 
-  const handleResetAndRecluster = async (skipConfirm = false) => {
-    if (photos.length === 0) {
-      onToast('当前相册暂无照片')
-      return
-    }
-    if (!skipConfirm) {
-      const confirmed = window.confirm(
-        '确定要清空并全量重新聚类吗？\n\n' +
-        '• 将清空当前所有人物相册分组与自定义的人物名称；\n' +
-        '• 重新提取相册中照片人脸特征并从零构建人物关系。'
-      )
-      if (!confirmed) return
-    }
-
+  const handleRetryLegacy = async () => {
+    if (groupActionsBusy || !canRescan || !photos.length) return
+    if (!window.confirm('补扫旧版漏检？只重新读取旧版没有检出人脸的照片和待扫描照片。已有面孔记录和人工分组会保留，耗时取决于文件大小和相册来源。')) return
     try {
-      onToast('🔄 正在全量重新提取人脸特征并构建人物分类...')
-      await IdleClusterService.getInstance().resetAndReclusterAll()
-      if (IdleClusterService.getInstance().getState().status === 'completed') onToast('✨ 全量重新聚类完成！')
+      await IdleClusterService.getInstance().retryLegacyEmptyPhotos()
+      const state = IdleClusterService.getInstance().getState()
+      onToast(state.unreadableCount ? `补扫结束，${state.unreadableCount} 张照片未能读取，可再次增量扫描。`
+        : state.facesFoundCount ? '补扫已结束，人物分组已更新。' : '补扫已结束，没有检测到面孔。')
     } catch (err: any) {
-      alert(err?.message || '重聚类失败')
+      onToast(err?.message || '补扫失败，请检查相册和模型。')
+    }
+  }
+
+  const handleResetAndRecluster = async () => {
+    if (groupActionsBusy) return
+    if (!photos.length) { onToast('当前相册暂无照片'); return }
+    if (!window.confirm('使用本机已缓存的面孔重新分组？\n\n只更新自动分组，保留新版人工整理、旧版已命名人物和空组，不会删除照片。旧版默认姓名的人物可能包含人工调整，将先备份，可在「查看旧分组备份」中逐个恢复。')) return
+    try {
+      await IdleClusterService.getInstance().resetAndReclusterAll()
+      onToast('已用缓存重新分组，人工整理的人物保持不变。')
+      if (viewArchive && viewArchive === getPeopleArchiveSourceKey()) setArchived(getArchivedPeople())
+    } catch (err: any) {
+      onToast(err?.message || '未能用缓存重新分组')
     }
   }
 
@@ -128,37 +135,6 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
     )
   }, [people, photos, photoMap])
 
-  // Auto reconcile: if any people have photoIds that do not belong to current photo pool, prune or clear them
-  React.useEffect(() => {
-    if (scanIncomplete || photos.length === 0 || people.length === 0) return
-    const currentPhotoIdSet = new Set(photos.map((p) => p.id))
-    const hasStale = people.some(
-      (p) => p.photoIds.length > 0 && !p.photoIds.some((id) => currentPhotoIdSet.has(id))
-    )
-    if (hasStale) {
-      const reconciled = reconcilePeopleForPhotos(people, photos.map((p) => p.id))
-      onUpdatePeople(reconciled.people)
-      if (reconciled.removedStaleSource) {
-        onToast('已自动清理上一数据源遗留的人物分类')
-      }
-    }
-  }, [scanIncomplete, photos, people, onUpdatePeople, onToast])
-
-
-  // Photos tagged with "人像" that are not yet assigned to ANY person
-  const unassignedPortraitPhotos = React.useMemo(() => {
-    const allAssignedIds = new Set<string>()
-    for (const p of people) {
-      for (const id of p.photoIds) {
-        allAssignedIds.add(id)
-      }
-    }
-    return photos.filter((p) => {
-      const hasPortraitTag = p.aiTags?.includes('人像') || p.tags?.includes('人像')
-      return hasPortraitTag && !allAssignedIds.has(p.id)
-    })
-  }, [photos, people])
-
   // Currently selected person
   const currentPerson = people.find((p) => p.id === selectedPersonId)
 
@@ -170,82 +146,53 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
       .filter((p): p is PhotoItem => Boolean(p))
   }, [currentPerson, photoMap])
 
-  // Handle create new person
-  const handleCreatePerson = (initialIds: string[] = []) => {
-    const name = newPersonName.trim() || `人物 ${people.length + 1}`
-    const newPerson = createPerson(name, initialIds)
-    onUpdatePeople([...people, newPerson])
-    setNewPersonName('')
-    setIsCreating(false)
-    setSelectedPersonId(newPerson.id)
+  // The parent also persists this callback, so use the entire committed
+  // snapshot, including corrections or background updates made since render.
+  const commit = (edit: () => void): boolean => {
+    try { edit(); onUpdatePeople(getStoredPeople()); return true }
+    catch (err: any) { onToast(err?.message || '人物分组保存失败'); return false }
   }
 
-  // Handle rename
+  const handleCreatePerson = () => {
+    let id = ''
+    if (!commit(() => { id = createPerson(newPersonName).id })) return
+    setNewPersonName('')
+    setIsCreating(false)
+    setSelectedPersonId(id)
+  }
+
   const handleSaveRename = (personId: string) => {
-    if (editName.trim()) {
-      renamePerson(personId, editName.trim())
-      onUpdatePeople(
-        people.map((p) => (p.id === personId ? { ...p, name: editName.trim() } : p))
-      )
-    }
+    if (editName.trim() && !commit(() => renamePerson(personId, editName))) return
     setEditingPersonId(null)
   }
 
-  // Handle delete person
   const handleDeletePerson = (personId: string, name: string) => {
-    if (window.confirm(`确定要删除人物「${name}」吗？（照片本身不会被删除）`)) {
-      deletePerson(personId)
-      onUpdatePeople(people.filter((p) => p.id !== personId))
-      if (selectedPersonId === personId) {
-        setSelectedPersonId(null)
-      }
-    }
+    if (!window.confirm(`删除人物「${name}」？照片仍会保留在相册中。`)) return
+    if (commit(() => deletePerson(personId)) && selectedPersonId === personId) setSelectedPersonId(null)
   }
 
-  // Handle remove photo from person
   const handleRemovePhoto = (photoId: string) => {
-    if (!currentPerson) return
-    removePhotoFromPerson(currentPerson.id, photoId)
-    onUpdatePeople(
-      people.map((p) =>
-        p.id === currentPerson.id
-          ? { ...p, photoIds: p.photoIds.filter((id) => id !== photoId) }
-          : p
-      )
-    )
-  }
-
-  // Handle set avatar
-  const handleSetAvatar = (photoId: string) => {
-    if (!currentPerson) return
-    setPersonAvatar(currentPerson.id, photoId)
-    onUpdatePeople(
-      people.map((p) =>
-        p.id === currentPerson.id ? { ...p, avatarPhotoId: photoId } : p
-      )
-    )
-  }
-
-  // Batch add photos to current person
-  const handleBatchAddPhotos = () => {
-    if (!currentPerson || selectedAddPhotoIds.length === 0) return
-    for (const pid of selectedAddPhotoIds) {
-      addPhotoToPerson(currentPerson.id, pid)
+    if (currentPerson && commit(() => removePhotoFromPerson(currentPerson.id, photoId))) {
+      onToast('已移除，自动分组会跳过此人物的这张照片。')
     }
-    const updatedIds = Array.from(new Set([...currentPerson.photoIds, ...selectedAddPhotoIds]))
-    onUpdatePeople(
-      people.map((p) =>
-        p.id === currentPerson.id
-          ? {
-              ...p,
-              photoIds: updatedIds,
-              avatarPhotoId: p.avatarPhotoId || updatedIds[0]
-            }
-          : p
-      )
-    )
+  }
+
+  const handleSetAvatar = (photoId: string) => {
+    if (currentPerson) commit(() => setPersonAvatar(currentPerson.id, photoId))
+  }
+
+  const handleBatchAddPhotos = () => {
+    if (!currentPerson || !selectedAddPhotoIds.length || !commit(() => addPhotosToPerson(currentPerson.id, selectedAddPhotoIds))) return
     setSelectedAddPhotoIds([])
     setShowAddPhotosModal(false)
+  }
+
+  const openArchive = () => {
+    try {
+      if (!archiveSource) { onToast('当前相册来源尚未就绪'); return }
+      setArchived(getArchivedPeople())
+      setViewArchive(archiveSource)
+    } catch (err: any) { onToast(err?.message || '旧分组备份读取失败') }
   }
 
   // --- Sub-view: Single Person Album ---
@@ -256,7 +203,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-border/60">
           <div className="flex items-center gap-4">
             <button
-              onClick={() => setSelectedPersonId(null)}
+              onClick={() => { setSelectedPersonId(null); setEditingGroups(null); setEditingPersonId(null) }}
               className="p-2 rounded-xl bg-muted/50 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
               title="返回所有人物"
             >
@@ -319,13 +266,19 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                 </div>
               )}
               <p className="text-xs text-muted-foreground mt-0.5">
-                共 {currentPersonPhotos.length} 张照片
+                {currentPersonPhotos.length} 张照片{currentPerson.grouping === 'manual' ? ' · 已手动整理' : ''}
               </p>
             </div>
           </div>
 
           {/* Action Buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {displayPeople.length > 1 && <button disabled={groupActionsBusy}
+              onClick={() => { setMergeSourceId(''); setEditingGroups('merge') }}
+              className="rounded-xl px-3 py-1.5 text-xs bg-muted text-foreground disabled:opacity-50">合并其他人物</button>}
+            {currentPersonPhotos.length > 0 && <button disabled={groupActionsBusy}
+              onClick={() => { setSplitName(''); setSplitPhotos([]); setEditingGroups('split') }}
+              className="rounded-xl px-3 py-1.5 text-xs bg-muted text-foreground disabled:opacity-50">拆出新人物</button>}
             <button
               onClick={() => setShowAddPhotosModal(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-muted/60 hover:bg-muted text-foreground text-xs font-medium border border-border/40 transition-colors shadow-2xs"
@@ -354,6 +307,49 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             </button>
           </div>
         </div>
+
+        {editingGroups && (
+          <section className="space-y-3 rounded-xl border border-border bg-card p-4 text-sm">
+            <h3 className="font-semibold">{editingGroups === 'merge' ? '合并到「' + currentPerson.name + '」' : '从「' + currentPerson.name + '」拆出新人物'}</h3>
+            {editingGroups === 'merge' ? <>
+              <p className="text-xs text-muted-foreground">保留「{currentPerson.name}」的姓名和头像。选中的另一组将并入此人物。</p>
+              <label className="flex items-center gap-2">要并入的人物
+                <select value={mergeSourceId} onChange={e => setMergeSourceId(e.target.value)} className="rounded border border-border bg-background p-1">
+                  <option value="">请选择</option>
+                  {displayPeople.filter(p => p.id !== currentPerson.id).map(p => <option key={p.id} value={p.id}>{p.name}（{p.photoIds.length} 张）</option>)}
+                </select>
+              </label>
+            </> : <>
+              <p className="text-xs text-muted-foreground">勾选属于另一个人的照片。拆分后，这些照片不会再自动归回「{currentPerson.name}」。</p>
+              <label className="flex items-center gap-2">新人物姓名
+                <input value={splitName} onChange={e => setSplitName(e.target.value)} className="rounded border border-border bg-background px-2 py-1" />
+              </label>
+              <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-8 gap-2 max-h-64 overflow-auto">
+                {currentPersonPhotos.map(photo => <label key={photo.id} className="min-w-0 cursor-pointer text-xs">
+                  <div className="aspect-square overflow-hidden rounded"><PhotoThumbnail photo={photo} /></div>
+                  <span className="flex gap-1 items-center"><input type="checkbox" aria-label={photo.name}
+                    checked={splitPhotos.includes(photo.id)} onChange={e => setSplitPhotos(e.target.checked ? [...splitPhotos, photo.id] : splitPhotos.filter(id => id !== photo.id))} />
+                    <span className="truncate" title={photo.relativePath}>{photo.name}</span></span>
+                </label>)}
+              </div>
+            </>}
+            <div className="flex gap-2">
+              <button className="rounded-lg px-3 py-1.5 bg-primary text-primary-foreground disabled:opacity-50"
+                disabled={groupActionsBusy || (editingGroups === 'merge' ? !mergeSourceId : !splitPhotos.length || !splitName.trim())}
+                onClick={() => {
+                  if (editingGroups === 'merge') {
+                    if (!commit(() => mergePeople(currentPerson.id, mergeSourceId))) return
+                    onToast('两组照片已合并。')
+                  } else {
+                    if (!commit(() => splitPerson(currentPerson.id, splitPhotos, splitName))) return
+                    onToast('已将所选照片拆出为新人物。')
+                  }
+                  setEditingGroups(null)
+                }}>{editingGroups === 'merge' ? '确认合并' : '确认拆分'}</button>
+              <button className="rounded-lg px-3 py-1.5 bg-muted text-foreground" onClick={() => setEditingGroups(null)}>取消</button>
+            </div>
+          </section>
+        )}
 
         {/* Photos Grid */}
         {currentPersonPhotos.length === 0 ? (
@@ -612,11 +608,11 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                       <>
                         <span className="text-emerald-500">✓</span>
                         <span>
-                          人脸扫描与聚类已全部完成 ({currentIdleState.totalCount}/{currentIdleState.totalCount})
+                          {currentIdleState.unreadableCount ? '本轮扫描结束' : '人脸扫描与聚类已全部完成'} ({currentIdleState.processedCount}/{currentIdleState.totalCount})
                         </span>
                       </>
                     ) : currentIdleState.status === 'no_model' ? (
-                      '离线人脸识别模型未就绪'
+                      canRescan ? '离线人脸识别模型已就绪' : '离线人脸识别模型未就绪'
                     ) : currentIdleState.status === 'analyzing' ? (
                       `${isForceRunning ? '全速' : '后台空闲'}扫描归类中 (${currentIdleState.processedCount} / ${currentIdleState.totalCount})`
                     ) : currentIdleState.status === 'paused' ? (
@@ -635,7 +631,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
 
                   {isAllCompleted ? (
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold border border-emerald-500/30">
-                      已 100% 增量归整
+                      {currentIdleState.unreadableCount ? '可重试' : '扫描完成'}
                     </span>
                   ) : currentIdleState.totalCount > 0 ? (
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold border border-primary/20">
@@ -651,11 +647,12 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                 </div>
 
                 <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                  {isAllCompleted &&
-                    `全量照片人脸特征已持久化并增量归聚至 ${people.length} 位人物。新导入照片将在后台空闲时毫秒级自动追加识别，不影响已有命名`}
+                  {isAllCompleted && (currentIdleState.facesFoundCount
+                    ? `已发现 ${currentIdleState.facesFoundCount} 处面孔。可以合并同一人物或拆出误归的照片。`
+                    : currentIdleState.unreadableCount ? '已读取的照片中没有检测到面孔。' : '本次扫描没有检测到面孔，可以手动创建人物相册。')}
                   {!isAllCompleted &&
                     currentIdleState.status === 'no_model' &&
-                    '下载约 6.6MB 端侧神经网络离线模型后即可完全离线自动识别归类'}
+                    (canRescan ? '可使用增量扫描处理待识别的照片。' : '下载约 6.6 MB 的模型后即可离线识别人脸。')}
                   {!isAllCompleted &&
                     currentIdleState.status === 'analyzing' &&
                     `正在分析: ${currentIdleState.currentPhotoName || '提取面孔特征...'} • 零卡顿避让用户操作`}
@@ -666,6 +663,10 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     currentIdleState.status === 'paused' &&
                     '正在检查或切换相册来源，确认后将继续扫描'}
                 </p>
+
+                {!!currentIdleState.unreadableCount && <p className="mt-1 text-xs text-muted-foreground">
+                  有 {currentIdleState.unreadableCount} 张照片读取失败。请检查文件或连接，再点「立即增量聚类」重试。
+                </p>}
 
                 {/* Persistent Progress Bar */}
                 {currentIdleState.totalCount > 0 && (
@@ -715,77 +716,56 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
             <span>什么是空闲？</span>
           </button>
 
-          {/* Action Button: Download model, Reset recluster, or Force incremental run */}
-          {currentIdleState.status === 'no_model' ? (
-            <button
-              onClick={() => setShowFaceModelModal(true)}
-              className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs transition-all active:scale-95"
-            >
-              下载模型
-            </button>
+          <button onClick={handleResetAndRecluster} disabled={groupActionsBusy}
+            title="使用本机已缓存的面孔更新自动分组，保留照片和人工整理"
+            className="px-3 py-1.5 rounded-xl bg-muted text-foreground text-xs font-medium disabled:opacity-50">用缓存重新分组</button>
+          {modelMissing && !canRescan ? (
+            <button onClick={() => setShowFaceModelModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium">下载模型</button>
           ) : (
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => handleResetAndRecluster()}
-                disabled={isForceRunning || scanIncomplete}
-                className="px-2.5 py-1.5 rounded-xl bg-muted/60 hover:bg-destructive/10 hover:text-destructive text-muted-foreground text-xs font-medium transition-colors active:scale-95 disabled:opacity-50 flex items-center gap-1"
-                title="清空当前人物分类，并基于相册内全部照片从零执行全量重新聚类"
-              >
-                <span>🔄</span>
-                <span className="hidden md:inline">全量重聚</span>
-              </button>
-              <button
-                onClick={handleForceRun}
-                disabled={isForceRunning || scanIncomplete}
-                className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50 transition-all active:scale-95 flex items-center gap-1"
-                title="跳过空闲等待，全速增量分析剩余照片并实时归入人物库"
-              >
-                <span>{isForceRunning ? '⏳' : '⚡'}</span>
-                <span>{isForceRunning ? '聚类中...' : '立即增量聚类'}</span>
-              </button>
-            </div>
+            <button onClick={handleForceRun} disabled={groupActionsBusy}
+              className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs disabled:opacity-50"
+              title="跳过空闲等待，全速增量分析剩余照片并实时归入人物库">
+              {isForceRunning ? '聚类中...' : '立即增量聚类'}
+            </button>
           )}
             </div>
           </div>
         )
       })()}
 
-      {/* AI Smart Portrait Recommendation Card: Slim & Dismissible */}
-      {showRecommendation && unassignedPortraitPhotos.length > 0 && (
-        <div className="p-3 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-between gap-3 text-xs shadow-2xs animate-in fade-in duration-150">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="text-base flex-shrink-0">✨</span>
-            <div className="min-w-0 truncate">
-              <span className="font-semibold text-foreground">
-                本地 AI 发现了 {unassignedPortraitPhotos.length} 张待归类的人像照片
-              </span>
-              <span className="text-muted-foreground ml-2 hidden md:inline">
-                已自动识别人像特征，点击可快速归入新人物。
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <button
-              onClick={() => {
-                const p = createPerson(`人物 ${people.length + 1}`, unassignedPortraitPhotos.map((item) => item.id))
-                onUpdatePeople([...people, p])
-                setSelectedPersonId(p.id)
-              }}
-              className="px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-xs font-medium shadow-2xs"
-            >
-              一键归入新人物
-            </button>
-            <button
-              onClick={() => setShowRecommendation(false)}
-              className="text-muted-foreground hover:text-foreground text-xs p-1"
-              title="关闭提示"
-            >
-              ✕
-            </button>
-          </div>
+      <div className="rounded-xl border border-border/60 bg-card p-3 text-xs text-muted-foreground space-y-2">
+        <p>缓存重分只更新自动分组，可以离线使用。首次重分前会在本机备份此相册的旧版人物，照片和已标记的人工整理都会保留。</p>
+        <button className="rounded-lg bg-muted text-foreground px-3 py-1.5" onClick={openArchive}>查看旧分组备份</button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="rounded-lg bg-muted text-foreground px-3 py-1.5 disabled:opacity-50"
+            disabled={groupActionsBusy || !photos.length || !canRescan}
+            onClick={handleRetryLegacy}>补扫旧版漏检</button>
+          <p>只重读旧版未检出面孔的照片和待扫描照片。需要离线模型，耗时取决于文件大小和相册来源。</p>
         </div>
-      )}
+        {archiveSource && viewArchive === archiveSource && <section className="pt-2 space-y-2">
+          <div className="flex justify-between"><h3 className="font-semibold text-foreground">此相册的旧分组备份</h3>
+            <button className="px-2 text-foreground" onClick={() => setViewArchive(null)}>收起</button></div>
+          {!archived.length && <p>此相册暂无旧版人物备份。</p>}
+          {archived.map(old => {
+            const kept = findRestoredPerson(people, old)
+            const avatar = old.avatarPhotoId && photoMap.get(old.avatarPhotoId)
+            return <details key={old.id} className="rounded-lg border border-border p-2">
+              <summary className="cursor-pointer text-foreground">{old.name} · {old.photoIds.length} 张照片</summary>
+              <div className="flex items-start gap-3 mt-2">
+                {avatar && <div className="h-12 w-12 shrink-0 rounded-full overflow-hidden"><PhotoThumbnail photo={avatar} alt={old.name + '的旧头像'} /></div>}
+                <div className="min-w-0"><p>原头像 · {old.avatarPhotoId || '未设置'}</p>
+                  <ul className="my-2 max-h-32 overflow-auto break-all">{old.photoIds.map(id => <li key={id}>{id}</li>)}</ul>
+                  <button disabled={!!kept || groupActionsBusy} className="rounded-lg px-3 py-1.5 bg-primary text-primary-foreground disabled:opacity-50"
+                    onClick={() => { if (commit(() => restoreArchivedPerson(old.id))) onToast('已恢复为手动人物，原有照片和头像已保留。') }}>
+                    {kept ? '已保留在当前相册' : '恢复为手动人物'}
+                  </button>
+                </div>
+              </div>
+            </details>
+          })}
+        </section>}
+      </div>
 
       {/* Create Person Inline Modal/Card */}
       {isCreating && (
@@ -824,15 +804,16 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           <div className="text-5xl mb-4 opacity-40">👥</div>
           <p className="text-base font-semibold text-foreground">暂无人物分类</p>
           <p className="text-xs text-muted-foreground/80 mt-1 max-w-sm text-center">
-            点击上方「全量重聚」或「深度人脸聚类」自动归整，也可手动新建人物建立专属回忆相册。
+            可下载模型并扫描照片，或使用已经识别的面孔重新分组。没有面孔记录时也可以手动新建人物。
           </p>
           <div className="flex flex-wrap justify-center items-center gap-3 mt-5">
             <button
-              onClick={() => handleResetAndRecluster()}
+              onClick={handleResetAndRecluster}
+              disabled={groupActionsBusy}
               className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-medium shadow-xs flex items-center gap-1.5"
             >
               <span>🔄</span>
-              <span>立即全量聚类</span>
+              <span>立即全量聚类（使用缓存）</span>
             </button>
             <button
               onClick={() => setIsCreating(true)}
