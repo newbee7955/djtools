@@ -157,9 +157,13 @@ test('damaged people storage can still be displayed without allowing an edit to 
 })
 
 test('repeat incremental and full grouping cannot put an excluded look-alike back into the corrected group', () => {
-  const rows = ['keep','removed','new'].map((photoId,i) => ({
-    photoId, faceIndex:0, score:.9, descriptor:Float32Array.from({length:128},(_,j)=> j===0 ? .1+i*.01 : .01),
-  }))
+  const rows = ['keep','removed','new'].map((photoId,i) => {
+    const theta = i * 0.04
+    const descriptor = new Float32Array(512)
+    descriptor[0] = Math.cos(theta)
+    descriptor[1] = Math.sin(theta)
+    return { photoId, faceIndex:0, score:.9, descriptor }
+  })
   const catalog = store.faceCatalog(rows)
   store.saveAllPeople([group('a','甲',['keep','removed'], {faceRefs:[ref('keep',0),ref('removed',0)]})])
   store.removePhotoFromPerson('a','removed')

@@ -38,6 +38,7 @@ import {
 import {
   getStoredPeople,
   getStoredUserTags,
+  saveAllUserTags,
   setPeopleArchiveSource,
   saveAllPeople
 } from './lib/people-store'
@@ -45,10 +46,23 @@ import { OnThisDayBanner } from './components/OnThisDayBanner'
 import { TimelineGallery } from './components/TimelineGallery'
 import { PeopleView } from './components/PeopleView'
 import { PhotoViewerModal } from './components/PhotoViewerModal'
+import { PhotoContextMenu, RenamePhotoModal } from './components/PhotoContextMenu'
 import { SlideshowModal } from './components/SlideshowModal'
 import { IdleClusterService, IdleClusterState } from './lib/idle-cluster-service'
-import { clearAllCachedFaceRecords } from './lib/face-cache-store'
+import { clearAllCachedFaceRecords, deletePhotoFaces, renameCachedPhotoFace } from './lib/face-cache-store'
 import { reconcilePeopleForPhotos, switchAlbumSource } from './lib/album-source-change'
+import {
+  buildRenamedRelativePath,
+  copyImageViaBrowserClipboard,
+  copyTextToClipboard,
+  formatFullLocalPath,
+  remapPeopleAfterRename,
+  remapUserTagsAfterRename,
+  removePhotoFromPeople,
+  removePhotoFromUserTags,
+  type PhotoContextMenuAction,
+  type PhotoContextMenuState
+} from './lib/photo-actions'
 
 function LocalScanStatus() {
   const [seconds, setSeconds] = useState(0)
@@ -104,9 +118,11 @@ export const App: React.FC = () => {
   const [people, setPeople] = useState<PersonProfile[]>(() => getStoredPeople())
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
-  // Modals
+  // Modals & Context Menu
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoItem | null>(null)
   const [slideshowPhotos, setSlideshowPhotos] = useState<PhotoItem[] | null>(null)
+  const [contextMenu, setContextMenu] = useState<PhotoContextMenuState | null>(null)
+  const [renameTarget, setRenameTarget] = useState<PhotoItem | null>(null)
   const mainScrollRef = useRef<HTMLElement>(null)
 
   // Loading & AI progress
@@ -908,6 +924,177 @@ export const App: React.FC = () => {
     saveAllPeople(newPeople)
   }
 
+  // Right-click photo context menu handler
+  const handleOpenPhotoContextMenu = useCallback((e: React.MouseEvent, photo: PhotoItem) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setContextMenu({ photo, x: e.clientX, y: e.clientY })
+  }, [])
+
+  const handleCopyPhotoImage = useCallback(async (photo: PhotoItem) => {
+    try {
+      if (albumSource.type === 'local' && sdk?.workspace?.copyImage) {
+        try {
+          await sdk.workspace.copyImage(photo.relativePath, 'time-album')
+          showToast(`已复制图片「${photo.name}」到剪贴板`)
+          return
+        } catch {
+          // Fallback to browser canvas PNG clipboard (e.g. WebP / AVIF)
+        }
+      }
+      let src = photo.dataUrl
+      if (!src && albumSource.type === 'local' && sdk?.workspace) {
+        src = await sdk.workspace.readFile(photo.relativePath, 'time-album')
+      }
+      src ||= photo.thumbnailUrl
+      if (!src) throw new Error('暂无法读取该图片内容')
+      await copyImageViaBrowserClipboard(src)
+      showToast(`已复制图片「${photo.name}」到剪贴板`)
+    } catch (err: any) {
+      showToast(err?.message || '复制图片失败')
+    }
+  }, [albumSource.type, sdk])
+
+  const handleRenamePhoto = useCallback(async (photo: PhotoItem, newName: string) => {
+    if (albumSource.type !== 'local' || !sdk?.workspace) {
+      throw new Error('仅本地相册支持重命名操作')
+    }
+    const oldRel = photo.relativePath
+    const newRel = buildRenamedRelativePath(oldRel, newName)
+    await sdk.workspace.renameFile(oldRel, newRel, 'time-album')
+
+    const updatedPhoto: PhotoItem = {
+      ...photo,
+      id: newRel,
+      name: newName,
+      relativePath: newRel,
+      thumbnailKey: previewKey(directory, {
+        name: newName,
+        relativePath: newRel,
+        size: photo.size,
+        updatedAt: photo.updatedAt
+      })
+    }
+    setPhotos((prev) => prev.map((p) => (p.id === photo.id ? updatedPhoto : p)))
+    setSelectedPhoto((curr) => (curr?.id === photo.id ? updatedPhoto : curr))
+
+    const storedPeople = getStoredPeople()
+    const remappedPeople = remapPeopleAfterRename(storedPeople, photo.id, newRel)
+    if (remappedPeople.changed) {
+      saveAllPeople(remappedPeople.people)
+      setPeople(remappedPeople.people)
+    }
+
+    const storedTags = getStoredUserTags()
+    const remappedTags = remapUserTagsAfterRename(storedTags, photo.id, newRel)
+    if (remappedTags.changed) {
+      saveAllUserTags(remappedTags.tagsMap)
+    }
+
+    await renameCachedPhotoFace(photo.id, newRel)
+    showToast(`已重命名为「${newName}」`)
+  }, [albumSource.type, directory, sdk])
+
+  const handleDeletePhoto = useCallback(async (photo: PhotoItem) => {
+    if (albumSource.type !== 'local' || !sdk?.workspace) {
+      showToast('云端对象存储相册为只读模式，无法删除文件')
+      return
+    }
+    if (!window.confirm(`确定要将照片「${photo.name}」移至回收站吗？`)) return
+
+    try {
+      if (sdk.workspace.trashFile) {
+        try {
+          await sdk.workspace.trashFile(photo.relativePath, 'time-album')
+        } catch {
+          // Network mounts or unsupported drives may reject Recycle Bin
+          if (!window.confirm(`当前目录不支持移入回收站，是否永久删除「${photo.name}」？此操作不可撤销。`)) {
+            return
+          }
+          await sdk.workspace.deleteFile(photo.relativePath, 'time-album')
+        }
+      } else {
+        await sdk.workspace.deleteFile(photo.relativePath, 'time-album')
+      }
+
+      const list = displayedPhotos.current
+      const idx = list.findIndex((p) => p.id === photo.id)
+      const remaining = list.filter((p) => p.id !== photo.id)
+      setPhotos(remaining)
+      setSelectedPhoto((curr) => {
+        if (curr?.id !== photo.id) return curr
+        if (remaining.length === 0) return null
+        return remaining[Math.min(idx, remaining.length - 1)]
+      })
+
+      const storedPeople = getStoredPeople()
+      const cleanedPeople = removePhotoFromPeople(storedPeople, photo.id)
+      if (cleanedPeople.changed) {
+        saveAllPeople(cleanedPeople.people)
+        setPeople(cleanedPeople.people)
+      }
+
+      const storedTags = getStoredUserTags()
+      const cleanedTags = removePhotoFromUserTags(storedTags, photo.id)
+      if (cleanedTags.changed) {
+        saveAllUserTags(cleanedTags.tagsMap)
+      }
+
+      await deletePhotoFaces([photo.id])
+      showToast(`已删除「${photo.name}」`)
+    } catch (err: any) {
+      showToast(err?.message || '删除照片失败，请检查文件权限')
+    }
+  }, [albumSource.type, sdk])
+
+  const handlePhotoContextAction = useCallback((action: PhotoContextMenuAction, photo: PhotoItem) => {
+    switch (action) {
+      case 'view':
+        void handleSelectPhoto(photo)
+        break
+      case 'slideshow': {
+        const base = filteredPhotos.some((p) => p.id === photo.id) ? filteredPhotos : photos
+        const idx = base.findIndex((p) => p.id === photo.id)
+        const ordered = idx > 0 ? [...base.slice(idx), ...base.slice(0, idx)] : base
+        setSlideshowPhotos(ordered)
+        break
+      }
+      case 'similar':
+        setSelectedPhoto(null)
+        setDiscover({ section: '智能搜图', reference: photo })
+        break
+      case 'copy-image':
+        void handleCopyPhotoImage(photo)
+        break
+      case 'copy-name':
+        void copyTextToClipboard(photo.name)
+          .then(() => showToast(`已复制文件名：${photo.name}`))
+          .catch(() => showToast('复制文件名失败'))
+        break
+      case 'copy-path': {
+        const fullPath = formatFullLocalPath(directory, photo.relativePath)
+        void copyTextToClipboard(fullPath)
+          .then(() => showToast('已复制文件完整路径'))
+          .catch(() => showToast('复制路径失败'))
+        break
+      }
+      case 'show-in-folder':
+        if (sdk?.workspace?.showItemInFolder) {
+          void sdk.workspace.showItemInFolder(photo.relativePath, 'time-album')
+            .catch((err: any) => showToast(err?.message || '无法在文件夹中显示该照片'))
+        } else {
+          void handleOpenLocalDirectory()
+        }
+        break
+      case 'rename':
+        setRenameTarget(photo)
+        break
+      case 'delete':
+        void handleDeletePhoto(photo)
+        break
+    }
+  }, [directory, filteredPhotos, handleCopyPhotoImage, handleDeletePhoto, handleSelectPhoto, photos, sdk])
+
   // Switch album source handlers
   const applyAlbumSource = async (newSource: AlbumSource, successMessage: string, previousSource = albumSource) => {
     const changed = await switchAlbumSource(previousSource, newSource, {
@@ -1405,6 +1592,7 @@ export const App: React.FC = () => {
               <OnThisDayBanner
                 memories={memories}
                 onSelectPhoto={handleSelectPhoto}
+                onPhotoContextMenu={handleOpenPhotoContextMenu}
                 onPlaySlideshow={(mPhotos) => setSlideshowPhotos(mPhotos)}
               />
             )}
@@ -1449,6 +1637,7 @@ export const App: React.FC = () => {
                 monthGroups={monthGroups}
                 gridSize={gridSize}
                 onSelectPhoto={handleSelectPhoto}
+                onPhotoContextMenu={handleOpenPhotoContextMenu}
                 onPlaySlideshow={(mPhotos) => setSlideshowPhotos(mPhotos)}
                 onTagClick={setActiveFilterTag}
                 onScrollTop={() => mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
@@ -1464,6 +1653,7 @@ export const App: React.FC = () => {
             idleState={idleClusterState}
             onUpdatePeople={handleUpdatePeople}
             onSelectPhoto={handleSelectPhoto}
+            onPhotoContextMenu={handleOpenPhotoContextMenu}
             onPlaySlideshow={(pPhotos) => setSlideshowPhotos(pPhotos)}
             onToast={showToast}
           />
@@ -1484,8 +1674,39 @@ export const App: React.FC = () => {
           people={people}
           onClose={() => setSelectedPhoto(null)}
           onSelectPhoto={handleSelectPhoto}
+          onPhotoContextMenu={handleOpenPhotoContextMenu}
           onUpdatePeople={handleUpdatePeople}
           onUpdatePhoto={handleUpdatePhoto}
+        />
+      )}
+
+      {/* Photo Right-Click Context Menu */}
+      {contextMenu && (
+        <PhotoContextMenu
+          photo={contextMenu.photo}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          isLocal={albumSource.type === 'local'}
+          onAction={handlePhotoContextAction}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* Rename Photo Modal */}
+      {renameTarget && (
+        <RenamePhotoModal
+          photo={renameTarget}
+          existingNames={new Set(
+            photos
+              .filter((p) => {
+                const parentA = p.relativePath.replace(/\\/g, '/').split('/').slice(0, -1).join('/')
+                const parentB = renameTarget.relativePath.replace(/\\/g, '/').split('/').slice(0, -1).join('/')
+                return parentA === parentB
+              })
+              .map((p) => p.name.toLowerCase())
+          )}
+          onConfirm={(newName) => handleRenamePhoto(renameTarget, newName)}
+          onClose={() => setRenameTarget(null)}
         />
       )}
 

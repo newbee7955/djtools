@@ -283,10 +283,29 @@ static void recordInjection() {
 }
 // Only report a Boolean hint for a mobile click on the approved monitor.
 // Do not read window titles, field contents, selection or clipboard.
+static bool windowOnMonitor(HWND hwnd, HMONITOR monitor) {
+    if (!hwnd || !monitor) return false;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    HWND candidate = root ? root : hwnd;
+    HMONITOR actual = MonitorFromWindow(candidate, MONITOR_DEFAULTTONULL);
+    if (!actual && candidate != hwnd) actual = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+    return actual == monitor;
+}
+
+static bool anyFocusedOnApproved(bool focusMatch, bool activeMatch, bool foregroundMatch) {
+    return focusMatch || activeMatch || foregroundMatch;
+}
+
 static bool focusedOnDisplay(GUITHREADINFO& gui) {
     RECT desktop{};
-    return approvedDesktop(desktop) && GetGUIThreadInfo(0, &gui) && gui.hwndFocus &&
-        MonitorFromWindow(gui.hwndFocus, MONITOR_DEFAULTTONULL) == g_monitor;
+    if (!approvedDesktop(desktop)) return false;
+    bool focusMatch = false;
+    bool activeMatch = false;
+    if (GetGUIThreadInfo(0, &gui)) {
+        focusMatch = windowOnMonitor(gui.hwndFocus, g_monitor);
+        activeMatch = windowOnMonitor(gui.hwndActive, g_monitor);
+    }
+    return anyFocusedOnApproved(focusMatch, activeMatch, windowOnMonitor(GetForegroundWindow(), g_monitor));
 }
 
 static bool likelyEditing() {
@@ -369,6 +388,11 @@ static int runSelfTest() {
         !wheelRouteAllowed(MOUSEWHEEL_ROUTING_FOCUS, true) ||
         !wheelRouteAllowed(MOUSEWHEEL_ROUTING_HYBRID, true)) return 1;
     std::cout << "approved-display wheel focus routing: PASS\n";
+    if (anyFocusedOnApproved(false, false, false) ||
+        !anyFocusedOnApproved(true, false, false) ||
+        !anyFocusedOnApproved(false, true, false) ||
+        !anyFocusedOnApproved(false, false, true)) return 1;
+    std::cout << "approved-display text focus fallback: PASS\n";
     return 0;
 }
 

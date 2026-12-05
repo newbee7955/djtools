@@ -6,6 +6,7 @@ interface TimelineGalleryProps {
   monthGroups: MonthGroup[]
   gridSize: GridSize
   onSelectPhoto: (photo: PhotoItem) => void
+  onPhotoContextMenu?: (e: React.MouseEvent, photo: PhotoItem) => void
   onPlaySlideshow: (photos: PhotoItem[]) => void
   onTagClick?: (tag: string) => void
   onScrollTop?: () => void
@@ -13,11 +14,12 @@ interface TimelineGalleryProps {
 
 // A network batch or a single decoded preview should not redraw thousands of cards.
 const PhotoCard = React.memo(function PhotoCard({
-  photo, aspect, onSelectPhoto, onTagClick
-}: Pick<TimelineGalleryProps, 'onSelectPhoto' | 'onTagClick'> & { photo: PhotoItem; aspect: string }) {
+  photo, aspect, onSelectPhoto, onPhotoContextMenu, onTagClick
+}: Pick<TimelineGalleryProps, 'onSelectPhoto' | 'onPhotoContextMenu' | 'onTagClick'> & { photo: PhotoItem; aspect: string }) {
   return (
     <div
       onClick={() => onSelectPhoto(photo)}
+      onContextMenu={onPhotoContextMenu ? (e) => onPhotoContextMenu(e, photo) : undefined}
       className={`group relative rounded-xl overflow-hidden cursor-pointer bg-muted/40 border border-border/40 shadow-xs hover:shadow-md transition-all duration-200 ${aspect}`}
     >
       <PhotoThumbnail photo={photo} />
@@ -73,6 +75,7 @@ export const TimelineGallery: React.FC<TimelineGalleryProps> = ({
   monthGroups,
   gridSize,
   onSelectPhoto,
+  onPhotoContextMenu,
   onPlaySlideshow,
   onTagClick,
   onScrollTop
@@ -195,7 +198,7 @@ export const TimelineGallery: React.FC<TimelineGalleryProps> = ({
               <div className={`grid ${getGridColsClass()}`}>
                 {group.photos.map((photo) => (
                   <PhotoCard key={photo.id} photo={photo} aspect={getItemHeightClass()}
-                    onSelectPhoto={onSelectPhoto} onTagClick={onTagClick} />
+                    onSelectPhoto={onSelectPhoto} onPhotoContextMenu={onPhotoContextMenu} onTagClick={onTagClick} />
                 ))}
               </div>
             </div>

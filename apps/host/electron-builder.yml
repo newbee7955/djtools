@@ -25,8 +25,8 @@ extraResources:
     to: album-assets
     # Old build directories can contain the full offline model set.
     filter: ["**/*", "!**/*.tmp", "!**/*.part", "!**/*.litertlm", "!**/*.traineddata.gz", "!**/*.traineddata"]
-  - from: ../../registry
-    to: registry
+  - from: release/bundled-plugins
+    to: registry/bundled
   - from: native/clipboard-observer/bin
     to: bin
   - from: native/album-reader/bin

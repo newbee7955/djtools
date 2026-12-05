@@ -24,6 +24,7 @@ interface PeopleViewProps {
   idleState?: IdleClusterState
   onUpdatePeople: (people: PersonProfile[]) => void
   onSelectPhoto: (photo: PhotoItem) => void
+  onPhotoContextMenu?: (e: React.MouseEvent, photo: PhotoItem) => void
   onPlaySlideshow: (photos: PhotoItem[]) => void
   onToast: (msg: string) => void
 }
@@ -35,6 +36,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   idleState,
   onUpdatePeople,
   onSelectPhoto,
+  onPhotoContextMenu,
   onPlaySlideshow,
   onToast
 }) => {
@@ -385,6 +387,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
               return (
                 <div
                   key={photo.id}
+                  onContextMenu={onPhotoContextMenu ? (e) => onPhotoContextMenu(e, photo) : undefined}
                   className="group relative rounded-xl overflow-hidden aspect-square bg-muted/40 border border-border/40 shadow-xs hover:shadow-md transition-all duration-200"
                 >
                   <div className="h-full cursor-pointer" onClick={() => onSelectPhoto(photo)}>
@@ -652,7 +655,7 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
                     : currentIdleState.unreadableCount ? '已读取的照片中没有检测到面孔。' : '本次扫描没有检测到面孔，可以手动创建人物相册。')}
                   {!isAllCompleted &&
                     currentIdleState.status === 'no_model' &&
-                    (canRescan ? '可使用增量扫描处理待识别的照片。' : '下载约 6.6 MB 的模型后即可离线识别人脸。')}
+                    (canRescan ? '可使用增量扫描处理待识别的照片。' : '下载约 15.4 MB 的 InsightFace 模型后即可离线识别人脸。')}
                   {!isAllCompleted &&
                     currentIdleState.status === 'analyzing' &&
                     `正在分析: ${currentIdleState.currentPhotoName || '提取面孔特征...'} • 零卡顿避让用户操作`}

@@ -16,6 +16,7 @@ interface PhotoViewerModalProps {
   onSimilar: () => void
   onClose: () => void
   onSelectPhoto: (photo: PhotoItem) => void
+  onPhotoContextMenu?: (e: React.MouseEvent, photo: PhotoItem) => void
   onUpdatePeople: (people: PersonProfile[]) => void
   onUpdatePhoto: (updated: PhotoItem) => void
 }
@@ -27,6 +28,7 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   onSimilar,
   onClose,
   onSelectPhoto,
+  onPhotoContextMenu,
   onUpdatePeople,
   onUpdatePhoto
 }) => {
@@ -284,7 +286,10 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
         </div>
 
         {/* Center Image Container */}
-        <div className="flex-1 flex items-center justify-center p-8 overflow-hidden">
+        <div
+          className="flex-1 flex items-center justify-center p-8 overflow-hidden"
+          onContextMenu={onPhotoContextMenu ? (e) => onPhotoContextMenu(e, photo) : undefined}
+        >
           {photo.dataUrl || photo.thumbnailUrl ? (
             <img
               src={photo.dataUrl || photo.thumbnailUrl}

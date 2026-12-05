@@ -51,7 +51,7 @@ register(
 )
 register(
   'workspace',
-    'get-directory set-directory select-directory list-files read-file read-photo-preview write-file delete-file rename-file create-directory open-directory reset-directory save-file-as select-file-to-open history:save history:list history:get history:delete git:status git:init git:commit git:log git:show git:checkout',
+    'get-directory set-directory select-directory list-files read-file read-photo-preview write-file delete-file trash-file show-in-folder copy-image rename-file create-directory open-directory reset-directory save-file-as select-file-to-open history:save history:list history:get history:delete git:status git:init git:commit git:log git:show git:checkout',
   'workspace',
 )
 register('screen', 'capture', 'screen.capture')
@@ -174,7 +174,7 @@ shape('workspace', {
   'select-directory': 's?',
   'list-files': 's? v? s? b? n?',
   'read-photo-preview': 's',
-  'read-file delete-file create-directory': 's s?',
+  'read-file delete-file trash-file show-in-folder copy-image create-directory': 's s?',
   'write-file rename-file': 's s s?',
   'save-file-as': 's s? v?',
   'select-file-to-open': 'v?',

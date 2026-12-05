@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain, screen } from 'electron'
 import { remoteDialogHtml } from './remote-dialog.ts'
+import { resolveConsentParent } from './remote-consent-policy.ts'
 import { join } from 'node:path'
 import { readSessionGrant, type SessionGrant } from '../services/remote-assist/session-grant.ts'
 
@@ -35,11 +36,24 @@ export async function requestRemoteConsent(parent: BrowserWindow | null, request
 function openPrompt(parent: BrowserWindow | null, request: ConsentRequest | { confirm: Confirmation }): Promise<SessionGrant | true | null> {
   if (active) return Promise.resolve(null)
   const grant = 'confirm' in request ? null : request
-  const area = (parent && !parent.isDestroyed() ? screen.getDisplayMatching(parent.getBounds()) : screen.getPrimaryDisplay()).workAreaSize
+  const isIncomingShare = grant?.shareDisplay === true
+  const parentValid = Boolean(parent && !parent.isDestroyed())
+  const policy = resolveConsentParent({
+    exists: parentValid,
+    visible: parentValid ? parent!.isVisible() : false,
+    minimized: parentValid ? parent!.isMinimized() : false
+  }, isIncomingShare)
+  const targetDisplay = policy.attachParent ? screen.getDisplayMatching(parent!.getBounds()) : screen.getPrimaryDisplay()
+  const area = targetDisplay.workArea
+  const width = Math.min(500, area.width)
+  const height = Math.min(grant ? (grant.shareDisplay ? 556 : 475) : 246, Math.max(200, area.height - 54))
   const win = new BrowserWindow({
-    ...(parent && !parent.isDestroyed() ? { parent, modal: true } : {}),
-    title: '豆角工具箱 · 远程协助', useContentSize: true, width: Math.min(500, area.width),
-    height: Math.min(grant ? (grant.shareDisplay ? 556 : 475) : 246, Math.max(200, area.height - 54)),
+    ...(policy.attachParent ? { parent: parent!, modal: true } : {
+      x: area.x + Math.max(0, Math.floor((area.width - width) / 2)),
+      y: area.y + Math.max(0, Math.floor((area.height - height) / 2))
+    }),
+    alwaysOnTop: policy.alwaysOnTop,
+    title: '豆角工具箱 · 远程协助', useContentSize: true, width, height,
     show: false, autoHideMenuBar: true, minimizable: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: join(__dirname, '../preload/remoteConsent.cjs') }
   })
@@ -63,6 +77,7 @@ function openPrompt(parent: BrowserWindow | null, request: ConsentRequest | { co
     }
     ipcMain.on('remote-consent:decision', onDecision)
     const deadline = setTimeout(() => { if (!win.isDestroyed()) win.close() }, 60_000)
+    win.once('focus', () => { if (!win.isDestroyed()) win.flashFrame(false) })
     win.once('closed', () => {
       clearTimeout(deadline)
       ipcMain.removeListener('remote-consent:decision', onDecision)
@@ -71,7 +86,11 @@ function openPrompt(parent: BrowserWindow | null, request: ConsentRequest | { co
     })
     win.webContents.once('did-finish-load', () => {
       win.webContents.send('remote-consent:model', { ...request, displays })
+      if (policy.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver')
       win.show()
+      win.moveTop()
+      win.focus()
+      if (isIncomingShare) win.flashFrame(true)
     })
     void win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(remoteDialogHtml)).catch(() => { if (!win.isDestroyed()) win.close() })
   })

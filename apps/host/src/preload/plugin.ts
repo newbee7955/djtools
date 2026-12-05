@@ -63,6 +63,12 @@ const sdk: DoujiaoSDK = {
       ipcRenderer.invoke('plugin:workspace:write-file', relativePath, content, scope),
     deleteFile: (relativePath: string, scope?: string) =>
       ipcRenderer.invoke('plugin:workspace:delete-file', relativePath, scope),
+    trashFile: (relativePath: string, scope?: string) =>
+      ipcRenderer.invoke('plugin:workspace:trash-file', relativePath, scope),
+    showItemInFolder: (relativePath: string, scope?: string) =>
+      ipcRenderer.invoke('plugin:workspace:show-in-folder', relativePath, scope),
+    copyImage: (relativePath: string, scope?: string) =>
+      ipcRenderer.invoke('plugin:workspace:copy-image', relativePath, scope),
     renameFile: (oldName: string, newName: string, scope?: string) =>
       ipcRenderer.invoke('plugin:workspace:rename-file', oldName, newName, scope),
     createDirectory: (relativePath: string, scope?: string) =>

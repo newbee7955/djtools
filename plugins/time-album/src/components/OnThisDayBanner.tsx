@@ -5,12 +5,14 @@ import { OnThisDayMemory, PhotoItem } from '../types/album'
 interface OnThisDayBannerProps {
   memories: OnThisDayMemory[]
   onSelectPhoto: (photo: PhotoItem) => void
+  onPhotoContextMenu?: (e: React.MouseEvent, photo: PhotoItem) => void
   onPlaySlideshow: (photos: PhotoItem[]) => void
 }
 
 export const OnThisDayBanner: React.FC<OnThisDayBannerProps> = ({
   memories,
   onSelectPhoto,
+  onPhotoContextMenu,
   onPlaySlideshow
 }) => {
   if (!memories || memories.length === 0) return null
@@ -66,6 +68,7 @@ export const OnThisDayBanner: React.FC<OnThisDayBannerProps> = ({
                 <div
                   key={photo.id}
                   onClick={() => onSelectPhoto(photo)}
+                  onContextMenu={onPhotoContextMenu ? (e) => onPhotoContextMenu(e, photo) : undefined}
                   className="group relative w-20 h-20 rounded-lg overflow-hidden cursor-pointer border border-border/40 shadow-xs hover:shadow-md transition-all duration-200"
                 >
                   <PhotoThumbnail photo={photo} memory />

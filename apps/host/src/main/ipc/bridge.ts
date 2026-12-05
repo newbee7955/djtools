@@ -661,6 +661,21 @@ export function registerPluginIpcBridge(): void {
     return workspaceService.deleteFile(effectiveScope, relativePath)
   })
 
+  handle('plugin:workspace:trash-file', async (event, relativePath: string, scope?: string) => {
+    const effectiveScope = getVerifiedScope(event.sender.id, scope)
+    return workspaceService.trashFile(effectiveScope, relativePath)
+  })
+
+  handle('plugin:workspace:show-in-folder', async (event, relativePath: string, scope?: string) => {
+    const effectiveScope = getVerifiedScope(event.sender.id, scope)
+    return workspaceService.showItemInFolder(effectiveScope, relativePath)
+  })
+
+  handle('plugin:workspace:copy-image', async (event, relativePath: string, scope?: string) => {
+    const effectiveScope = getVerifiedScope(event.sender.id, scope)
+    return workspaceService.copyImage(effectiveScope, relativePath)
+  })
+
   handle('plugin:workspace:rename-file', async (event, oldName: string, newName: string, scope?: string) => {
     const effectiveScope = getVerifiedScope(event.sender.id, scope)
     return workspaceService.renameFile(effectiveScope, oldName, newName)

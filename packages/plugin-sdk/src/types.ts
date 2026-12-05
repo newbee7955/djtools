@@ -419,6 +419,9 @@ export interface DoujiaoSDK {
     readFile(relativePath: string, scope?: string): Promise<string>;
     writeFile(relativePath: string, content: string, scope?: string): Promise<{ success: boolean; filePath: string }>;
     deleteFile(relativePath: string, scope?: string): Promise<boolean>;
+    trashFile?(relativePath: string, scope?: string): Promise<boolean>;
+    showItemInFolder?(relativePath: string, scope?: string): Promise<boolean>;
+    copyImage?(relativePath: string, scope?: string): Promise<boolean>;
     renameFile(oldName: string, newName: string, scope?: string): Promise<boolean>;
     createDirectory(relativePath: string, scope?: string): Promise<{ success: boolean; dirPath: string }>;
     openDirectory(scope?: string): Promise<void>;

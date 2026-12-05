@@ -1,7 +1,8 @@
 import { workspaceChild, workspaceChildForRead } from './workspace-path.ts'
 import { listWindowsNetworkAlbum } from './windows-album.ts'
 import { readJpegPreview } from './album-preview.ts'
-import { app, dialog, shell } from 'electron'
+import { systemClipboard } from './system-clipboard.ts'
+import { app, dialog, nativeImage, shell } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import { execFile } from 'node:child_process'
@@ -388,11 +389,44 @@ export class WorkspaceService {
     return false
   }
 
+  public async trashFile(scope: string, relativePath: string): Promise<boolean> {
+    const fullPath = this.resolveSafePath(scope, relativePath)
+    if (!fs.existsSync(fullPath)) return false
+    await shell.trashItem(fullPath)
+    return true
+  }
+
+  public showItemInFolder(scope: string, relativePath: string): boolean {
+    const fullPath = this.resolveSafePath(scope, relativePath)
+    if (!fs.existsSync(fullPath)) {
+      throw new Error(`文件不存在: ${relativePath}`)
+    }
+    shell.showItemInFolder(fullPath)
+    return true
+  }
+
+  public async copyImage(scope: string, relativePath: string): Promise<boolean> {
+    const fullPath = this.resolveSafePath(scope, relativePath)
+    if (!fs.existsSync(fullPath)) {
+      throw new Error(`文件不存在: ${relativePath}`)
+    }
+    const image = nativeImage.createFromPath(fullPath)
+    if (image.isEmpty()) {
+      throw new Error('无法直接解码该图片格式')
+    }
+    await systemClipboard().writeImage(image)
+    return true
+  }
+
   public renameFile(scope: string, oldName: string, newName: string): boolean {
     const oldPath = this.resolveSafePath(scope, oldName)
     const newPath = this.resolveSafePath(scope, newName)
     if (!fs.existsSync(oldPath)) {
       throw new Error(`原文件不存在: ${oldName}`)
+    }
+    const sameCaseInsensitive = process.platform === 'win32' && oldPath.toLowerCase() === newPath.toLowerCase()
+    if (!sameCaseInsensitive && fs.existsSync(newPath)) {
+      throw new Error(`目标文件已存在: ${newName}`)
     }
     fs.renameSync(oldPath, newPath)
     return true

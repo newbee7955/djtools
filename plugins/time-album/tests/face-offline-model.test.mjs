@@ -5,28 +5,36 @@ import test from 'node:test'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 
-// DOUJIAO_FACE_MODEL_TEST=1 enables the real, offline CPU models in a disposable
-// browser. CHROMIUM_PATH can point at a system Chromium if Playwright has none.
-test('offline models recognize two small faces across a group, a crop and a lightly edited crop', {
+// DOUJIAO_FACE_MODEL_TEST=1 enables the real, offline InsightFace ONNX models (SCRFD + ArcFace 512d)
+// in a disposable browser. CHROMIUM_PATH can point at a system Chromium if Playwright has none.
+test('offline InsightFace ONNX models recognize two small faces across a group, a crop and a lightly edited crop', {
   skip: process.env.DOUJIAO_FACE_MODEL_TEST !== '1',
   timeout: 120000,
 }, async t => {
   const src = fileURLToPath(new URL('../src/lib/', import.meta.url))
   const { outputFiles } = await build({
     stdin: { resolveDir: src, contents: `export * from './face-recognition';
-      export { faceCatalog, groupPhotoFaces } from './face-grouping';
-      export { saveModelFile, FACE_MODEL_FILES } from './face-model-storage';
-      export { tf } from '@vladmandic/face-api';` },
+      export { faceCatalog, groupPhotoFaces, cosineSimilarity } from './face-grouping';
+      export { saveModelFile, FACE_MODEL_FILES } from './face-model-storage';` },
     bundle: true, write: false, format: 'iife', globalName: 'album',
   })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
   const page = await browser.newPage()
-  const requests = []
-  await page.route('**/*', route => {
+  const externalRequests = []
+  const ortDistDir = new URL('../../../node_modules/onnxruntime-web/dist/', import.meta.url)
+  await page.route('**/*', async route => {
     const url = route.request().url()
-    requests.push(url)
-    return url === 'http://face.test/' ? route.fulfill({ contentType: 'text/html', body: '<html></html>' }) : route.abort()
+    if (url === 'http://face.test/') {
+      return route.fulfill({ contentType: 'text/html', body: '<html></html>' })
+    }
+    if (url.startsWith('http://face.test/album-assets/')) {
+      const name = url.slice('http://face.test/album-assets/'.length)
+      const buf = await readFile(new URL(name, ortDistDir))
+      return route.fulfill({ contentType: name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript', body: buf })
+    }
+    externalRequests.push(url)
+    return route.abort()
   })
   await page.goto('http://face.test/')
   await page.addScriptTag({ content: outputFiles[0].text })
@@ -36,9 +44,8 @@ test('offline models recognize two small faces across a group, a crop and a ligh
     await page.evaluate(([name, base64]) => album.saveModelFile(name, Uint8Array.from(atob(base64), x => x.charCodeAt(0)).buffer),
       [name, bytes.toString('base64')])
   }
-  const jpg = await readFile(new URL('../../../node_modules/@vladmandic/face-api/demo/sample6.jpg', import.meta.url))
+  const jpg = await readFile(new URL('./fixtures/sample-group.jpg', import.meta.url))
   const stats = await page.evaluate(async base64 => {
-    await album.tf.setBackend('cpu')
     await album.loadFaceApiModels()
     const sample = new Image()
     sample.src = 'data:image/jpeg;base64,' + base64
@@ -60,8 +67,8 @@ test('offline models recognize two small faces across a group, a crop and a ligh
     vc.fillStyle = '#888888'
     vc.fillRect(0, 0, 260, 320)
     vc.translate(130, 160)
-    vc.rotate(3 * Math.PI / 180)
-    vc.filter = 'brightness(0.95)'
+    vc.rotate(5 * Math.PI / 180)
+    vc.filter = 'brightness(0.92)'
     vc.drawImage(left, -130, -160)
     const detect = c => album.detectFacesInImage(c.toDataURL('image/jpeg', .91))
     const a = await detect(left), b = await detect(right)
@@ -73,28 +80,36 @@ test('offline models recognize two small faces across a group, a crop and a ligh
     })
     const both = (await detect(group)).sort((l, r) => l.box.x - r.box.x)
     const original = await album.detectFacesInImage(sample)
-    const closeup = canvas(1040,1280)
-    closeup.getContext('2d').drawImage(left,0,0,closeup.width,closeup.height)
+    const closeup = canvas(1040, 1280)
+    closeup.getContext('2d').drawImage(left, 0, 0, closeup.width, closeup.height)
     const big = await detect(closeup)
-    const rows = [['left',a],['right',b],['variant',av],['together',both]].flatMap(([photoId, faces]) =>
+    const rows = [['left', a], ['right', b], ['variant', av], ['together', both]].flatMap(([photoId, faces]) =>
       faces.map(({ score, descriptor }, faceIndex) => ({ photoId, faceIndex, score, descriptor })))
     const groups = album.groupPhotoFaces(rows, [], album.faceCatalog(rows), true).people
       .map(p => p.photoIds.sort().join(',')).sort()
-    const dist = (p,q) => p && q ? Math.hypot(...p.descriptor.map((v, i) => v - q.descriptor[i])) : null
-    return { counts: [a.length,b.length,av.length,both.length], boxes: both.map(f => f.box),
-      lengths: [...a,...b,...av,...both].map(f => f.descriptor.length),
-      retries, groups, original: original.length, closeup: big.length, enlarged: dist(a[0],big[0]),
-      variant: dist(a[0],av[0]), left: dist(a[0],both[0]), right: dist(b[0],both[1]), different: dist(a[0],b[0]) }
+    const sim = (p, q) => p && q ? album.cosineSimilarity(p.descriptor, q.descriptor) : null
+    return {
+      counts: [a.length, b.length, av.length, both.length],
+      boxes: both.map(f => f.box),
+      scores: [...a, ...b, ...av, ...both].map(f => Number(f.score.toFixed(3))),
+      lengths: [...a, ...b, ...av, ...both].map(f => f.descriptor.length),
+      retries, groups, original: original.length, closeup: big.length,
+      enlargedSim: sim(a[0], big[0]),
+      variantSim: sim(a[0], av[0]),
+      leftSim: sim(a[0], both[0]),
+      rightSim: sim(b[0], both[1]),
+      differentSim: sim(a[0], b[0])
+    }
   }, jpg.toString('base64'))
   t.diagnostic(JSON.stringify(stats))
-  assert.deepEqual(requests, ['http://face.test/'], 'model analysis must make zero network requests')
-  assert.deepEqual(stats.counts, [1,1,1,2])
+  assert.deepEqual(externalRequests, [], 'model analysis must make zero external network requests')
+  assert.deepEqual(stats.counts, [1, 1, 1, 2])
   assert.equal(stats.retries, 1)
   assert.equal(stats.original, 4)
   assert.equal(stats.closeup, 1)
   assert.deepEqual(stats.groups, ['left,together,variant', 'right,together'])
-  assert.deepEqual(stats.lengths, [128,128,128,128,128])
+  assert.deepEqual(stats.lengths, [512, 512, 512, 512, 512])
   assert.ok(stats.boxes[0].x > 300 && stats.boxes[0].x < 430 && stats.boxes[1].x > 1050 && stats.boxes[1].x < 1180)
-  assert.ok([stats.variant,stats.left,stats.right].every(x => x < .55))
-  assert.ok(stats.different > .60)
+  assert.ok([stats.enlargedSim, stats.variantSim, stats.leftSim, stats.rightSim].every(x => x > 0.65), 'same-person cosine sim must be high')
+  assert.ok(stats.differentSim < 0.30, 'different-person cosine sim must be well separated')
 })

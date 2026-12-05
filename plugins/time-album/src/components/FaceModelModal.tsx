@@ -69,7 +69,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
 
   // Handle clear cache
   const handleClearCache = async () => {
-    if (window.confirm('确定要清除本地缓存的人脸识别模型吗？（将释放约 6.6MB 存储空间）')) {
+    if (window.confirm(`确定要清除本地缓存的人脸识别模型吗？（将释放约 ${formatMB(TOTAL_MODEL_BYTES)} MB 存储空间）`)) {
       await clearFaceModelCache()
       setIsReady(false)
       onToast('已清除离线模型缓存')
@@ -110,7 +110,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
                 端侧离线人脸识别与聚类模型
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                高精度人脸 128D 特征向量提取 • 全自动人物聚类归整
+                InsightFace SCRFD + ArcFace 512 维特征 • 图聚类人物归整
               </p>
             </div>
           </div>
@@ -130,7 +130,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
             <span>100% 本地离线运行与隐私承诺</span>
           </div>
           <p>
-            模型文件仅需从官方镜像下载一次（约 6.6MB），将永久缓存在您的本地浏览器 IndexedDB 数据库中。
+            模型文件仅需从官方镜像下载一次（约 {formatMB(TOTAL_MODEL_BYTES)} MB），将永久缓存在您的本地浏览器 IndexedDB 数据库中。
           </p>
           <p>
             模型加载后所有面孔提取、特征相似度比对均在您的设备内完成，<strong>绝无任何照片、面部数据外流</strong>。
@@ -206,7 +206,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
                     离线人脸识别模型已就绪
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    已保存在本地数据库中（6.57 MB），随时可离线使用
+                    已保存在本地数据库中（{formatMB(TOTAL_MODEL_BYTES)} MB），随时可离线使用
                   </p>
                 </div>
               </div>
@@ -236,12 +236,12 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-900 dark:text-white">包含模型组件：</span>
-                <span className="text-slate-500 dark:text-slate-400 font-mono">共 6.57 MB</span>
+                <span className="text-slate-500 dark:text-slate-400 font-mono">共 {formatMB(TOTAL_MODEL_BYTES)} MB</span>
               </div>
               <ul className="space-y-1 text-slate-600 dark:text-slate-400 text-[11px] list-disc list-inside">
-                <li>TinyFaceDetector：轻量人脸检测网络（约 0.2 MB）</li>
-                <li>FaceLandmark68Tiny：68 点面部特征定位网络（约 0.1 MB）</li>
-                <li>FaceRecognitionNet：128 维人脸特征提取网络（约 6.3 MB）</li>
+                <li>InsightFace SCRFD (det_500m)：高精度人脸检测与 5 点对齐（约 2.4 MB）</li>
+                <li>InsightFace ArcFace (w600k_mbf)：512 维深度人脸特征提取（约 13.0 MB）</li>
+                <li>余弦图聚类引擎：自动聚合多角度/多光线同一人物，避免重复分裂</li>
               </ul>
             </div>
 
@@ -250,7 +250,7 @@ export const FaceModelModal: React.FC<FaceModelModalProps> = ({
               className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-bold shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
             >
               <span>⬇️</span>
-              <span>立即下载离线模型 (约 6.6 MB)</span>
+              <span>立即下载离线模型 (约 {formatMB(TOTAL_MODEL_BYTES)} MB)</span>
             </button>
           </div>
         )}

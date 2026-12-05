@@ -4,10 +4,10 @@ import type { PhotoFaceRecord } from './face-grouping'
 const DB_NAME = 'doujiao_face_descriptors_db'
 const DB_VERSION = 1
 const STORE_NAME = 'photo_faces'
-const DETECTOR_REVISION = 2
+export const DETECTOR_REVISION = 3
 
 export interface CachedFaceData {
-  descriptor: number[] // 128D array
+  descriptor: number[] // 512D L2-normalized ArcFace embedding
   score: number
   box: { x: number; y: number; width: number; height: number }
 }
@@ -61,20 +61,26 @@ export async function getCachedPhotoFace(photoId: string): Promise<CachedPhotoFa
 }
 
 /**
- * 批量检查照片是否已分析（返回已分析过的 photoId 集合）
+ * 批量检查照片是否已使用当前版本检测器完成分析（旧版 128 维缓存会自动重新扫描升级到 512 维）
  */
 export async function getAnalyzedPhotoIdSet(): Promise<Set<string>> {
   try {
     const db = await openFaceCacheDB()
     return new Promise((resolve) => {
+      const ids = new Set<string>()
       const tx = db.transaction(STORE_NAME, 'readonly')
-      const store = tx.objectStore(STORE_NAME)
-      const req = store.getAllKeys()
-      req.onsuccess = () => {
-        const keys = req.result as string[]
-        resolve(new Set(keys))
+      const cursor = tx.objectStore(STORE_NAME).openCursor()
+      cursor.onsuccess = () => {
+        const entry = cursor.result
+        if (!entry) return
+        const row: CachedPhotoFaceRecord = entry.value
+        if ((row.detectorRevision ?? 1) >= DETECTOR_REVISION) {
+          ids.add(row.photoId)
+        }
+        entry.continue()
       }
-      req.onerror = () => resolve(new Set())
+      tx.oncomplete = () => resolve(ids)
+      tx.onabort = tx.onerror = () => resolve(new Set())
     })
   } catch {
     return new Set()
@@ -148,8 +154,10 @@ export async function getAllCachedFaceRecords(): Promise<PhotoFaceRecord[]> {
         const list = req.result as CachedPhotoFaceRecord[]
         const records: PhotoFaceRecord[] = []
         for (const item of list) {
+          if ((item.detectorRevision ?? 1) < DETECTOR_REVISION) continue
           if (item.hasFace && item.faces) {
-            for (const [faceIndex,f] of item.faces.entries()) {
+            for (const [faceIndex, f] of item.faces.entries()) {
+              if (!Array.isArray(f.descriptor) || f.descriptor.length !== 512) continue
               records.push({
                 photoId: item.photoId,
                 faceIndex,
@@ -205,5 +213,27 @@ export async function deletePhotoFaces(photoIds: string[]): Promise<void> {
     })
   } catch (err) {
     console.warn('[FaceCache] 批量删除人脸特征记录失败:', err)
+  }
+}
+
+/**
+ * 照片重命名后同步迁移人脸特征缓存键，避免重复扫描
+ */
+export async function renameCachedPhotoFace(oldPhotoId: string, newPhotoId: string): Promise<void> {
+  if (!oldPhotoId || !newPhotoId || oldPhotoId === newPhotoId) return
+  try {
+    const existing = await getCachedPhotoFace(oldPhotoId)
+    if (!existing) return
+    const db = await openFaceCacheDB()
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const store = tx.objectStore(STORE_NAME)
+      store.put({ ...existing, photoId: newPhotoId })
+      store.delete(oldPhotoId)
+      tx.oncomplete = () => resolve()
+      tx.onerror = tx.onabort = () => reject(tx.error)
+    })
+  } catch (err) {
+    console.warn('[FaceCache] 迁移人脸特征缓存键失败:', oldPhotoId, newPhotoId, err)
   }
 }
