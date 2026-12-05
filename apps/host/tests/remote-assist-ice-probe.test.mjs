@@ -15,16 +15,16 @@ test('parseIceUrlHostPort: parses stun / turn / turn-with-transport / turns', ()
     host: 'stun.douyucdn.cn',
     port: 18000
   })
-  assert.deepEqual(parseIceUrlHostPort('turn:117.72.108.46:3478'), {
-    host: '117.72.108.46',
+  assert.deepEqual(parseIceUrlHostPort('turn:192.0.2.46:3478'), {
+    host: '192.0.2.46',
     port: 3478
   })
-  assert.deepEqual(parseIceUrlHostPort('turn:117.72.108.46:3478?transport=udp'), {
-    host: '117.72.108.46',
+  assert.deepEqual(parseIceUrlHostPort('turn:192.0.2.46:3478?transport=udp'), {
+    host: '192.0.2.46',
     port: 3478
   })
-  assert.deepEqual(parseIceUrlHostPort('turn:117.72.108.46:3478?transport=tcp'), {
-    host: '117.72.108.46',
+  assert.deepEqual(parseIceUrlHostPort('turn:192.0.2.46:3478?transport=tcp'), {
+    host: '192.0.2.46',
     port: 3478
   })
   assert.deepEqual(parseIceUrlHostPort('turns:turn.example.com:5349'), {

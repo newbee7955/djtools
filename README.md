@@ -1,4 +1,4 @@
-# 豆角工具箱 (DJTools) v1.2.1
+# 豆角工具箱 (DJTools)
 
 > 基于 Electron + React + TypeScript 构建的高性能、模块化、插件化微内核桌面工具箱。
 
