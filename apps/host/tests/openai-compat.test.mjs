@@ -1,0 +1,264 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import {
+  chatComplete,
+  chatStream,
+  createEmbeddings,
+  testChatConnection,
+  testVisionConnection,
+  AiClientError
+} from '../src/main/ai/openai-compat.ts'
+
+async function withMockServer(handler, fn) {
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const rawBody = Buffer.concat(chunks).toString('utf8')
+    const body = rawBody ? JSON.parse(rawBody) : null
+    await handler(req, res, body)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const baseUrl = `http://127.0.0.1:${port}/v1`
+  try {
+    await fn(baseUrl)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+test('chatComplete sends JSON mode, Authorization header, and parses usage', async () => {
+  let received = null
+  await withMockServer(
+    (req, res, body) => {
+      received = { url: req.url, auth: req.headers.authorization, body }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [{ message: { role: 'assistant', content: '{"ok":true}' } }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }
+        })
+      )
+    },
+    async (baseUrl) => {
+      const result = await chatComplete(
+        { baseUrl, apiKey: 'sk-test-key', model: 'deepseek-flash', timeoutMs: 10000 },
+        {
+          messages: [{ role: 'user', content: 'hello' }],
+          responseFormat: 'json_object',
+          temperature: 0.2
+        }
+      )
+      assert.equal(received.url, '/v1/chat/completions')
+      assert.equal(received.auth, 'Bearer sk-test-key')
+      assert.deepEqual(received.body.response_format, { type: 'json_object' })
+      assert.equal(result.content, '{"ok":true}')
+      assert.deepEqual(result.usage, { promptTokens: 12, completionTokens: 5, totalTokens: 17 })
+    }
+  )
+})
+
+test('chatComplete enforces image_url only inside user messages and defaults detail to original', async () => {
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'sk-x', model: 'deepseek-flash', timeoutMs: 5000 },
+      {
+        messages: [
+          {
+            role: 'system',
+            content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }]
+          }
+        ]
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'bad_request' && err.retryable === false
+  )
+
+  let sentBody = null
+  await withMockServer(
+    (_req, res, body) => {
+      sentBody = body
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          model: 'deepseek-flash',
+          choices: [{ message: { role: 'assistant', content: 'red' } }],
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 }
+        })
+      )
+    },
+    async (baseUrl) => {
+      await chatComplete(
+        { baseUrl, apiKey: 'sk-x', model: 'deepseek-flash', timeoutMs: 5000 },
+        {
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }]
+            }
+          ]
+        }
+      )
+      assert.equal(sentBody.messages[0].content[0].image_url.detail, 'original')
+    }
+  )
+})
+
+test('chatStream parses split SSE frames and collects final usage', async () => {
+  await withMockServer(
+    (_req, res, body) => {
+      assert.equal(body.stream, true)
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data: {"choices":[{"delta":{"content":"你"}}]}\n\n')
+      setTimeout(() => {
+        res.write('data: {"choices":[{"delta":{"con')
+        setTimeout(() => {
+          res.write('tent":"好"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}\n\ndata: [DONE]\n\n')
+          res.end()
+        }, 10)
+      }, 10)
+    },
+    async (baseUrl) => {
+      const deltas = []
+      const result = await chatStream(
+        { baseUrl, apiKey: 'sk-stream', model: 'deepseek-flash', timeoutMs: 10000 },
+        { messages: [{ role: 'user', content: 'hi' }] },
+        (delta) => deltas.push(delta)
+      )
+      assert.deepEqual(deltas, ['你', '好'])
+      assert.equal(result.content, '你好')
+      assert.equal(result.usage.totalTokens, 10)
+    }
+  )
+})
+
+test('createEmbeddings returns ordered Float32Array vectors', async () => {
+  await withMockServer(
+    (_req, res, body) => {
+      assert.deepEqual(body.input, ['a', 'b'])
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          data: [
+            { index: 1, embedding: [0.3, 0.4] },
+            { index: 0, embedding: [0.1, 0.2] }
+          ],
+          usage: { prompt_tokens: 4, total_tokens: 4 }
+        })
+      )
+    },
+    async (baseUrl) => {
+      const res = await createEmbeddings(
+        { baseUrl, apiKey: 'sk-emb', model: 'text-embedding-3-small', timeoutMs: 10000 },
+        ['a', 'b']
+      )
+      assert.equal(res.vectors.length, 2)
+      assert.ok(Math.abs(res.vectors[0][0] - 0.1) < 1e-6)
+      assert.ok(Math.abs(res.vectors[1][1] - 0.4) < 1e-6)
+      assert.equal(res.usage.promptTokens, 4)
+    }
+  )
+})
+
+test('HTTP errors map to typed AiClientError without leaking API key', async () => {
+  await withMockServer(
+    (req, res) => {
+      const code = req.url.includes('429') ? 429 : 401
+      res.writeHead(code, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'bad auth sk-secret-do-not-leak' } }))
+    },
+    async (baseUrl) => {
+      await assert.rejects(
+        chatComplete(
+          { baseUrl, apiKey: 'sk-secret-do-not-leak', model: 'deepseek-flash', timeoutMs: 5000 },
+          { messages: [{ role: 'user', content: 'hi' }] }
+        ),
+        (err) => {
+          assert.ok(err instanceof AiClientError)
+          assert.equal(err.kind, 'auth')
+          assert.equal(err.retryable, false)
+          assert.equal(err.message.includes('sk-secret-do-not-leak'), false)
+          return true
+        }
+      )
+
+      await assert.rejects(
+        chatComplete(
+          { baseUrl: `${baseUrl}/429`, apiKey: 'sk-secret', model: 'deepseek-flash', timeoutMs: 5000 },
+          { messages: [{ role: 'user', content: 'hi' }] }
+        ),
+        (err) => err instanceof AiClientError && err.kind === 'rate_limit' && err.retryable === true
+      )
+    }
+  )
+})
+
+test('testChatConnection and testVisionConnection verify text and image_url requests', async () => {
+  const seen = []
+  await withMockServer(
+    (_req, res, body) => {
+      seen.push(body)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          model: body.model,
+          choices: [{ message: { role: 'assistant', content: 'OK' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 }
+        })
+      )
+    },
+    async (baseUrl) => {
+      const cfg = { baseUrl, apiKey: 'sk-test', model: 'deepseek-flash', timeoutMs: 10000 }
+      const chatRes = await testChatConnection(cfg)
+      assert.equal(chatRes.ok, true)
+      assert.equal(chatRes.replyPreview, 'OK')
+
+      const visionRes = await testVisionConnection(cfg)
+      assert.equal(visionRes.ok, true)
+      const imagePart = seen[1].messages[0].content.find((p) => p.type === 'image_url')
+      assert.ok(imagePart)
+      assert.match(imagePart.image_url.url, /^data:image\/png;base64,/)
+      assert.equal(imagePart.image_url.detail, 'original')
+    }
+  )
+})
+
+test('chatComplete supports custom fetchImpl, timeout mapping, and non-HTTPS rejection', async () => {
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-custom', model: 'deepseek-flash', timeoutMs: 25 },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      {
+        fetchImpl: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason || new Error('aborted')))
+          })
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'timeout' && err.retryable === true
+  )
+
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'http://remote.example.com/v1', apiKey: 'sk-remote', model: 'deepseek-flash', timeoutMs: 5000 },
+      { messages: [{ role: 'user', content: 'hi' }] }
+    ),
+    /HTTPS/
+  )
+
+  const failRes = await testChatConnection(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-hidden-key', model: 'deepseek-flash', timeoutMs: 5000 },
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: { message: 'denied sk-hidden-key' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' }
+        })
+    }
+  )
+  assert.equal(failRes.ok, false)
+  assert.equal(failRes.errorKind, 'auth')
+  assert.equal(failRes.error.includes('sk-hidden-key'), false)
+})
