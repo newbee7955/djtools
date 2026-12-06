@@ -73,7 +73,7 @@ export interface AiRequestOptions {
 const TEST_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
-const DATA_IMAGE_BASE64_RE = /^data:[^;\s]+\/[^;\s]+;base64,\S/i
+const DATA_IMAGE_BASE64_RE = /^data:image\/[^;\s]+;base64,\S/i
 
 function scrubSecret(text: string, secret: string): string {
   if (!secret) return text
@@ -103,7 +103,7 @@ function normalizeMessages(messages: AiChatMessage[]): AiChatMessage[] {
           typeof imageUrl.url !== 'string' ||
           !DATA_IMAGE_BASE64_RE.test(imageUrl.url)
         ) {
-          throw new AiClientError('bad_request', '图片 URL 仅支持 data:<mime>;base64,... 格式', { retryable: false })
+          throw new AiClientError('bad_request', '图片 URL 仅支持 data:image/<type>;base64,... 格式', { retryable: false })
         }
         return {
           type: 'image_url',
@@ -193,9 +193,10 @@ async function mapHttpError(res: Response, apiKey: string, signal: AbortSignal):
         snippet = scrubSecret(msg.trim(), apiKey).slice(0, 300)
       }
     } catch {
-      if (text.trim()) {
-        snippet = scrubSecret(text.trim(), apiKey).slice(0, 300)
-      }
+      // Fall back to raw response text below
+    }
+    if (!snippet && text.trim()) {
+      snippet = scrubSecret(text.trim(), apiKey).slice(0, 300)
     }
     if (snippet) {
       detail = `${detail}: ${snippet}`
@@ -347,6 +348,33 @@ export async function chatComplete(
   })
 }
 
+function mapStreamChunkError(rawError: unknown, apiKey: string): AiClientError {
+  const errObj = rawError && typeof rawError === 'object' ? (rawError as Record<string, unknown>) : undefined
+  const rawMsg =
+    typeof rawError === 'string'
+      ? rawError
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : (JSON.stringify(rawError) ?? '流式响应错误')
+  const safeMsg = scrubSecret(rawMsg.trim(), apiKey).slice(0, 300) || '流式响应错误'
+  const code = errObj?.code
+  const status = typeof errObj?.status === 'number' ? errObj.status : typeof code === 'number' ? code : undefined
+  const errType = typeof errObj?.type === 'string' ? errObj.type.toLowerCase() : ''
+  const errCode = typeof code === 'string' ? code.toLowerCase() : ''
+  const isBadRequest =
+    (status !== undefined && status >= 400 && status < 500 && status !== 429) ||
+    errType.includes('invalid_request') ||
+    errType.includes('bad_request') ||
+    errCode.includes('invalid_request') ||
+    errCode === 'context_length_exceeded' ||
+    errCode === 'content_filter'
+
+  if (isBadRequest) {
+    return new AiClientError('bad_request', `流式响应错误：${safeMsg}`, { status, retryable: false })
+  }
+  return new AiClientError('server', `流式响应错误：${safeMsg}`, { status, retryable: true })
+}
+
 export async function chatStream(
   config: AiEndpointConfig,
   request: AiChatRequest,
@@ -376,6 +404,9 @@ export async function chatStream(
         chunk = JSON.parse(data)
       } catch {
         throw new AiClientError('invalid_response', '流式响应包含非法 JSON', { retryable: false })
+      }
+      if (chunk?.error) {
+        throw mapStreamChunkError(chunk.error, config.apiKey)
       }
       if (typeof chunk?.model === 'string') model = chunk.model
       if (chunk?.usage) usage = parseUsage(chunk.usage)
@@ -473,7 +504,8 @@ export async function testChatConnection(
       ok: true,
       latencyMs: Date.now() - start,
       model: res.model,
-      replyPreview: res.content.trim().slice(0, 60)
+      replyPreview: res.content.trim().slice(0, 60),
+      usage: res.usage
     }
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : '连接测试失败'
@@ -519,7 +551,8 @@ export async function testVisionConnection(
       ok: true,
       latencyMs: Date.now() - start,
       model: res.model,
-      replyPreview: res.content.trim().slice(0, 80)
+      replyPreview: res.content.trim().slice(0, 80),
+      usage: res.usage
     }
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : '图片输入测试失败'

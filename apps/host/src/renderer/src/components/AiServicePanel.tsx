@@ -312,13 +312,15 @@ export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.E
                 max={MAX_AI_TIMEOUT_MS}
                 step={1000}
                 placeholder={String(DEFAULT_AI_TIMEOUT_MS)}
-                value={editing.timeoutMs ?? ''}
-                onChange={(e) =>
+                value={Number.isFinite(editing.timeoutMs) ? editing.timeoutMs : ''}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  const parsed = raw === '' ? undefined : Number(raw)
                   setEditing({
                     ...editing,
-                    timeoutMs: e.target.value === '' ? undefined : Number(e.target.value)
+                    timeoutMs: parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined
                   })
-                }
+                }}
                 className={`${inputClass} font-mono`}
               />
             </label>
@@ -421,15 +423,19 @@ export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.E
                       </button>
                     </div>
                   </div>
-                  {chatTest && (
-                    <div className={`text-[11px] ${chatTest.ok ? 'text-emerald-500' : 'text-rose-500'}`}>
-                      连接测试：{chatTest.ok ? `成功（${chatTest.latencyMs}ms，回复：${chatTest.replyPreview}）` : chatTest.error}
-                    </div>
-                  )}
-                  {visionTest && (
-                    <div className={`text-[11px] ${visionTest.ok ? 'text-emerald-500' : 'text-rose-500'}`}>
-                      图片输入测试：{visionTest.ok ? `成功（${visionTest.latencyMs}ms，回复：${visionTest.replyPreview}）` : visionTest.error}
-                    </div>
+                  {[
+                    { key: 'chat', label: '连接测试', res: chatTest },
+                    { key: 'vision', label: '图片输入测试', res: visionTest }
+                  ].map(
+                    ({ key, label, res }) =>
+                      res && (
+                        <div key={key} className={`text-[11px] ${res.ok ? 'text-emerald-500' : 'text-rose-500'}`}>
+                          {label}：
+                          {res.ok
+                            ? `成功（${res.latencyMs}ms${res.replyPreview ? `，回复：${res.replyPreview}` : ''}）`
+                            : res.error || '测试失败'}
+                        </div>
+                      )
                   )}
                 </div>
               )
@@ -449,7 +455,9 @@ export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.E
               onChange={(e) => void handleRoleChange({ chatProviderId: e.target.value || null })}
               className={selectClass}
             >
-              <option value="" className={optionClass}>未选择</option>
+              {status.providers.length === 0 && (
+                <option value="" className={optionClass}>未选择</option>
+              )}
               {status.providers.map((p) => (
                 <option key={p.id} value={p.id} className={optionClass}>
                   {p.name} ({p.model})
@@ -507,6 +515,14 @@ export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.E
                 ))}
               </select>
             </label>
+          )}
+          {status.roles.chatProviderId && !status.effectiveVisionProviderId && (
+            <div
+              role="note"
+              className="md:col-span-3 text-xs px-3 py-2 rounded-lg bg-amber-500/10 text-amber-500 border border-amber-500/30"
+            >
+              当前对话模型不支持图片输入，且未单独指定图片模型；截图或图片将先进入「收件箱」标记为待处理（pending）。
+            </div>
           )}
         </div>
       )}

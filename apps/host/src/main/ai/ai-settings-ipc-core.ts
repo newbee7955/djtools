@@ -23,7 +23,12 @@ export function createAiServiceIpcHandlers(deps: AiIpcWiringDeps): void {
   }
 
   handle('status', (s) => s.getStatus())
-  handle('save-provider', (s, input: AiProviderInput) => s.saveProvider(input))
+  handle('save-provider', (s, input: AiProviderInput) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new Error('模型配置无效')
+    }
+    return s.saveProvider(input)
+  })
   handle('delete-provider', (s, providerId: string) => s.deleteProvider(typeof providerId === 'string' ? providerId : ''))
   handle('set-roles', (s, roles: Partial<AiRoleAssignments>) => {
     if (!roles || typeof roles !== 'object' || Array.isArray(roles)) {

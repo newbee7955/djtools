@@ -268,6 +268,7 @@ test('image_url rejects non-data and malformed URLs with bad_request', async () 
     'https://example.com/pic.png',
     'file:///C:/temp/pic.png',
     'data:image/png;base64,',
+    'data:text/plain;base64,AA==',
     'not-a-url'
   ]
   for (const badUrl of invalidUrls) {
@@ -456,4 +457,69 @@ test('chatStream stops mid-chunk on abort when ReadableStream errors on signal w
   } finally {
     process.off('unhandledRejection', onUnhandled)
   }
+})
+
+test('mapHttpError falls back to raw JSON body when error.message and message are absent', async () => {
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-fallback-secret', model: 'deepseek-flash', timeoutMs: 5000 },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      {
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ detail: 'bad model sk-fallback-secret' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' }
+          })
+      }
+    ),
+    (err) => {
+      assert.ok(err instanceof AiClientError)
+      assert.equal(err.kind, 'bad_request')
+      assert.equal(err.retryable, false)
+      assert.equal(err.message.includes('bad model'), true)
+      assert.equal(err.message.includes('sk-fallback-secret'), false)
+      return true
+    }
+  )
+})
+
+test('chatStream throws AiClientError on in-stream SSE error payload and scrubs API key', async () => {
+  await assert.rejects(
+    chatStream(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-sse-secret', model: 'deepseek-flash', timeoutMs: 5000 },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      () => {},
+      {
+        fetchImpl: async () =>
+          new Response('data: {"error":{"message":"overloaded sk-sse-secret"}}\n\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' }
+          })
+      }
+    ),
+    (err) => {
+      assert.ok(err instanceof AiClientError)
+      assert.equal(err.kind, 'server')
+      assert.equal(err.retryable, true)
+      assert.equal(err.message.includes('overloaded'), true)
+      assert.equal(err.message.includes('sk-sse-secret'), false)
+      return true
+    }
+  )
+
+  await assert.rejects(
+    chatStream(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-sse-secret', model: 'deepseek-flash', timeoutMs: 5000 },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      () => {},
+      {
+        fetchImpl: async () =>
+          new Response('data: {"error":{"message":"bad prompt","type":"invalid_request_error","code":400}}\n\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' }
+          })
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'bad_request' && err.retryable === false
+  )
 })

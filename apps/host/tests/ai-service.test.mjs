@@ -330,9 +330,11 @@ test('chatStream, embed, testConnection, testVision, and clearUsage work end-to-
     const chatTest = await h.service.testConnection(pid)
     assert.equal(chatTest.ok, true)
     assert.equal(chatTest.replyPreview, 'OK')
+    assert.deepEqual(chatTest.usage, { promptTokens: 5, completionTokens: 2, totalTokens: 7 })
 
     const visionTest = await h.service.testVision(pid)
     assert.equal(visionTest.ok, true)
+    assert.deepEqual(visionTest.usage, { promptTokens: 5, completionTokens: 2, totalTokens: 7 })
 
     const missingTest = await h.service.testConnection('non-existent')
     assert.equal(missingTest.ok, false)
@@ -341,6 +343,11 @@ test('chatStream, embed, testConnection, testVision, and clearUsage work end-to-
     const statusBeforeClear = await h.service.getStatus()
     assert.equal(statusBeforeClear.recentUsage.length, 4)
     assert.equal(statusBeforeClear.usageSummary.totalCalls, 4)
+    assert.equal(statusBeforeClear.usageSummary.totalTokens, 37)
+    const testChatUsage = statusBeforeClear.recentUsage.find((r) => r.purpose === 'test-chat')
+    assert.equal(testChatUsage?.totalTokens, 7)
+    assert.equal(testChatUsage?.promptTokens, 5)
+    assert.equal(testChatUsage?.completionTokens, 2)
 
     const logText = readFileSync(h.usageLogPath, 'utf8')
     assert.equal(logText.includes('SECRET_STREAM_PROMPT'), false)
@@ -524,6 +531,240 @@ test('startup decryption failure blocks mutating config writes so saved keys are
       'overwrite'
     )
     assert.equal(locked.resolveChatProvider()?.id, 'fresh-1')
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('disabling supportsVision clears visionProviderId and saveProvider rejects null/array input', async () => {
+  const h = createHarness()
+  try {
+    await h.service.init()
+    await assert.rejects(() => h.service.saveProvider(null), /模型配置无效/)
+    await assert.rejects(() => h.service.saveProvider([]), /模型配置无效/)
+
+    const s1 = await h.service.saveProvider({
+      name: 'ChatOnly',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-chat-1111',
+      supportsVision: false
+    })
+    const chatId = s1.providers[0].id
+
+    const s2 = await h.service.saveProvider({
+      name: 'VisionModel',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-vis-2222',
+      supportsVision: true
+    })
+    const visId = s2.providers[1].id
+
+    const assigned = await h.service.setRoleAssignments({ visionProviderId: visId })
+    assert.equal(assigned.roles.visionProviderId, visId)
+    assert.equal(assigned.effectiveVisionProviderId, visId)
+
+    // Disable supportsVision on the dedicated vision provider -> visionProviderId must be cleared
+    const updated = await h.service.saveProvider({
+      id: visId,
+      name: 'VisionModel',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      supportsVision: false
+    })
+    assert.equal(updated.roles.chatProviderId, chatId)
+    assert.equal(updated.roles.visionProviderId, null)
+    assert.equal(updated.effectiveVisionProviderId, null)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('importFromBackup merge preserves existing providers and roles while re-encrypting imported providers', async () => {
+  const h = createHarness()
+  try {
+    await h.service.init()
+    const s1 = await h.service.saveProvider({
+      id: 'existing-chat',
+      name: 'ExistingChat',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-existing-1111',
+      supportsVision: false
+    })
+    assert.equal(s1.roles.chatProviderId, 'existing-chat')
+
+    await h.service.importFromBackup(
+      {
+        providers: [
+          {
+            id: 'imported-vision',
+            name: 'ImportedVision',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4o-mini',
+            apiKey: 'sk-imported-2222',
+            supportsVision: true,
+            timeoutMs: 45_000,
+            createdAt: 1000,
+            updatedAt: 2000
+          }
+        ],
+        roles: {
+          chatProviderId: 'imported-vision',
+          visionProviderId: 'imported-vision',
+          embeddingMode: 'remote',
+          remoteEmbeddingProviderId: 'imported-vision'
+        }
+      },
+      'merge'
+    )
+
+    const merged = await h.service.getStatus()
+    assert.equal(merged.providers.length, 2)
+    assert.deepEqual(
+      merged.providers.map((p) => p.id),
+      ['existing-chat', 'imported-vision']
+    )
+    // Existing chat role assignment is preserved on merge
+    assert.equal(merged.roles.chatProviderId, 'existing-chat')
+    assert.equal(h.service.resolveChatProvider()?.apiKey, 'sk-existing-1111')
+
+    const reloaded = new AiServiceCore({
+      configPath: h.configPath,
+      usageLogPath: h.usageLogPath,
+      isEncryptionAvailable: () => true,
+      encrypt: (p) => `ENC:${Buffer.from(p, 'utf8').toString('base64')}`,
+      decrypt: (c) => Buffer.from(c.slice(4), 'base64').toString('utf8')
+    })
+    await reloaded.init()
+    const importedRes = await reloaded.setRoleAssignments({ visionProviderId: 'imported-vision' })
+    assert.equal(importedRes.effectiveVisionProviderId, 'imported-vision')
+    assert.equal(reloaded.resolveVisionProvider()?.apiKey, 'sk-imported-2222')
+
+    // Providers without explicit IDs receive distinct generated IDs during import
+    await reloaded.importFromBackup(
+      {
+        providers: [
+          {
+            name: 'GenA',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4o-mini',
+            apiKey: 'sk-gen-a-1111',
+            supportsVision: false
+          },
+          {
+            name: 'GenB',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4o-mini',
+            apiKey: 'sk-gen-b-2222',
+            supportsVision: false
+          }
+        ],
+        roles: {
+          chatProviderId: null,
+          visionProviderId: null,
+          embeddingMode: 'local',
+          remoteEmbeddingProviderId: null
+        }
+      },
+      'merge'
+    )
+    const afterGen = await reloaded.getStatus()
+    assert.equal(afterGen.providers.length, 4)
+    assert.equal(new Set(afterGen.providers.map((p) => p.id)).size, 4)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('failed chat() and embed() record usage with success=false and errorKind', async () => {
+  const mockFetch = async (url) => {
+    if (String(url).endsWith('/embeddings')) {
+      return new Response(JSON.stringify({ detail: 'upstream down' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    }
+    return new Response(JSON.stringify({ error: { message: 'too many requests' } }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  }
+  const h = createHarness(mockFetch)
+  try {
+    await h.service.init()
+    const saved = await h.service.saveProvider({
+      name: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-fail-usage-1234',
+      supportsVision: true
+    })
+    const pid = saved.providers[0].id
+    await h.service.setRoleAssignments({ embeddingMode: 'remote', remoteEmbeddingProviderId: pid })
+
+    await assert.rejects(
+      () => h.service.chat('ask', { messages: [{ role: 'user', content: 'hi' }] }),
+      (err) => err.kind === 'rate_limit'
+    )
+    await assert.rejects(
+      () => h.service.embed(['chunk']),
+      (err) => err.kind === 'server'
+    )
+
+    const status = await h.service.getStatus()
+    assert.equal(status.usageSummary.totalCalls, 2)
+    assert.equal(status.usageSummary.successCalls, 0)
+    assert.equal(status.recentUsage.length, 2)
+
+    const embedRecord = status.recentUsage[0]
+    assert.equal(embedRecord.purpose, 'embedding')
+    assert.equal(embedRecord.success, false)
+    assert.equal(embedRecord.errorKind, 'server')
+    assert.equal(embedRecord.totalTokens, 0)
+
+    const chatRecord = status.recentUsage[1]
+    assert.equal(chatRecord.purpose, 'ask')
+    assert.equal(chatRecord.success, false)
+    assert.equal(chatRecord.errorKind, 'rate_limit')
+    assert.equal(chatRecord.totalTokens, 0)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('usageQueue serializes concurrent recordUsage and clearUsage cleanly', async () => {
+  const mockFetch = async () =>
+    new Response(
+      JSON.stringify({
+        model: 'gpt-4o-mini',
+        choices: [{ message: { role: 'assistant', content: 'ok' } }],
+        usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 }
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  const h = createHarness(mockFetch)
+  try {
+    await h.service.init()
+    await h.service.saveProvider({
+      name: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-queue-1234',
+      supportsVision: false
+    })
+
+    await Promise.all([
+      h.service.chat('ask', { messages: [{ role: 'user', content: '1' }] }),
+      h.service.chat('ask', { messages: [{ role: 'user', content: '2' }] }),
+      h.service.clearUsage(),
+      h.service.chat('ask', { messages: [{ role: 'user', content: '3' }] })
+    ])
+
+    const status = await h.service.getStatus()
+    const diskLines = readFileSync(h.usageLogPath, 'utf8').split(/\r?\n/).filter(Boolean)
+    assert.equal(diskLines.length, status.recentUsage.length)
   } finally {
     h.cleanup()
   }

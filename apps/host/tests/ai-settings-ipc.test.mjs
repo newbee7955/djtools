@@ -117,14 +117,16 @@ test('AI settings IPC handlers enforce frame, URL, and window liveness across al
     )
   }
 
-  // Wrong URL on mainFrame must be rejected
+  // Wrong URL on mainFrame must be rejected (isolating URL check from sender/frame identity)
+  mainFrame.url = 'https://evil.example/'
   await assert.rejects(
     registered.get('host:ai-service:test-vision')(
-      { sender: { id: 7, mainFrame: { url: 'https://evil.example/' } }, senderFrame: mainFrame },
+      { sender: trustedSender, senderFrame: trustedSender.mainFrame },
       'p1'
     ),
     /Host request denied/
   )
+  mainFrame.url = 'http://localhost:5173/'
 
   // Destroyed or missing window must be rejected
   destroyed = true
@@ -149,6 +151,16 @@ test('AI settings IPC handlers enforce frame, URL, and window liveness across al
   await registered.get('host:ai-service:test-connection')(trustedEvent, 'p2')
   await registered.get('host:ai-service:test-vision')(trustedEvent, 'p2')
   await registered.get('host:ai-service:clear-usage')(trustedEvent)
+
+  // Invalid payloads are rejected at IPC layer before forwarding to service
+  await assert.rejects(
+    registered.get('host:ai-service:save-provider')(trustedEvent, null),
+    /模型配置无效/
+  )
+  await assert.rejects(
+    registered.get('host:ai-service:save-provider')(trustedEvent, []),
+    /模型配置无效/
+  )
 
   assert.deepEqual(calls, [
     ['status'],
@@ -202,6 +214,14 @@ test('AI settings IPC paired with AiServiceCore never returns raw API keys to re
     await assert.rejects(
       registered.get('host:ai-service:set-roles')(trustedEvent, ['bad']),
       /角色配置无效/
+    )
+    await assert.rejects(
+      registered.get('host:ai-service:save-provider')(trustedEvent, null),
+      /模型配置无效/
+    )
+    await assert.rejects(
+      registered.get('host:ai-service:save-provider')(trustedEvent, []),
+      /模型配置无效/
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })

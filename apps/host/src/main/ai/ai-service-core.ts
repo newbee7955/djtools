@@ -71,6 +71,7 @@ export class AiServiceCore {
   private initPromise: Promise<void> | null = null
   private hasUnreadableEncryptedProviders = false
   private writeQueue: Promise<unknown> = Promise.resolve()
+  private usageQueue: Promise<unknown> = Promise.resolve()
 
   constructor(deps: AiServiceDeps) {
     this.deps = deps
@@ -155,17 +156,15 @@ export class AiServiceCore {
   }
 
   private sanitizeRoles(providers: readonly AiProviderProfile[], roles: AiRoleAssignments): AiRoleAssignments {
-    const ids = new Set(providers.map((p) => p.id))
-    let chatProviderId = roles.chatProviderId
-    if (chatProviderId && !ids.has(chatProviderId)) {
-      chatProviderId = providers[0]?.id ?? null
-    }
-    if (!chatProviderId && providers.length > 0) {
-      chatProviderId = providers[0].id
-    }
-    const visionProviderId = roles.visionProviderId && ids.has(roles.visionProviderId) ? roles.visionProviderId : null
+    const byId = new Map(providers.map((p) => [p.id, p]))
+    const chatProviderId =
+      roles.chatProviderId && byId.has(roles.chatProviderId)
+        ? roles.chatProviderId
+        : (providers[0]?.id ?? null)
+    const visionProvider = roles.visionProviderId ? byId.get(roles.visionProviderId) : undefined
+    const visionProviderId = visionProvider && visionProvider.supportsVision ? visionProvider.id : null
     const remoteEmbeddingProviderId =
-      roles.remoteEmbeddingProviderId && ids.has(roles.remoteEmbeddingProviderId)
+      roles.remoteEmbeddingProviderId && byId.has(roles.remoteEmbeddingProviderId)
         ? roles.remoteEmbeddingProviderId
         : null
     const embeddingMode = roles.embeddingMode === 'local' || roles.embeddingMode === 'remote' ? roles.embeddingMode : 'local'
@@ -230,13 +229,21 @@ export class AiServiceCore {
     }
   }
 
-  private serializeWrite<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.writeQueue.then(task, task)
-    this.writeQueue = next.then(
+  private serializeOn<T>(queueKey: 'writeQueue' | 'usageQueue', task: () => Promise<T>): Promise<T> {
+    const next = this[queueKey].then(task, task)
+    this[queueKey] = next.then(
       () => undefined,
       () => undefined
     )
     return next
+  }
+
+  private serializeWrite<T>(task: () => Promise<T>): Promise<T> {
+    return this.serializeOn('writeQueue', task)
+  }
+
+  private serializeUsage<T>(task: () => Promise<T>): Promise<T> {
+    return this.serializeOn('usageQueue', task)
   }
 
   private computeUsageSummary(): AiUsageSummary {
@@ -257,16 +264,18 @@ export class AiServiceCore {
   }
 
   private async recordUsage(record: AiUsageRecord): Promise<void> {
-    this.usageRecords.push(record)
-    if (this.usageRecords.length > MAX_RECENT_USAGE) {
-      this.usageRecords = this.usageRecords.slice(-MAX_RECENT_USAGE)
-    }
-    try {
-      await mkdir(dirname(this.deps.usageLogPath), { recursive: true })
-      await appendFile(this.deps.usageLogPath, `${JSON.stringify(record)}\n`, 'utf8')
-    } catch {
-      // Usage logging failure must not fail AI requests
-    }
+    return this.serializeUsage(async () => {
+      this.usageRecords.push(record)
+      if (this.usageRecords.length > MAX_RECENT_USAGE) {
+        this.usageRecords = this.usageRecords.slice(-MAX_RECENT_USAGE)
+      }
+      try {
+        await mkdir(dirname(this.deps.usageLogPath), { recursive: true })
+        await appendFile(this.deps.usageLogPath, `${JSON.stringify(record)}\n`, 'utf8')
+      } catch {
+        // Usage logging failure must not fail AI requests
+      }
+    })
   }
 
   public resolveChatProvider(): AiProviderProfile | null {
@@ -300,6 +309,9 @@ export class AiServiceCore {
   }
 
   public async saveProvider(input: AiProviderInput): Promise<AiServiceStatus> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new Error('模型配置无效')
+    }
     return this.serializeWrite(async () => {
       this.assertWritableConfig()
       if (!this.deps.isEncryptionAvailable()) {
@@ -347,7 +359,7 @@ export class AiServiceCore {
   }
 
   public async clearUsage(): Promise<AiServiceStatus> {
-    return this.serializeWrite(async () => {
+    return this.serializeUsage(async () => {
       await mkdir(dirname(this.deps.usageLogPath), { recursive: true })
       await writeFile(this.deps.usageLogPath, '', 'utf8')
       this.usageRecords = []
@@ -490,9 +502,9 @@ export class AiServiceCore {
       purpose,
       providerId: provider.id,
       model: result.model ?? provider.model,
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
+      promptTokens: result.usage?.promptTokens ?? 0,
+      completionTokens: result.usage?.completionTokens ?? 0,
+      totalTokens: result.usage?.totalTokens ?? 0,
       latencyMs: result.latencyMs,
       success: result.ok,
       errorKind: result.errorKind
@@ -527,7 +539,7 @@ export class AiServiceCore {
         throw new Error('系统安全加密存储不可用，无法导入 AI 配置')
       }
       const incoming = (data.providers ?? []).map((p) => {
-        const normalized = normalizeProviderInput(p)
+        const normalized = normalizeProviderInput(p, undefined, () => `ai-${randomUUID().slice(0, 8)}`)
         return {
           ...normalized,
           createdAt: Number(p.createdAt) || Date.now(),

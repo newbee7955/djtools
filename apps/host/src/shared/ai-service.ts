@@ -84,6 +84,11 @@ export interface AiTestResult {
   latencyMs: number
   model?: string
   replyPreview?: string
+  usage?: {
+    promptTokens: number
+    completionTokens: number
+    totalTokens: number
+  }
   error?: string
   errorKind?: string
 }
@@ -193,7 +198,7 @@ export function toPublicProvider(profile: AiProviderProfile): PublicAiProviderPr
 export function normalizeProviderInput(
   input: AiProviderInput,
   existing?: AiProviderProfile,
-  idGenerator: () => string = () => `ai-${Date.now().toString(36)}`
+  idGenerator: () => string = () => `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 ): {
   id: string
   name: string
@@ -203,7 +208,7 @@ export function normalizeProviderInput(
   supportsVision: boolean
   timeoutMs: number
 } {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('模型配置无效')
   }
   const id = existing?.id ?? (typeof input.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(input.id) ? input.id : idGenerator())

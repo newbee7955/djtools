@@ -12,7 +12,6 @@ function isEncryptionAvailable(): boolean {
 
 export class AiService {
   private static instance: AiServiceCore | null = null
-  private static initPromise: Promise<void> | null = null
 
   public static getInstance(): AiServiceCore {
     if (!AiService.instance) {
@@ -38,10 +37,7 @@ export class AiService {
 
   public static async ready(): Promise<AiServiceCore> {
     const core = AiService.getInstance()
-    if (!AiService.initPromise) {
-      AiService.initPromise = core.init()
-    }
-    await AiService.initPromise
+    await core.init()
     return core
   }
 }
