@@ -1,0 +1,320 @@
+import { mkdir, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type { KbJobRecord, KbPrivacy, KbSourceType } from '../../shared/kb.ts'
+import { workspaceChild } from '../services/workspace-path.ts'
+
+const TERMINAL_STATES = new Set(['written', 'indexed', 'failed', 'canceled', 'reverted'])
+const PRE_CONFIRM_UNDOABLE_STATES = new Set(['captured', 'extracted', 'classified', 'awaiting_confirm'])
+const RETRY_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000]
+const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000
+const JOB_ID_RE = /^[A-Za-z0-9_-]{4,64}$/
+
+type HashEntry = { path: string; title: string }
+
+async function atomicWriteBytes(targetPath: string, bytes: Buffer): Promise<void> {
+  await mkdir(path.dirname(targetPath), { recursive: true })
+  const tempPath = `${targetPath}.${randomUUID()}.tmp`
+  const handle = await open(tempPath, 'wx', 0o600)
+  try {
+    await handle.writeFile(bytes)
+    await handle.sync()
+    await handle.close()
+    await rename(tempPath, targetPath)
+  } finally {
+    await handle.close().catch(() => {})
+    await unlink(tempPath).catch(() => {})
+  }
+}
+
+async function atomicWriteJson(targetPath: string, data: unknown): Promise<void> {
+  await atomicWriteBytes(targetPath, Buffer.from(JSON.stringify(data, null, 2), 'utf8'))
+}
+
+function assertValidJobId(jobId: string): string {
+  if (!JOB_ID_RE.test(jobId)) throw new Error('无效的任务 ID')
+  return jobId
+}
+
+/** External side-effect dependencies required by `KbJobManager`. */
+export interface KbJobManagerDeps {
+  trashItem: (absPath: string) => Promise<void>
+}
+
+/**
+ * Durable job store managing ingest lifecycle state, `.kb/inbox` payloads,
+ * serialized SHA-256 deduplication in `.kb/hashes.json`, retry backoff, and 24-hour undo.
+ */
+export class KbJobManager {
+  private readonly rootDir: string
+  private readonly deps: KbJobManagerDeps
+  private hashQueue: Promise<unknown> = Promise.resolve()
+  private readonly jobQueues = new Map<string, Promise<unknown>>()
+
+  constructor(rootDir: string, deps: KbJobManagerDeps) {
+    this.rootDir = rootDir
+    this.deps = deps
+  }
+
+  private jobPath(jobId: string): string {
+    return path.join(this.rootDir, '.kb', 'jobs', `${assertValidJobId(jobId)}.json`)
+  }
+
+  private inboxDir(jobId: string): string {
+    return path.join(this.rootDir, '.kb', 'inbox', assertValidJobId(jobId))
+  }
+
+  private hashesPath(): string {
+    return path.join(this.rootDir, '.kb', 'hashes.json')
+  }
+
+  private serializeHash<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.hashQueue.then(fn, fn)
+    this.hashQueue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  private serializeJob<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+    const validId = assertValidJobId(jobId)
+    const prev = this.jobQueues.get(validId) ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tail = next.then(
+      () => {
+        if (this.jobQueues.get(validId) === tail) {
+          this.jobQueues.delete(validId)
+        }
+      },
+      () => {
+        if (this.jobQueues.get(validId) === tail) {
+          this.jobQueues.delete(validId)
+        }
+      }
+    )
+    this.jobQueues.set(validId, tail)
+    return next
+  }
+
+  private async readJobRaw(jobId: string): Promise<KbJobRecord | null> {
+    try {
+      return JSON.parse(await readFile(this.jobPath(jobId), 'utf8')) as KbJobRecord
+    } catch {
+      return null
+    }
+  }
+
+  private async applyJobPatch(current: KbJobRecord, patch: Partial<KbJobRecord>): Promise<KbJobRecord> {
+    const next: KbJobRecord = {
+      ...current,
+      ...patch,
+      id: current.id,
+      updatedAt: Date.now()
+    }
+    await atomicWriteJson(this.jobPath(current.id), next)
+    return next
+  }
+
+  private async readHashesMap(): Promise<Record<string, HashEntry>> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.hashesPath(), 'utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return parsed as Record<string, HashEntry>
+    } catch {
+      return {}
+    }
+  }
+
+  /** Create and persist a new ingest job in `captured` state, optionally storing its raw inbox payload. */
+  public async createJob(input: {
+    sourceType: KbSourceType
+    sourceName?: string
+    sourcePath?: string
+    sourceSize?: number
+    isImage: boolean
+    mimeType?: string
+    privacy: KbPrivacy
+    payloadBytes?: Buffer
+    payloadExt?: string
+  }): Promise<KbJobRecord> {
+    const id = `job-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
+    const now = Date.now()
+    let inboxPayloadFile: string | undefined
+
+    if (input.payloadBytes !== undefined) {
+      const dir = this.inboxDir(id)
+      const safeExt = (input.payloadExt ?? '.bin').replace(/[^A-Za-z0-9.]/g, '').slice(0, 12) || '.bin'
+      inboxPayloadFile = `payload${safeExt}`
+      await atomicWriteBytes(path.join(dir, inboxPayloadFile), input.payloadBytes)
+    }
+
+    const record: KbJobRecord = {
+      id,
+      state: 'captured',
+      sourceType: input.sourceType,
+      sourceName: input.sourceName,
+      sourcePath: input.sourcePath,
+      sourceSize: input.sourceSize,
+      isImage: input.isImage,
+      mimeType: input.mimeType,
+      inboxPayloadFile,
+      privacy: input.privacy,
+      retryCount: 0,
+      createdAt: now,
+      updatedAt: now
+    }
+    try {
+      await atomicWriteJson(this.jobPath(id), record)
+    } catch (error) {
+      if (inboxPayloadFile) {
+        await this.cleanupInboxPayload(id)
+      }
+      throw error
+    }
+    return record
+  }
+
+  /** Load a single job record by ID, or return `null` when missing or unreadable. */
+  public async getJob(jobId: string): Promise<KbJobRecord | null> {
+    return this.readJobRaw(jobId)
+  }
+
+  /** Atomically patch and persist an existing job record. */
+  public async updateJob(jobId: string, patch: Partial<KbJobRecord>): Promise<KbJobRecord> {
+    return this.serializeJob(jobId, async () => {
+      const current = await this.readJobRaw(jobId)
+      if (!current) throw new Error(`任务不存在：${jobId}`)
+      return this.applyJobPatch(current, patch)
+    })
+  }
+
+  /** Read the stored raw payload bytes from `.kb/inbox/<jobId>/`. */
+  public async readInboxPayload(jobId: string): Promise<Buffer> {
+    const job = await this.readJobRaw(jobId)
+    const file = job?.inboxPayloadFile
+    if (!file || file.includes('/') || file.includes('\\') || file === '.' || file === '..') {
+      throw new Error('任务原始载荷不存在')
+    }
+    return readFile(path.join(this.inboxDir(jobId), file))
+  }
+
+  /** Best-effort removal of a job's `.kb/inbox/<jobId>/` directory. */
+  public async cleanupInboxPayload(jobId: string): Promise<void> {
+    await rm(this.inboxDir(jobId), { recursive: true, force: true }).catch(() => {})
+  }
+
+  /** List persisted jobs sorted newest-first, ignoring corrupt job files. */
+  public async listJobs(limit = 100): Promise<KbJobRecord[]> {
+    const dir = path.join(this.rootDir, '.kb', 'jobs')
+    let files: string[]
+    try {
+      files = await readdir(dir)
+    } catch {
+      return []
+    }
+    const jobs: KbJobRecord[] = []
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue
+      try {
+        jobs.push(JSON.parse(await readFile(path.join(dir, file), 'utf8')) as KbJobRecord)
+      } catch {
+        // Ignore corrupt job file
+      }
+    }
+    return jobs.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit)
+  }
+
+  /** Return all non-terminal jobs that should be inspected or resumed on startup. */
+  public async listResumableJobs(): Promise<KbJobRecord[]> {
+    const all = await this.listJobs(500)
+    return all.filter((j) => !TERMINAL_STATES.has(j.state))
+  }
+
+  /** Return the exponential retry delay in milliseconds, or `null` when retries are exhausted. */
+  public computeNextRetryDelayMs(retryCount: number): number | null {
+    return retryCount >= 0 && retryCount < RETRY_BACKOFF_MS.length ? RETRY_BACKOFF_MS[retryCount] : null
+  }
+
+  /** Record a failed attempt with exponential backoff, or transition to `failed` once retries are exhausted. */
+  public async scheduleRetry(jobId: string, errorMessage?: string): Promise<KbJobRecord> {
+    return this.serializeJob(jobId, async () => {
+      const current = await this.readJobRaw(jobId)
+      if (!current) throw new Error(`任务不存在：${jobId}`)
+      const delay = this.computeNextRetryDelayMs(current.retryCount)
+      const error = errorMessage ?? current.error
+      if (delay === null) {
+        return this.applyJobPatch(current, {
+          state: 'failed',
+          nextRetryAt: undefined,
+          error
+        })
+      }
+      return this.applyJobPatch(current, {
+        retryCount: current.retryCount + 1,
+        nextRetryAt: Date.now() + delay,
+        error
+      })
+    })
+  }
+
+  /** Look up an existing entry by source content SHA-256 hash. */
+  public async findDuplicateBySha256(sha256: string): Promise<HashEntry | null> {
+    return this.serializeHash(async () => {
+      const map = await this.readHashesMap()
+      return Object.hasOwn(map, sha256) ? map[sha256] : null
+    })
+  }
+
+  /** Register a content SHA-256 hash mapping to its written KB entry path and title. */
+  public async registerContentHash(sha256: string, relPath: string, title: string): Promise<void> {
+    return this.serializeHash(async () => {
+      const map = await this.readHashesMap()
+      map[sha256] = { path: relPath, title }
+      await atomicWriteJson(this.hashesPath(), map)
+    })
+  }
+
+  /** Remove a content SHA-256 hash mapping from `.kb/hashes.json`. */
+  public async unregisterContentHash(sha256: string): Promise<void> {
+    return this.serializeHash(async () => {
+      const map = await this.readHashesMap()
+      if (!Object.hasOwn(map, sha256)) return
+      delete map[sha256]
+      await atomicWriteJson(this.hashesPath(), map)
+    })
+  }
+
+  /**
+   * Cancel a job during the confirmation window or revert a saved entry within 24 hours
+   * by trashing its written Markdown file and removing its deduplication hash.
+   */
+  public async undoJob(jobId: string): Promise<KbJobRecord> {
+    return this.serializeJob(jobId, async () => {
+      const job = await this.readJobRaw(jobId)
+      if (!job) throw new Error(`任务不存在：${jobId}`)
+
+      if (PRE_CONFIRM_UNDOABLE_STATES.has(job.state)) {
+        await this.cleanupInboxPayload(jobId)
+        return this.applyJobPatch(job, { state: 'canceled' })
+      }
+
+      if (job.state === 'written' || job.state === 'indexed') {
+        if (!job.writtenAt || Date.now() - job.writtenAt > UNDO_WINDOW_MS) {
+          throw new Error('已超过 24 小时撤销窗口')
+        }
+        if (job.writtenPath) {
+          const abs = workspaceChild(this.rootDir, job.writtenPath, false)
+          await this.deps.trashItem(abs)
+        }
+        if (job.contentSha256) {
+          await this.unregisterContentHash(job.contentSha256)
+        }
+        await this.cleanupInboxPayload(jobId)
+        return this.applyJobPatch(job, { state: 'reverted' })
+      }
+
+      throw new Error(`当前状态不可撤销：${job.state}`)
+    })
+  }
+}
