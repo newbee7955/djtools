@@ -33,7 +33,8 @@ export default defineConfig({
           remoteConsent: resolve('src/preload/remote-consent.ts'),
           screenshot: resolve('src/preload/screenshot.ts'),
           recordingOverlay: resolve('src/preload/recording-overlay.ts'),
-          remoteAssistSession: resolve('src/preload/remote-assist-session.ts')
+          remoteAssistSession: resolve('src/preload/remote-assist-session.ts'),
+          kbCard: resolve('src/preload/kb-card.ts')
         },
         output: {
           format: 'cjs',
