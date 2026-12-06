@@ -1,0 +1,365 @@
+import type {
+  KbEntryStatus,
+  KbEntryType,
+  KbPrivacy,
+  KbSourceType
+} from '../../../shared/kb.ts'
+import { cosineSimilarityInt8, l2Normalize } from './quantize.ts'
+import { buildFtsQuery } from './segment.ts'
+import type { KbChunkRecord, KbDocumentRecord, KbIndexStore, VectorMemoryCache } from './store.ts'
+
+const RRF_K = 60
+const BRANCH_TOP_K = 50
+const MAX_SNIPPETS_PER_DOC = 3
+const DEFAULT_LIMIT = 20
+const SUPERSEDED_PENALTY = 0.5
+
+/** Metadata filters supported by hybrid search. */
+export interface KbSearchFilters {
+  space?: string
+  categoryPrefix?: string
+  type?: KbEntryType
+  tags?: string[]
+  dateFrom?: string
+  dateTo?: string
+  sourceType?: KbSourceType
+  privacy?: KbPrivacy
+  excludePrivate?: boolean
+}
+
+/** Input parameters for `hybridSearch`. */
+export interface HybridSearchParams {
+  query: string
+  queryVector: Float32Array | null
+  filters?: KbSearchFilters
+  limit?: number
+}
+
+/** A single matched chunk snippet inside a document search result. */
+export interface KbSearchSnippet {
+  chunkId: number
+  ord: number
+  heading: string
+  text: string
+  score: number
+  vectorScore: number
+  ftsRank: number | null
+}
+
+/** Aggregated per-document search result returned by `hybridSearch`. */
+export interface KbSearchHit {
+  docId: number
+  path: string
+  title: string
+  space: string
+  category: string
+  type: KbEntryType
+  tags: string[]
+  privacy: KbPrivacy
+  status: KbEntryStatus
+  supersededBy: string | null
+  sourceType: KbSourceType
+  capturedAt: string
+  updatedAt: string
+  score: number
+  maxVectorScore: number
+  ftsHit: boolean
+  snippets: KbSearchSnippet[]
+}
+
+/** Response envelope returned by `hybridSearch`. */
+export interface KbSearchResponse {
+  mode: 'hybrid' | 'fts-only'
+  hits: KbSearchHit[]
+  tookMs: number
+}
+
+interface VectorCandidate {
+  chunkId: number
+  docId: number
+  score: number
+}
+
+interface ChunkCandidate {
+  chunkId: number
+  docId: number
+  vecRank: number | null
+  vectorScore: number
+  ftsRank: number | null
+  rrfScore: number
+}
+
+function hasActiveFilters(filters?: KbSearchFilters): boolean {
+  if (!filters) return false
+  return Boolean(
+    filters.space ||
+      filters.categoryPrefix ||
+      filters.type ||
+      (filters.tags && filters.tags.length > 0) ||
+      filters.dateFrom ||
+      filters.dateTo ||
+      filters.sourceType ||
+      filters.privacy ||
+      filters.excludePrivate
+  )
+}
+
+function matchesDateBound(docDateIso: string, bound: string, kind: 'from' | 'to'): boolean {
+  if (!bound) return true
+  if (/^\d{4}-\d{2}-\d{2}$/.test(bound)) {
+    const day = docDateIso.slice(0, 10)
+    return kind === 'from' ? day >= bound : day <= bound
+  }
+  const docMs = Date.parse(docDateIso)
+  const boundMs = Date.parse(bound)
+  if (Number.isNaN(docMs) || Number.isNaN(boundMs)) {
+    return kind === 'from' ? docDateIso >= bound : docDateIso <= bound
+  }
+  return kind === 'from' ? docMs >= boundMs : docMs <= boundMs
+}
+
+function matchesFilters(doc: KbDocumentRecord, filters?: KbSearchFilters): boolean {
+  if (!filters) return true
+  if (filters.excludePrivate && doc.privacy === 'private') return false
+  if (filters.privacy && doc.privacy !== filters.privacy) return false
+  if (filters.space && doc.space !== filters.space) return false
+  if (filters.categoryPrefix) {
+    const prefix = filters.categoryPrefix.replace(/\/+$/, '')
+    if (prefix && doc.category !== prefix && !doc.category.startsWith(`${prefix}/`)) {
+      return false
+    }
+  }
+  if (filters.type && doc.type !== filters.type) return false
+  if (filters.sourceType && doc.sourceType !== filters.sourceType) return false
+  if (filters.tags && filters.tags.length > 0) {
+    for (const tag of filters.tags) {
+      if (!doc.tags.includes(tag)) return false
+    }
+  }
+  const docTimestamp = doc.updatedAt || doc.capturedAt
+  if (filters.dateFrom && !matchesDateBound(docTimestamp, filters.dateFrom, 'from')) return false
+  if (filters.dateTo && !matchesDateBound(docTimestamp, filters.dateTo, 'to')) return false
+  return true
+}
+
+function selectTopVectorCandidates(
+  queryNorm: Float32Array,
+  cache: VectorMemoryCache,
+  topK: number,
+  allowedDocIds?: Set<number>
+): VectorCandidate[] {
+  const { chunkIds, docIds, scales, matrix, dims, count } = cache
+  if (count === 0 || dims === 0) return []
+
+  const top: VectorCandidate[] = []
+  let minTopScore = -Infinity
+
+  for (let i = 0; i < count; i += 1) {
+    const docId = docIds[i]
+    if (allowedDocIds && !allowedDocIds.has(docId)) continue
+
+    const score = cosineSimilarityInt8(queryNorm, matrix, i * dims, dims, scales[i])
+    if (top.length < topK) {
+      top.push({ chunkId: chunkIds[i], docId, score })
+      if (top.length === topK) {
+        top.sort((a, b) => b.score - a.score)
+        minTopScore = top[top.length - 1].score
+      }
+      continue
+    }
+
+    if (score <= minTopScore) continue
+
+    // Insert into sorted descending top-K list and evict lowest entry.
+    let insertAt = top.length - 1
+    while (insertAt > 0 && top[insertAt - 1].score < score) {
+      top[insertAt] = top[insertAt - 1]
+      insertAt -= 1
+    }
+    top[insertAt] = { chunkId: chunkIds[i], docId, score }
+    minTopScore = top[top.length - 1].score
+  }
+
+  if (top.length < topK) {
+    top.sort((a, b) => b.score - a.score)
+  }
+  return top
+}
+
+/** Run RRF hybrid search (int8 cosine vector top-50 + FTS5 BM25 top-50) with FTS-only fallback. */
+export function hybridSearch(
+  store: KbIndexStore,
+  vectorCache: VectorMemoryCache,
+  params: HybridSearchParams
+): KbSearchResponse {
+  const start = performance.now()
+  const limit = Math.max(1, params.limit ?? DEFAULT_LIMIT)
+  const filters = params.filters
+
+  const canUseVector =
+    params.queryVector !== null &&
+    vectorCache.count > 0 &&
+    vectorCache.dims > 0 &&
+    params.queryVector.length === vectorCache.dims
+
+  const mode: 'hybrid' | 'fts-only' = canUseVector ? 'hybrid' : 'fts-only'
+
+  let allowedDocIds: Set<number> | undefined
+  if (hasActiveFilters(filters)) {
+    const allDocs = store.listAllDocuments()
+    allowedDocIds = new Set<number>()
+    for (const doc of allDocs) {
+      if (matchesFilters(doc, filters)) {
+        allowedDocIds.add(doc.id)
+      }
+    }
+    if (allowedDocIds.size === 0) {
+      return { mode, hits: [], tookMs: performance.now() - start }
+    }
+  }
+
+  const candidates = new Map<number, ChunkCandidate>()
+
+  if (canUseVector && params.queryVector) {
+    const queryNorm = l2Normalize(params.queryVector)
+    const vecTop = selectTopVectorCandidates(queryNorm, vectorCache, BRANCH_TOP_K, allowedDocIds)
+    for (let idx = 0; idx < vecTop.length; idx += 1) {
+      const item = vecTop[idx]
+      const vecRank = idx + 1
+      candidates.set(item.chunkId, {
+        chunkId: item.chunkId,
+        docId: item.docId,
+        vecRank,
+        vectorScore: item.score,
+        ftsRank: null,
+        rrfScore: 1 / (RRF_K + vecRank)
+      })
+    }
+  }
+
+  const ftsQuery = buildFtsQuery(params.query)
+  if (ftsQuery) {
+    const ftsTop = store.ftsSearch(ftsQuery, BRANCH_TOP_K, allowedDocIds)
+    for (let idx = 0; idx < ftsTop.length; idx += 1) {
+      const item = ftsTop[idx]
+      const ftsRank = idx + 1
+      const ftsRrf = 1 / (RRF_K + ftsRank)
+      const existing = candidates.get(item.chunkId)
+      if (existing) {
+        existing.ftsRank = ftsRank
+        existing.rrfScore += ftsRrf
+      } else {
+        candidates.set(item.chunkId, {
+          chunkId: item.chunkId,
+          docId: item.docId,
+          vecRank: null,
+          vectorScore: 0,
+          ftsRank,
+          rrfScore: ftsRrf
+        })
+      }
+    }
+  }
+
+  if (candidates.size === 0) {
+    return { mode, hits: [], tookMs: performance.now() - start }
+  }
+
+  const chunkIds = [...candidates.keys()]
+  const chunkRows = store.getChunksByIds(chunkIds)
+  const chunkMap = new Map<number, KbChunkRecord>()
+  const docIdSet = new Set<number>()
+  for (const chunk of chunkRows) {
+    chunkMap.set(chunk.id, chunk)
+    docIdSet.add(chunk.docId)
+  }
+
+  const docMap = store.getDocumentsByIds([...docIdSet])
+
+  const grouped = new Map<
+    number,
+    {
+      doc: KbDocumentRecord
+      maxScore: number
+      maxVectorScore: number
+      ftsHit: boolean
+      snippets: KbSearchSnippet[]
+    }
+  >()
+
+  for (const cand of candidates.values()) {
+    const chunk = chunkMap.get(cand.chunkId)
+    if (!chunk) continue
+    const doc = docMap.get(chunk.docId)
+    if (!doc || !matchesFilters(doc, filters)) continue
+
+    const adjustedScore = doc.status === 'superseded' ? cand.rrfScore * SUPERSEDED_PENALTY : cand.rrfScore
+
+    const snippet: KbSearchSnippet = {
+      chunkId: chunk.id,
+      ord: chunk.ord,
+      heading: chunk.heading,
+      text: chunk.text,
+      score: adjustedScore,
+      vectorScore: cand.vectorScore,
+      ftsRank: cand.ftsRank
+    }
+
+    const entry = grouped.get(doc.id)
+    if (!entry) {
+      grouped.set(doc.id, {
+        doc,
+        maxScore: adjustedScore,
+        maxVectorScore: cand.vectorScore,
+        ftsHit: cand.ftsRank !== null,
+        snippets: [snippet]
+      })
+    } else {
+      if (adjustedScore > entry.maxScore) entry.maxScore = adjustedScore
+      if (cand.vectorScore > entry.maxVectorScore) entry.maxVectorScore = cand.vectorScore
+      if (cand.ftsRank !== null) entry.ftsHit = true
+      entry.snippets.push(snippet)
+    }
+  }
+
+  const hits: KbSearchHit[] = []
+  for (const entry of grouped.values()) {
+    entry.snippets.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      return a.ord - b.ord
+    })
+    const doc = entry.doc
+    hits.push({
+      docId: doc.id,
+      path: doc.path,
+      title: doc.title,
+      space: doc.space,
+      category: doc.category,
+      type: doc.type,
+      tags: doc.tags,
+      privacy: doc.privacy,
+      status: doc.status,
+      supersededBy: doc.supersededBy,
+      sourceType: doc.sourceType,
+      capturedAt: doc.capturedAt,
+      updatedAt: doc.updatedAt,
+      score: entry.maxScore,
+      maxVectorScore: entry.maxVectorScore,
+      ftsHit: entry.ftsHit,
+      snippets: entry.snippets.slice(0, MAX_SNIPPETS_PER_DOC)
+    })
+  }
+
+  hits.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    if (b.maxVectorScore !== a.maxVectorScore) return b.maxVectorScore - a.maxVectorScore
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt > a.updatedAt ? 1 : -1
+    return a.docId - b.docId
+  })
+
+  return {
+    mode,
+    hits: hits.slice(0, limit),
+    tookMs: performance.now() - start
+  }
+}
