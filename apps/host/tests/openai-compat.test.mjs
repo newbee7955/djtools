@@ -262,3 +262,149 @@ test('chatComplete supports custom fetchImpl, timeout mapping, and non-HTTPS rej
   assert.equal(failRes.errorKind, 'auth')
   assert.equal(failRes.error.includes('sk-hidden-key'), false)
 })
+
+test('image_url rejects non-data and malformed URLs with bad_request', async () => {
+  const invalidUrls = [
+    'https://example.com/pic.png',
+    'file:///C:/temp/pic.png',
+    'data:image/png;base64,',
+    'not-a-url'
+  ]
+  for (const badUrl of invalidUrls) {
+    await assert.rejects(
+      chatComplete(
+        { baseUrl: 'https://example.com/v1', apiKey: 'sk-x', model: 'deepseek-flash', timeoutMs: 5000 },
+        {
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'image_url', image_url: { url: badUrl } }]
+            }
+          ]
+        }
+      ),
+      (err) => err instanceof AiClientError && err.kind === 'bad_request' && err.retryable === false
+    )
+  }
+
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-x', model: 'deepseek-flash', timeoutMs: 5000 },
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'image_url', image_url: null }]
+          }
+        ]
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'bad_request' && err.retryable === false
+  )
+})
+
+test('chatStream handles mid-stream abort, cancels reader, and parses trailing SSE frame without newline', async () => {
+  const abortController = new AbortController()
+  let canceled = false
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'))
+    },
+    cancel() {
+      canceled = true
+    }
+  })
+
+  const deltas = []
+  await assert.rejects(
+    chatStream(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'deepseek-flash', timeoutMs: 5000 },
+      { messages: [{ role: 'user', content: 'hello' }] },
+      (d) => {
+        deltas.push(d)
+        abortController.abort(new Error('user-cancel'))
+      },
+      {
+        signal: abortController.signal,
+        fetchImpl: async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'network' && err.retryable === false && err.message === '请求已取消'
+  )
+  assert.deepEqual(deltas, ['hi'])
+  assert.equal(canceled, true)
+
+  const trailingDeltas = []
+  const trailingRes = await chatStream(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'deepseek-flash', timeoutMs: 5000 },
+    { messages: [{ role: 'user', content: 'hello' }] },
+    (d) => trailingDeltas.push(d),
+    {
+      fetchImpl: async () =>
+        new Response('data: {"choices":[{"delta":{"content":"tail"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}', {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' }
+        })
+    }
+  )
+  assert.deepEqual(trailingDeltas, ['tail'])
+  assert.equal(trailingRes.content, 'tail')
+  assert.equal(trailingRes.usage.totalTokens, 4)
+})
+
+test('chatComplete maps body-read timeout to timeout and invalid JSON to invalid_response', async () => {
+  let bodyCanceled = false
+  const hangingBody = new ReadableStream({
+    cancel() {
+      bodyCanceled = true
+    }
+  })
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-timeout', model: 'deepseek-flash', timeoutMs: 25 },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      {
+        fetchImpl: async () => new Response(hangingBody, { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'timeout' && err.retryable === true
+  )
+  assert.equal(bodyCanceled, true)
+
+  await assert.rejects(
+    chatComplete(
+      { baseUrl: 'https://example.com/v1', apiKey: 'sk-badjson', model: 'deepseek-flash', timeoutMs: 5000 },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      {
+        fetchImpl: async () => new Response('{not-json', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+    ),
+    (err) => err instanceof AiClientError && err.kind === 'invalid_response' && err.retryable === false
+  )
+})
+
+test('mapHttpError scrubs API key straddling char 300 before slicing', async () => {
+  const apiKey = 'sk-straddle-300-secret'
+  const straddlingMsg = `${'x'.repeat(295)}${apiKey}-tail`
+  await withMockServer(
+    (_req, res) => {
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: straddlingMsg } }))
+    },
+    async (baseUrl) => {
+      await assert.rejects(
+        chatComplete(
+          { baseUrl, apiKey, model: 'deepseek-flash', timeoutMs: 5000 },
+          { messages: [{ role: 'user', content: 'hi' }] }
+        ),
+        (err) => {
+          assert.ok(err instanceof AiClientError)
+          assert.equal(err.kind, 'auth')
+          assert.equal(err.message.includes('sk-str'), false)
+          assert.equal(err.message.includes(apiKey), false)
+          return true
+        }
+      )
+    }
+  )
+})

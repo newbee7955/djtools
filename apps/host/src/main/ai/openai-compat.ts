@@ -73,6 +73,8 @@ export interface AiRequestOptions {
 const TEST_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
+const DATA_IMAGE_BASE64_RE = /^data:[^;\s]+\/[^;\s]+;base64,\S/i
+
 function scrubSecret(text: string, secret: string): string {
   if (!secret) return text
   return text.split(secret).join('[REDACTED]')
@@ -86,19 +88,28 @@ function normalizeMessages(messages: AiChatMessage[]): AiChatMessage[] {
     if (!Array.isArray(msg.content)) {
       return msg
     }
-    const hasImage = msg.content.some((part) => part.type === 'image_url')
+    const hasImage = msg.content.some((part) => part?.type === 'image_url')
     if (hasImage && msg.role !== 'user') {
       throw new AiClientError('bad_request', '图片内容只能放在 user 消息中', { retryable: false })
     }
     return {
       ...msg,
       content: msg.content.map((part) => {
-        if (part.type !== 'image_url') return part
+        if (part?.type !== 'image_url') return part
+        const imageUrl = part.image_url
+        if (
+          !imageUrl ||
+          typeof imageUrl !== 'object' ||
+          typeof imageUrl.url !== 'string' ||
+          !DATA_IMAGE_BASE64_RE.test(imageUrl.url)
+        ) {
+          throw new AiClientError('bad_request', '图片 URL 仅支持 data:<mime>;base64,... 格式', { retryable: false })
+        }
         return {
           type: 'image_url',
           image_url: {
-            ...part.image_url,
-            detail: part.image_url.detail ?? 'original'
+            ...imageUrl,
+            detail: imageUrl.detail ?? 'original'
           }
         }
       })
@@ -170,18 +181,24 @@ function combineSignals(timeoutMs: number, external?: AbortSignal): { signal: Ab
   }
 }
 
-async function mapHttpError(res: Response, apiKey: string): Promise<AiClientError> {
+async function mapHttpError(res: Response, apiKey: string, signal: AbortSignal): Promise<AiClientError> {
   let detail = `HTTP ${res.status}`
   try {
-    const text = await res.text()
+    const text = await readResponseText(res, signal)
+    let snippet = ''
     try {
       const parsed = JSON.parse(text) as { error?: { message?: unknown }; message?: unknown }
       const msg = parsed?.error?.message || parsed?.message
       if (typeof msg === 'string' && msg.trim()) {
-        detail = `${detail}: ${msg.trim().slice(0, 300)}`
+        snippet = scrubSecret(msg.trim(), apiKey).slice(0, 300)
       }
     } catch {
-      if (text.trim()) detail = `${detail}: ${text.trim().slice(0, 300)}`
+      if (text.trim()) {
+        snippet = scrubSecret(text.trim(), apiKey).slice(0, 300)
+      }
+    }
+    if (snippet) {
+      detail = `${detail}: ${snippet}`
     }
   } catch {
     // Ignore body read failure
@@ -199,12 +216,87 @@ async function mapHttpError(res: Response, apiKey: string): Promise<AiClientErro
   return new AiClientError('bad_request', `请求参数被拒绝（${safeDetail}）`, { status: res.status, retryable: false })
 }
 
-async function sendRequest(
+function mapTransportError(
+  err: unknown,
+  config: AiEndpointConfig,
+  isTimeout: () => boolean,
+  externalSignal?: AbortSignal
+): AiClientError {
+  if (err instanceof AiClientError) return err
+  if (isTimeout()) {
+    return new AiClientError('timeout', `请求超时（>${Math.round(config.timeoutMs / 1000)}秒）`, { retryable: true })
+  }
+  if (externalSignal?.aborted) {
+    return new AiClientError('network', '请求已取消', { retryable: false })
+  }
+  const rawMsg = err instanceof Error ? err.message : String(err || '网络请求失败')
+  const msg = scrubSecret(rawMsg, config.apiKey)
+  return new AiClientError('network', `网络连接失败：${msg}`, { retryable: true })
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error('aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
+async function readResponseText(res: Response, signal: AbortSignal): Promise<string> {
+  if (!res.body) {
+    return await raceWithAbort(res.text(), signal)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  let completed = false
+  try {
+    while (true) {
+      const { value, done } = await raceWithAbort(reader.read(), signal)
+      if (done) break
+      if (value) {
+        text += decoder.decode(value, { stream: true })
+      }
+    }
+    text += decoder.decode()
+    completed = true
+    return text
+  } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {})
+    }
+    reader.releaseLock()
+  }
+}
+
+async function readJsonBody(res: Response, signal: AbortSignal, invalidMessage: string): Promise<any> {
+  const text = await readResponseText(res, signal)
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new AiClientError('invalid_response', invalidMessage, { retryable: false })
+  }
+}
+
+async function executeRequest<T>(
   config: AiEndpointConfig,
   path: string,
   body: Record<string, unknown>,
-  options?: AiRequestOptions
-): Promise<Response> {
+  options: AiRequestOptions | undefined,
+  consume: (res: Response, signal: AbortSignal) => Promise<T>
+): Promise<T> {
   const baseUrl = validateAiBaseUrl(config.baseUrl)
   const fetchFn = options?.fetchImpl ?? globalThis.fetch
   const { signal, cleanup, isTimeout } = combineSignals(config.timeoutMs, options?.signal)
@@ -216,20 +308,11 @@ async function sendRequest(
       signal
     })
     if (!res.ok) {
-      throw await mapHttpError(res, config.apiKey)
+      throw await mapHttpError(res, config.apiKey, signal)
     }
-    return res
+    return await consume(res, signal)
   } catch (err: unknown) {
-    if (err instanceof AiClientError) throw err
-    if (isTimeout()) {
-      throw new AiClientError('timeout', `请求超时（>${Math.round(config.timeoutMs / 1000)}秒）`, { retryable: true })
-    }
-    if (options?.signal?.aborted) {
-      throw new AiClientError('network', '请求已取消', { retryable: false })
-    }
-    const rawMsg = err instanceof Error ? err.message : String(err || '网络请求失败')
-    const msg = scrubSecret(rawMsg, config.apiKey)
-    throw new AiClientError('network', `网络连接失败：${msg}`, { retryable: true })
+    throw mapTransportError(err, config, isTimeout, options?.signal)
   } finally {
     cleanup()
   }
@@ -241,22 +324,18 @@ export async function chatComplete(
   options?: AiRequestOptions
 ): Promise<AiChatResult> {
   const payload = buildChatPayload(config, request, false)
-  const res = await sendRequest(config, '/chat/completions', payload, options)
-  let json: any
-  try {
-    json = await res.json()
-  } catch {
-    throw new AiClientError('invalid_response', '模型返回的 JSON 无法解析', { retryable: false })
-  }
-  const content = json?.choices?.[0]?.message?.content
-  if (typeof content !== 'string') {
-    throw new AiClientError('invalid_response', '模型返回缺少消息内容', { retryable: false })
-  }
-  return {
-    content,
-    model: typeof json?.model === 'string' ? json.model : config.model,
-    usage: parseUsage(json?.usage)
-  }
+  return await executeRequest(config, '/chat/completions', payload, options, async (res, signal) => {
+    const json = await readJsonBody(res, signal, '模型返回的 JSON 无法解析')
+    const content = json?.choices?.[0]?.message?.content
+    if (typeof content !== 'string') {
+      throw new AiClientError('invalid_response', '模型返回缺少消息内容', { retryable: false })
+    }
+    return {
+      content,
+      model: typeof json?.model === 'string' ? json.model : config.model,
+      usage: parseUsage(json?.usage)
+    }
+  })
 }
 
 export async function chatStream(
@@ -266,58 +345,64 @@ export async function chatStream(
   options?: AiRequestOptions
 ): Promise<AiChatResult> {
   const payload = buildChatPayload(config, request, true)
-  const res = await sendRequest(config, '/chat/completions', payload, options)
-  if (!res.body) {
-    throw new AiClientError('invalid_response', '模型未返回流式响应体', { retryable: false })
-  }
-
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let fullContent = ''
-  let model = config.model
-  let usage: AiTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
-
-  const processLine = (rawLine: string) => {
-    const line = rawLine.trim()
-    if (!line.startsWith('data:')) return
-    const data = line.slice(5).trim()
-    if (!data || data === '[DONE]') return
-    let chunk: any
-    try {
-      chunk = JSON.parse(data)
-    } catch {
-      throw new AiClientError('invalid_response', '流式响应包含非法 JSON', { retryable: false })
+  return await executeRequest(config, '/chat/completions', payload, options, async (res, signal) => {
+    if (!res.body) {
+      throw new AiClientError('invalid_response', '模型未返回流式响应体', { retryable: false })
     }
-    if (typeof chunk?.model === 'string') model = chunk.model
-    if (chunk?.usage) usage = parseUsage(chunk.usage)
-    const delta = chunk?.choices?.[0]?.delta?.content
-    if (typeof delta === 'string' && delta.length > 0) {
-      fullContent += delta
-      onDelta(delta)
-    }
-  }
 
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() ?? ''
-      for (const rawLine of lines) {
-        processLine(rawLine)
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let fullContent = ''
+    let model = config.model
+    let usage: AiTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim()
+      if (!line.startsWith('data:')) return
+      const data = line.slice(5).trim()
+      if (!data || data === '[DONE]') return
+      let chunk: any
+      try {
+        chunk = JSON.parse(data)
+      } catch {
+        throw new AiClientError('invalid_response', '流式响应包含非法 JSON', { retryable: false })
+      }
+      if (typeof chunk?.model === 'string') model = chunk.model
+      if (chunk?.usage) usage = parseUsage(chunk.usage)
+      const delta = chunk?.choices?.[0]?.delta?.content
+      if (typeof delta === 'string' && delta.length > 0) {
+        fullContent += delta
+        onDelta(delta)
       }
     }
-    buffer += decoder.decode()
-    if (buffer.trim()) {
-      processLine(buffer)
-    }
-  } finally {
-    reader.releaseLock()
-  }
 
-  return { content: fullContent, model, usage }
+    let completed = false
+    try {
+      while (true) {
+        const { value, done } = await raceWithAbort(reader.read(), signal)
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split(/\r?\n/)
+        buffer = lines.pop() ?? ''
+        for (const rawLine of lines) {
+          processLine(rawLine)
+        }
+      }
+      buffer += decoder.decode()
+      if (buffer.trim()) {
+        processLine(buffer)
+      }
+      completed = true
+    } finally {
+      if (!completed) {
+        await reader.cancel().catch(() => {})
+      }
+      reader.releaseLock()
+    }
+
+    return { content: fullContent, model, usage }
+  })
 }
 
 export async function createEmbeddings(
@@ -328,36 +413,33 @@ export async function createEmbeddings(
   if (!Array.isArray(texts) || texts.length === 0) {
     return { vectors: [], model: config.model, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } }
   }
-  const res = await sendRequest(
+  return await executeRequest(
     config,
     '/embeddings',
     {
       model: config.model,
       input: texts
     },
-    options
-  )
-  let json: any
-  try {
-    json = await res.json()
-  } catch {
-    throw new AiClientError('invalid_response', 'Embedding 响应无法解析', { retryable: false })
-  }
-  if (!Array.isArray(json?.data) || json.data.length !== texts.length) {
-    throw new AiClientError('invalid_response', 'Embedding 向量数量与输入不匹配', { retryable: false })
-  }
-  const sorted = [...json.data].sort((a, b) => Number(a.index) - Number(b.index))
-  const vectors = sorted.map((item) => {
-    if (!Array.isArray(item?.embedding) || item.embedding.length === 0) {
-      throw new AiClientError('invalid_response', 'Embedding 向量格式无效', { retryable: false })
+    options,
+    async (res, signal) => {
+      const json = await readJsonBody(res, signal, 'Embedding 响应无法解析')
+      if (!Array.isArray(json?.data) || json.data.length !== texts.length) {
+        throw new AiClientError('invalid_response', 'Embedding 向量数量与输入不匹配', { retryable: false })
+      }
+      const sorted = [...json.data].sort((a, b) => Number(a.index) - Number(b.index))
+      const vectors = sorted.map((item) => {
+        if (!Array.isArray(item?.embedding) || item.embedding.length === 0) {
+          throw new AiClientError('invalid_response', 'Embedding 向量格式无效', { retryable: false })
+        }
+        return Float32Array.from(item.embedding)
+      })
+      return {
+        vectors,
+        model: typeof json?.model === 'string' ? json.model : config.model,
+        usage: parseUsage(json?.usage)
+      }
     }
-    return Float32Array.from(item.embedding)
-  })
-  return {
-    vectors,
-    model: typeof json?.model === 'string' ? json.model : config.model,
-    usage: parseUsage(json?.usage)
-  }
+  )
 }
 
 export async function testChatConnection(
