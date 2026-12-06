@@ -408,3 +408,52 @@ test('mapHttpError scrubs API key straddling char 300 before slicing', async () 
     }
   )
 })
+
+test('chatStream stops mid-chunk on abort when ReadableStream errors on signal without unhandled rejections', async () => {
+  const abortController = new AbortController()
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+
+  try {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            'data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: {"choices":[{"delta":{"content":"second"}}]}\n\n'
+          )
+        )
+        abortController.signal.addEventListener(
+          'abort',
+          () => {
+            controller.error(new Error('stream aborted by signal'))
+          },
+          { once: true }
+        )
+      }
+    })
+
+    const deltas = []
+    await assert.rejects(
+      chatStream(
+        { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'deepseek-flash', timeoutMs: 5000 },
+        { messages: [{ role: 'user', content: 'hello' }] },
+        (d) => {
+          deltas.push(d)
+          abortController.abort(new Error('abort-on-first-line'))
+        },
+        {
+          signal: abortController.signal,
+          fetchImpl: async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+        }
+      ),
+      (err) => err instanceof AiClientError && err.kind === 'network' && err.retryable === false && err.message === '请求已取消'
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.deepEqual(deltas, ['first'])
+    assert.equal(unhandled.length, 0)
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})

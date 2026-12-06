@@ -234,8 +234,15 @@ function mapTransportError(
   return new AiClientError('network', `网络连接失败：${msg}`, { retryable: true })
 }
 
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw signal.reason ?? new Error('aborted')
+  }
+}
+
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    promise.catch(() => {})
     return Promise.reject(signal.reason ?? new Error('aborted'))
   }
   return new Promise<T>((resolve, reject) => {
@@ -256,6 +263,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
 
 async function readResponseText(res: Response, signal: AbortSignal): Promise<string> {
   if (!res.body) {
+    throwIfAborted(signal)
     return await raceWithAbort(res.text(), signal)
   }
   const reader = res.body.getReader()
@@ -264,6 +272,7 @@ async function readResponseText(res: Response, signal: AbortSignal): Promise<str
   let completed = false
   try {
     while (true) {
+      throwIfAborted(signal)
       const { value, done } = await raceWithAbort(reader.read(), signal)
       if (done) break
       if (value) {
@@ -380,17 +389,20 @@ export async function chatStream(
     let completed = false
     try {
       while (true) {
+        throwIfAborted(signal)
         const { value, done } = await raceWithAbort(reader.read(), signal)
         if (done) break
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split(/\r?\n/)
         buffer = lines.pop() ?? ''
         for (const rawLine of lines) {
+          throwIfAborted(signal)
           processLine(rawLine)
         }
       }
       buffer += decoder.decode()
       if (buffer.trim()) {
+        throwIfAborted(signal)
         processLine(buffer)
       }
       completed = true
