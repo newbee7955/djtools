@@ -1,0 +1,21 @@
+{
+  "$schema": "https://doujiao.app/schemas/plugin-manifest.v2.json",
+  "id": "disk-cleaner",
+  "publisher": "doujiao-official",
+  "name": "C 盘清理",
+  "version": "1.0.0",
+  "description": "离线安全扫描 C 盘缓存与大文件，提供办公与开发缓存清理、风险分级建议、按需 UAC 系统清理及可回滚的目录联接迁移。",
+  "icon": "🧹",
+  "engines": {
+    "doujiao": ">=1.4.0 <2.0.0",
+    "pluginApi": "^1.0.0"
+  },
+  "entrypoints": {
+    "ui": "dist/index.html"
+  },
+  "permissions": [
+    {
+      "capability": "disk.clean"
+    }
+  ]
+}

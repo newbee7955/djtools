@@ -22,6 +22,7 @@ import { SambaService } from '../services/samba-service'
 import { ObjectStorageService } from '../services/object-storage-service'
 import { LanTransferService } from '../services/lan-transfer-service'
 import { WorkspaceService } from '../services/workspace-service'
+import { registerDiskCleanerIpc } from '../services/disk-cleaner/ipc'
 import type {
   NetworkRequestOptions,
   DownloadTaskRequest,
@@ -1041,4 +1042,6 @@ export function registerPluginIpcBridge(): void {
     TransferService.getInstance().getSession()?.sendChat(text)
     return true
   })
+
+  registerDiskCleanerIpc()
 }

@@ -249,6 +249,8 @@ app.whenReady().then(async () => {
   await startAiToolsRuntime()
   const { ScreenRecordingService } = await import('./services/screen-recording-service')
   ScreenRecordingService.getInstance().init(mainWindow)
+  const { DiskCleanerService } = await import('./services/disk-cleaner/service')
+  void DiskCleanerService.getInstance().recoverOnStartup()
 
   // 5. 启动主程序静默更新检测（延时 4 秒，不阻塞首屏）
   const { AppUpdateService } = await import('./services/app-update-service')
@@ -303,6 +305,7 @@ app.on('before-quit', (event) => {
       import('./services/clipboard-service').then(m => m.ClipboardHistoryService.shutdown()),
       import('./services/screenshot-service').then(m => m.ScreenshotService.getInstance().unregisterGlobalShortcuts()),
       import('./services/screen-recording-service').then(m => m.ScreenRecordingService.getInstance().shutdown()),
+      import('./services/disk-cleaner/service').then(m => m.DiskCleanerService.getInstance().shutdown()),
       import('./services/remote-assist/remote-assist-service').then(m => m.RemoteAssistService.getInstance().disconnect('app-quit'))
     ])
     PluginViewContainerManager.getInstance().destroyAll()

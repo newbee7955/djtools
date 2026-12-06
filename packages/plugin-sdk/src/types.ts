@@ -22,6 +22,7 @@ export type CapabilityType =
   | 'remote.desktop.control'
   | 'remote.file.transfer'
   | 'remote.clipboard.sync'
+  | 'disk.clean'
   | 'ui.dialog';
 
 export interface NetworkCapability {
@@ -88,6 +89,10 @@ export interface RemoteClipboardSyncCapability {
   capability: 'remote.clipboard.sync';
 }
 
+export interface DiskCleanCapability {
+  capability: 'disk.clean';
+}
+
 export type PluginCapability =
   | NetworkCapability
   | DownloadCapability
@@ -104,6 +109,7 @@ export type PluginCapability =
   | RemoteAssistCapability
   | RemoteFileTransferCapability
   | RemoteClipboardSyncCapability
+  | DiskCleanCapability
   | { capability: CapabilityType; [key: string]: any };
 
 export interface SambaConfig {
@@ -613,6 +619,9 @@ export interface DoujiaoSDK {
   /** 远程协助能力 */
   remoteAssist?: RemoteAssistApi;
 
+  /** C 盘清理与磁盘空间管理能力（仅官方 disk-cleaner 插件可用） */
+  diskCleaner?: DiskCleanerApi;
+
   /** UI 交互与通知 */
   ui: {
     notify(options: { message: string; type?: 'info' | 'success' | 'warning' | 'error' }): void;
@@ -807,6 +816,244 @@ export interface RemoteAssistApi {
     sendChat(text: string): Promise<boolean>;
   };
   onEvent(callback: (event: RemoteAssistEvent) => void): () => void;
+}
+
+export type DiskCleanRisk = 'safe' | 'caution' | 'migrate' | 'protected';
+
+export type DiskCleanCategory = 'system' | 'browser' | 'im' | 'dev' | 'app';
+
+export type DiskCleanAction = 'trash' | 'permanent' | 'migrate' | 'open' | 'guide';
+
+export type DiskCleanElevatedActionId =
+  | 'windows-temp'
+  | 'memory-dumps'
+  | 'windows-update-download'
+  | 'delivery-optimization'
+  | 'component-cleanup'
+  | 'hibernate-off';
+
+export type DiskCleanSystemSettingTarget =
+  | 'ms-settings:storagesense'
+  | 'ms-settings:appsfeatures';
+
+export interface DiskDriveInfo {
+  letter: string;             // e.g. 'C:'
+  label: string;
+  fileSystem: string;         // e.g. 'NTFS', 'ReFS', 'FAT32'
+  driveType: 'fixed' | 'removable' | 'network' | 'unknown';
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+  isSystemDrive: boolean;
+  eligibleForMigration: boolean;
+}
+
+export interface DiskOverviewDistribution {
+  systemBytes: number;
+  appsBytes: number;
+  cacheBytes: number;
+  userBytes: number;
+  otherBytes: number;
+}
+
+export interface DiskDriveOverview {
+  drives: DiskDriveInfo[];
+  systemDrive: DiskDriveInfo | null;
+  recycleBinByDrive: Array<{ drive: string; sizeBytes: number; itemCount: number }>;
+  distribution?: DiskOverviewDistribution;
+}
+
+export interface DiskCleanRuleHit {
+  id: string;
+  name: string;
+  category: DiskCleanCategory;
+  risk: DiskCleanRisk;
+  cleanKind: 'contents' | 'command' | 'elevated' | 'guide' | 'recycle-bin';
+  elevatedActionId?: DiskCleanElevatedActionId;
+  sizeBytes: number;
+  fileCount: number;
+  matchedPaths: string[];
+  lockedByRunning: string[];
+  reason: string;
+  guideSteps?: string[];
+  openSettingTarget?: DiskCleanSystemSettingTarget;
+  defaultChecked: boolean;
+  available: boolean;
+  unavailableReason?: string;
+}
+
+export interface DiskLargeFileItem {
+  index: number;
+  name: string;
+  displayPath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  extension: string;
+  risk: DiskCleanRisk;
+  reason: string;
+  actions: DiskCleanAction[];
+  matchedRuleId?: string;
+  openSettingTarget?: DiskCleanSystemSettingTarget;
+}
+
+export interface DiskDirNode {
+  name: string;
+  displayPath: string;
+  sizeBytes: number;
+  fileCount: number;
+  children: DiskDirNode[];
+}
+
+export interface DiskScanSummary {
+  safeCleanBytes: number;
+  cautionBytes: number;
+  migrateBytes: number;
+  inaccessibleDirs: number;
+  scannedFiles: number;
+  phase1DurationMs: number;
+  phase2DurationMs?: number;
+}
+
+export interface DiskScanResult {
+  scanId: string;
+  startedAt: number;
+  completedAt?: number;
+  expiresAt: number;
+  phase: 'rules' | 'full' | 'done' | 'cancelled';
+  rules: DiskCleanRuleHit[];
+  largeFiles: DiskLargeFileItem[];
+  dirTree: DiskDirNode[];
+  summary: DiskScanSummary;
+  distribution: DiskOverviewDistribution;
+}
+
+export interface DiskScanProgressEvent {
+  scanId: string;
+  phase: 'rules' | 'full' | 'done' | 'cancelled' | 'error';
+  currentPath: string;
+  scannedFiles: number;
+  scannedBytes: number;
+  inaccessibleDirs: number;
+  rulesResult?: DiskCleanRuleHit[];
+  result?: DiskScanResult;
+  error?: string;
+}
+
+export interface DiskCleanSkippedItem {
+  displayPath: string;
+  reason: string;
+}
+
+export interface DiskCleanExecutionResult {
+  canceled?: boolean;
+  requestedCount: number;
+  deletedFiles: number;
+  estimatedFreedBytes: number;
+  actualFreedBytes: number;
+  usedRecycleBin: boolean;
+  discrepancyNote?: string;
+  skipped: DiskCleanSkippedItem[];
+  errors: string[];
+  deletedLargeFileIndices?: number[];
+  updatedRules?: Array<{ id: string; sizeBytes: number; fileCount: number }>;
+}
+
+export type DiskMigrationKind = 'junction' | 'known-folder-guide' | 'app-guide';
+
+export interface DiskMigrationCandidate {
+  id: string;
+  name: string;
+  kind: DiskMigrationKind;
+  sourceDisplayPath: string;
+  sizeBytes: number;
+  fileCount: number;
+  alreadyLinked: boolean;
+  lockedByRunning: string[];
+  reason: string;
+  officialConfigHint?: string;
+  guideSteps?: string[];
+  guideCommand?: string;
+}
+
+export type DiskMigrationStatus =
+  | 'planned'
+  | 'copying'
+  | 'copied'
+  | 'renamed'
+  | 'linked'
+  | 'pending-cleanup'
+  | 'done'
+  | 'rolled-back'
+  | 'failed';
+
+export interface DiskMigrationRecord {
+  id: string;
+  candidateId: string;
+  name: string;
+  sourcePath: string;
+  targetPath: string;
+  backupPath?: string;
+  status: DiskMigrationStatus;
+  sizeBytes: number;
+  fileCount: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+  remindCleanupAt?: number;
+  error?: string;
+}
+
+export interface DiskTaskProgressEvent {
+  taskType: 'clean' | 'elevated' | 'migrate' | 'rollback' | 'cleanup-backup';
+  taskId: string;
+  stage: string;
+  message: string;
+  percent?: number;
+  done?: boolean;
+  error?: string;
+}
+
+export interface DiskCleanHistoryEntry {
+  id: string;
+  timestamp: number;
+  kind: 'clean' | 'elevated' | 'migrate' | 'rollback' | 'cleanup-backup' | 'startup-recovery';
+  summary: string;
+  ruleOrActionIds: string[];
+  itemCount: number;
+  estimatedFreedBytes: number;
+  actualFreedBytes: number;
+  skippedCount: number;
+  skippedSample?: DiskCleanSkippedItem[];
+}
+
+export interface DiskCleanHistoryResponse {
+  history: DiskCleanHistoryEntry[];
+  migrations: DiskMigrationRecord[];
+  recoveryNotices: string[];
+}
+
+export interface DiskCleanerApi {
+  getDriveOverview(): Promise<DiskDriveOverview>;
+  startScan(options?: { minFileBytes?: number }): Promise<{ scanId: string }>;
+  cancelScan(): Promise<boolean>;
+  cleanItems(request: {
+    ruleIds?: string[];
+    scanId?: string;
+    indices?: number[];
+    mode?: 'trash' | 'permanent';
+    recycleBinDrives?: string[];
+  }): Promise<DiskCleanExecutionResult>;
+  cleanElevated(request: { actionIds: DiskCleanElevatedActionId[] }): Promise<DiskCleanExecutionResult>;
+  listMigrationCandidates(): Promise<{ candidates: DiskMigrationCandidate[]; eligibleDrives: DiskDriveInfo[] }>;
+  runMigration(request: { candidateId: string; targetDrive: string }): Promise<{ canceled?: boolean; record?: DiskMigrationRecord; error?: string }>;
+  rollbackMigration(request: { migrationId: string }): Promise<{ canceled?: boolean; record?: DiskMigrationRecord; error?: string }>;
+  cleanupMigrationBackup(request: { migrationId: string }): Promise<{ canceled?: boolean; record?: DiskMigrationRecord; actualFreedBytes?: number; error?: string }>;
+  openInExplorer(request: { scanId?: string; index?: number; ruleId?: string; migrationId?: string; candidateId?: string }): Promise<boolean>;
+  openSystemSetting(request: { target: DiskCleanSystemSettingTarget }): Promise<boolean>;
+  getHistory(): Promise<DiskCleanHistoryResponse>;
+  getRecoveryNotices(): Promise<string[]>;
+  onScanProgress(callback: (event: DiskScanProgressEvent) => void): () => void;
+  onTaskProgress(callback: (event: DiskTaskProgressEvent) => void): () => void;
 }
 
 declare global {

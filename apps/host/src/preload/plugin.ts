@@ -11,7 +11,9 @@ import type {
   ScreenRecordingEvent,
   ScreenRecordingOptions,
   RemoteAssistPermission,
-  RemoteAssistEvent
+  RemoteAssistEvent,
+  DiskScanProgressEvent,
+  DiskTaskProgressEvent
 } from '@doujiao/plugin-sdk'
 
 let registeredLifecycle: PluginLifecycle | null = null
@@ -489,6 +491,48 @@ const sdk: DoujiaoSDK = {
       ipcRenderer.on('plugin:remote-assist:event', handler)
       return () => {
         ipcRenderer.removeListener('plugin:remote-assist:event', handler)
+      }
+    }
+  },
+
+  diskCleaner: {
+    getDriveOverview: () => ipcRenderer.invoke('plugin:disk-cleaner:get-drive-overview'),
+    startScan: (options) => ipcRenderer.invoke('plugin:disk-cleaner:start-scan', options),
+    cancelScan: () => ipcRenderer.invoke('plugin:disk-cleaner:cancel-scan'),
+    cleanItems: (request) => ipcRenderer.invoke('plugin:disk-cleaner:clean-items', request),
+    cleanElevated: (request) => ipcRenderer.invoke('plugin:disk-cleaner:clean-elevated', request),
+    listMigrationCandidates: () => ipcRenderer.invoke('plugin:disk-cleaner:list-migration-candidates'),
+    runMigration: (request) => ipcRenderer.invoke('plugin:disk-cleaner:run-migration', request),
+    rollbackMigration: (request) => ipcRenderer.invoke('plugin:disk-cleaner:rollback-migration', request),
+    cleanupMigrationBackup: (request) => ipcRenderer.invoke('plugin:disk-cleaner:cleanup-migration-backup', request),
+    openInExplorer: (request) => ipcRenderer.invoke('plugin:disk-cleaner:open-in-explorer', request),
+    openSystemSetting: (request) => ipcRenderer.invoke('plugin:disk-cleaner:open-system-setting', request),
+    getHistory: () => ipcRenderer.invoke('plugin:disk-cleaner:get-history'),
+    getRecoveryNotices: () => ipcRenderer.invoke('plugin:disk-cleaner:get-recovery-notices'),
+    onScanProgress: (callback: (event: DiskScanProgressEvent) => void) => {
+      const handler = (_: any, event: DiskScanProgressEvent) => {
+        try {
+          callback(event)
+        } catch (err) {
+          console.error('[DoujiaoSDK] C 盘扫描进度回调异常:', err)
+        }
+      }
+      ipcRenderer.on('plugin:disk-cleaner:scan-progress', handler)
+      return () => {
+        ipcRenderer.removeListener('plugin:disk-cleaner:scan-progress', handler)
+      }
+    },
+    onTaskProgress: (callback: (event: DiskTaskProgressEvent) => void) => {
+      const handler = (_: any, event: DiskTaskProgressEvent) => {
+        try {
+          callback(event)
+        } catch (err) {
+          console.error('[DoujiaoSDK] C 盘任务进度回调异常:', err)
+        }
+      }
+      ipcRenderer.on('plugin:disk-cleaner:task-progress', handler)
+      return () => {
+        ipcRenderer.removeListener('plugin:disk-cleaner:task-progress', handler)
       }
     }
   },

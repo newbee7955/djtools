@@ -15,7 +15,7 @@ export interface Permission {
 interface Plugin {
   id: string
   enabled: boolean
-  manifest: { id: string; permissions: Permission[] }
+  manifest: { id: string; publisher?: string; permissions: Permission[] }
 }
 const capabilities = new Map<string, string[]>()
 function register(family: string, actions: string, ...requirements: string[]): void {
@@ -78,6 +78,11 @@ register(
   'get-items add-item remove-items clear start-drag pack-zip copy-paths toggle-window open-file show-in-folder select-files get-config set-config set-collapsed is-collapsed set-tab-y paste-clipboard',
   'drop.shelf',
 )
+register(
+  'disk-cleaner',
+  'get-drive-overview start-scan cancel-scan clean-items clean-elevated list-migration-candidates run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting get-history get-recovery-notices',
+  'disk.clean',
+)
 export function requiredCapabilities(channel: string): readonly string[] {
   return capabilities.get(channel) ?? []
 }
@@ -91,6 +96,8 @@ export function permitsPluginFrame(
   if (
     !plugin?.enabled ||
     (channel === 'plugin:lifecycle:set-album-analysis-active' && plugin.id !== 'time-album') ||
+    (channel.startsWith('plugin:disk-cleaner:') &&
+      (plugin.id !== 'disk-cleaner' || plugin.manifest.publisher !== 'doujiao-official')) ||
     plugin.id !== plugin.manifest.id ||
     !registered ||
     event.sender !== registered ||
@@ -215,6 +222,11 @@ shape('shelf', {
   'open-file show-in-folder': 's',
   'set-collapsed': 'b',
   'set-tab-y': 'n',
+})
+shape('disk-cleaner', {
+  'get-drive-overview cancel-scan list-migration-candidates get-history get-recovery-notices': '',
+  'start-scan': 'o?',
+  'clean-items clean-elevated run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting': 'o',
 })
 export function validatePluginArguments(channel: string, args: unknown[]) {
   const signature = shapes.get(channel)
