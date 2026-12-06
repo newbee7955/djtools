@@ -1,0 +1,519 @@
+import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import {
+  normalizeProviderInput,
+  toPublicProvider,
+  type AiProviderInput,
+  type AiProviderProfile,
+  type AiRoleAssignments,
+  type AiServiceStatus,
+  type AiTestResult,
+  type AiUsagePurpose,
+  type AiUsageRecord,
+  type AiUsageSummary
+} from '../../shared/ai-service.ts'
+import {
+  AiClientError,
+  chatComplete,
+  chatStream,
+  createEmbeddings,
+  testChatConnection,
+  testVisionConnection,
+  type AiChatRequest,
+  type AiChatResult,
+  type AiEmbeddingResult,
+  type AiRequestOptions
+} from './openai-compat.ts'
+
+interface PersistedProvider {
+  id: string
+  name: string
+  baseUrl: string
+  model: string
+  encryptedApiKey: string
+  supportsVision: boolean
+  timeoutMs: number
+  createdAt: number
+  updatedAt: number
+}
+
+interface PersistedConfig {
+  version: 1
+  providers: PersistedProvider[]
+  roles: AiRoleAssignments
+}
+
+export interface AiServiceDeps {
+  configPath: string
+  usageLogPath: string
+  isEncryptionAvailable: () => boolean
+  encrypt: (plain: string) => string
+  decrypt: (cipher: string) => string
+  fetchImpl?: typeof fetch
+}
+
+const DEFAULT_ROLES: AiRoleAssignments = {
+  chatProviderId: null,
+  visionProviderId: null,
+  embeddingMode: 'local',
+  remoteEmbeddingProviderId: null
+}
+
+const MAX_RECENT_USAGE = 200
+
+export class AiServiceCore {
+  private readonly deps: AiServiceDeps
+  private providers: AiProviderProfile[] = []
+  private roles: AiRoleAssignments = { ...DEFAULT_ROLES }
+  private usageRecords: AiUsageRecord[] = []
+  private initialized = false
+  private initPromise: Promise<void> | null = null
+  private writeQueue: Promise<unknown> = Promise.resolve()
+
+  constructor(deps: AiServiceDeps) {
+    this.deps = deps
+  }
+
+  public async init(): Promise<void> {
+    if (this.initialized) return
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        await this.loadConfig()
+        await this.loadUsage()
+        this.initialized = true
+      })().finally(() => {
+        this.initPromise = null
+      })
+    }
+    await this.initPromise
+  }
+
+  private async loadConfig(): Promise<void> {
+    try {
+      const raw = await readFile(this.deps.configPath, 'utf8')
+      const parsed = JSON.parse(raw) as Partial<PersistedConfig>
+      if (parsed?.version !== 1 || !Array.isArray(parsed.providers)) return
+      const loaded: AiProviderProfile[] = []
+      for (const item of parsed.providers) {
+        try {
+          const apiKey = item.encryptedApiKey ? this.deps.decrypt(item.encryptedApiKey) : ''
+          const normalized = normalizeProviderInput({
+            id: item.id,
+            name: item.name,
+            baseUrl: item.baseUrl,
+            model: item.model,
+            apiKey,
+            supportsVision: Boolean(item.supportsVision),
+            timeoutMs: item.timeoutMs
+          })
+          loaded.push({
+            ...normalized,
+            createdAt: Number(item.createdAt) || Date.now(),
+            updatedAt: Number(item.updatedAt) || Date.now()
+          })
+        } catch {
+          // Skip unreadable entry rather than breaking all providers
+        }
+      }
+      this.providers = loaded
+      this.roles = {
+        ...DEFAULT_ROLES,
+        ...(parsed.roles ?? {})
+      }
+      this.sanitizeRoles()
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code !== 'ENOENT') {
+        this.providers = []
+        this.roles = { ...DEFAULT_ROLES }
+      }
+    }
+  }
+
+  private async loadUsage(): Promise<void> {
+    try {
+      const raw = await readFile(this.deps.usageLogPath, 'utf8')
+      const lines = raw.split(/\r?\n/).filter(Boolean)
+      const records: AiUsageRecord[] = []
+      for (const line of lines.slice(-MAX_RECENT_USAGE)) {
+        try {
+          records.push(JSON.parse(line) as AiUsageRecord)
+        } catch {
+          // Ignore malformed line
+        }
+      }
+      this.usageRecords = records
+    } catch {
+      this.usageRecords = []
+    }
+  }
+
+  private sanitizeRoles(): void {
+    const ids = new Set(this.providers.map((p) => p.id))
+    if (this.roles.chatProviderId && !ids.has(this.roles.chatProviderId)) {
+      this.roles.chatProviderId = this.providers[0]?.id ?? null
+    }
+    if (!this.roles.chatProviderId && this.providers.length > 0) {
+      this.roles.chatProviderId = this.providers[0].id
+    }
+    if (this.roles.visionProviderId && !ids.has(this.roles.visionProviderId)) {
+      this.roles.visionProviderId = null
+    }
+    if (this.roles.remoteEmbeddingProviderId && !ids.has(this.roles.remoteEmbeddingProviderId)) {
+      this.roles.remoteEmbeddingProviderId = null
+    }
+    if (this.roles.embeddingMode !== 'local' && this.roles.embeddingMode !== 'remote') {
+      this.roles.embeddingMode = 'local'
+    }
+  }
+
+  private async persistConfig(): Promise<void> {
+    const persisted: PersistedConfig = {
+      version: 1,
+      providers: this.providers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        baseUrl: p.baseUrl,
+        model: p.model,
+        encryptedApiKey: p.apiKey ? this.deps.encrypt(p.apiKey) : '',
+        supportsVision: p.supportsVision,
+        timeoutMs: p.timeoutMs,
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt
+      })),
+      roles: { ...this.roles }
+    }
+    await mkdir(dirname(this.deps.configPath), { recursive: true })
+    const tempPath = `${this.deps.configPath}.${randomUUID()}.tmp`
+    const handle = await open(tempPath, 'wx', 0o600)
+    try {
+      await handle.writeFile(JSON.stringify(persisted, null, 2), 'utf8')
+      await handle.sync()
+      await handle.close()
+      await rename(tempPath, this.deps.configPath)
+    } finally {
+      await handle.close().catch(() => {})
+      await unlink(tempPath).catch(() => {})
+    }
+  }
+
+  private serializeWrite<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(task, task)
+    this.writeQueue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  private computeUsageSummary(): AiUsageSummary {
+    const summary: AiUsageSummary = {
+      totalCalls: this.usageRecords.length,
+      successCalls: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0
+    }
+    for (const r of this.usageRecords) {
+      if (r.success) summary.successCalls += 1
+      summary.promptTokens += r.promptTokens
+      summary.completionTokens += r.completionTokens
+      summary.totalTokens += r.totalTokens
+    }
+    return summary
+  }
+
+  private async recordUsage(record: AiUsageRecord): Promise<void> {
+    this.usageRecords.push(record)
+    if (this.usageRecords.length > MAX_RECENT_USAGE) {
+      this.usageRecords = this.usageRecords.slice(-MAX_RECENT_USAGE)
+    }
+    try {
+      await mkdir(dirname(this.deps.usageLogPath), { recursive: true })
+      await appendFile(this.deps.usageLogPath, `${JSON.stringify(record)}\n`, 'utf8')
+    } catch {
+      // Usage logging failure must not fail AI requests
+    }
+  }
+
+  public resolveChatProvider(): AiProviderProfile | null {
+    if (!this.roles.chatProviderId) return null
+    return this.providers.find((p) => p.id === this.roles.chatProviderId) ?? null
+  }
+
+  public resolveVisionProvider(): AiProviderProfile | null {
+    if (this.roles.visionProviderId) {
+      const explicit = this.providers.find((p) => p.id === this.roles.visionProviderId)
+      return explicit && explicit.supportsVision ? explicit : null
+    }
+    const chat = this.resolveChatProvider()
+    return chat && chat.supportsVision ? chat : null
+  }
+
+  public resolveRemoteEmbeddingProvider(): AiProviderProfile | null {
+    if (this.roles.embeddingMode !== 'remote' || !this.roles.remoteEmbeddingProviderId) return null
+    return this.providers.find((p) => p.id === this.roles.remoteEmbeddingProviderId) ?? null
+  }
+
+  public async getStatus(): Promise<AiServiceStatus> {
+    return {
+      providers: this.providers.map(toPublicProvider),
+      roles: { ...this.roles },
+      effectiveVisionProviderId: this.resolveVisionProvider()?.id ?? null,
+      recentUsage: [...this.usageRecords].reverse(),
+      usageSummary: this.computeUsageSummary(),
+      encryptionAvailable: this.deps.isEncryptionAvailable()
+    }
+  }
+
+  public async saveProvider(input: AiProviderInput): Promise<AiServiceStatus> {
+    return this.serializeWrite(async () => {
+      if (!this.deps.isEncryptionAvailable()) {
+        throw new Error('系统安全加密存储不可用，无法保存 API Key')
+      }
+      const existing = input.id ? this.providers.find((p) => p.id === input.id) : undefined
+      const normalized = normalizeProviderInput(input, existing, () => `ai-${randomUUID().slice(0, 8)}`)
+      const now = Date.now()
+      const profile: AiProviderProfile = {
+        ...normalized,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now
+      }
+      if (existing) {
+        this.providers = this.providers.map((p) => (p.id === profile.id ? profile : p))
+      } else {
+        this.providers = [...this.providers, profile]
+        if (!this.roles.chatProviderId) {
+          this.roles.chatProviderId = profile.id
+        }
+      }
+      this.sanitizeRoles()
+      await this.persistConfig()
+      return this.getStatus()
+    })
+  }
+
+  public async deleteProvider(providerId: string): Promise<AiServiceStatus> {
+    return this.serializeWrite(async () => {
+      this.providers = this.providers.filter((p) => p.id !== providerId)
+      this.sanitizeRoles()
+      await this.persistConfig()
+      return this.getStatus()
+    })
+  }
+
+  public async setRoleAssignments(roles: Partial<AiRoleAssignments>): Promise<AiServiceStatus> {
+    return this.serializeWrite(async () => {
+      this.roles = {
+        ...this.roles,
+        ...roles
+      }
+      this.sanitizeRoles()
+      await this.persistConfig()
+      return this.getStatus()
+    })
+  }
+
+  public async clearUsage(): Promise<AiServiceStatus> {
+    return this.serializeWrite(async () => {
+      this.usageRecords = []
+      await mkdir(dirname(this.deps.usageLogPath), { recursive: true })
+      await writeFile(this.deps.usageLogPath, '', 'utf8')
+      return this.getStatus()
+    })
+  }
+
+  private getProviderOrThrow(providerId?: string, purpose?: AiUsagePurpose): AiProviderProfile {
+    const provider = providerId
+      ? this.providers.find((p) => p.id === providerId) ?? null
+      : purpose === 'vision-ingest'
+        ? this.resolveVisionProvider()
+        : this.resolveChatProvider()
+    if (!provider) {
+      throw new AiClientError('bad_request', '请先在应用设置 → AI 服务中配置模型', { retryable: false })
+    }
+    return provider
+  }
+
+  private async runChatWithUsage(
+    purpose: AiUsagePurpose,
+    options: { providerId?: string } | undefined,
+    run: (provider: AiProviderProfile) => Promise<AiChatResult>
+  ): Promise<AiChatResult> {
+    const provider = this.getProviderOrThrow(options?.providerId, purpose)
+    const start = Date.now()
+    try {
+      const result = await run(provider)
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose,
+        providerId: provider.id,
+        model: result.model,
+        promptTokens: result.usage.promptTokens,
+        completionTokens: result.usage.completionTokens,
+        totalTokens: result.usage.totalTokens,
+        latencyMs: Date.now() - start,
+        success: true
+      })
+      return result
+    } catch (err: unknown) {
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose,
+        providerId: provider.id,
+        model: provider.model,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        latencyMs: Date.now() - start,
+        success: false,
+        errorKind: err instanceof AiClientError ? err.kind : 'network'
+      })
+      throw err
+    }
+  }
+
+  public async chat(
+    purpose: AiUsagePurpose,
+    request: AiChatRequest,
+    options?: { providerId?: string; signal?: AbortSignal }
+  ): Promise<AiChatResult> {
+    return this.runChatWithUsage(purpose, options, (provider) =>
+      chatComplete(provider, request, {
+        signal: options?.signal,
+        fetchImpl: this.deps.fetchImpl
+      })
+    )
+  }
+
+  public async chatStream(
+    purpose: AiUsagePurpose,
+    request: AiChatRequest,
+    onDelta: (delta: string) => void,
+    options?: { providerId?: string; signal?: AbortSignal }
+  ): Promise<AiChatResult> {
+    return this.runChatWithUsage(purpose, options, (provider) =>
+      chatStream(provider, request, onDelta, {
+        signal: options?.signal,
+        fetchImpl: this.deps.fetchImpl
+      })
+    )
+  }
+
+  public async embed(texts: string[], options?: { signal?: AbortSignal }): Promise<AiEmbeddingResult> {
+    const provider = this.resolveRemoteEmbeddingProvider()
+    if (!provider) {
+      throw new AiClientError('bad_request', '未配置云端 Embedding 模型', { retryable: false })
+    }
+    const start = Date.now()
+    try {
+      const result = await createEmbeddings(provider, texts, {
+        signal: options?.signal,
+        fetchImpl: this.deps.fetchImpl
+      })
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose: 'embedding',
+        providerId: provider.id,
+        model: result.model,
+        promptTokens: result.usage.promptTokens,
+        completionTokens: 0,
+        totalTokens: result.usage.totalTokens,
+        latencyMs: Date.now() - start,
+        success: true
+      })
+      return result
+    } catch (err: unknown) {
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose: 'embedding',
+        providerId: provider.id,
+        model: provider.model,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        latencyMs: Date.now() - start,
+        success: false,
+        errorKind: err instanceof AiClientError ? err.kind : 'network'
+      })
+      throw err
+    }
+  }
+
+  private async runConnectionTest(
+    providerId: string,
+    purpose: 'test-chat' | 'test-vision',
+    testFn: (provider: AiProviderProfile, options?: AiRequestOptions) => Promise<AiTestResult>
+  ): Promise<AiTestResult> {
+    const provider = this.providers.find((p) => p.id === providerId)
+    if (!provider) return { ok: false, latencyMs: 0, error: '未找到该模型配置', errorKind: 'bad_request' }
+    const result = await testFn(provider, { fetchImpl: this.deps.fetchImpl })
+    await this.recordUsage({
+      id: randomUUID(),
+      timestamp: Date.now(),
+      purpose,
+      providerId: provider.id,
+      model: result.model ?? provider.model,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      latencyMs: result.latencyMs,
+      success: result.ok,
+      errorKind: result.errorKind
+    })
+    return result
+  }
+
+  public async testConnection(providerId: string): Promise<AiTestResult> {
+    return this.runConnectionTest(providerId, 'test-chat', testChatConnection)
+  }
+
+  public async testVision(providerId: string): Promise<AiTestResult> {
+    return this.runConnectionTest(providerId, 'test-vision', testVisionConnection)
+  }
+
+  public exportForBackup(): { providers: AiProviderProfile[]; roles: AiRoleAssignments } {
+    return {
+      providers: this.providers.map((p) => ({ ...p })),
+      roles: { ...this.roles }
+    }
+  }
+
+  public async importFromBackup(
+    data: { providers: AiProviderProfile[]; roles: AiRoleAssignments },
+    mode: 'merge' | 'overwrite'
+  ): Promise<void> {
+    return this.serializeWrite(async () => {
+      if (!this.deps.isEncryptionAvailable()) {
+        throw new Error('系统安全加密存储不可用，无法导入 AI 配置')
+      }
+      const incoming = (data.providers ?? []).map((p) => {
+        const normalized = normalizeProviderInput(p)
+        return {
+          ...normalized,
+          createdAt: Number(p.createdAt) || Date.now(),
+          updatedAt: Number(p.updatedAt) || Date.now()
+        }
+      })
+      if (mode === 'overwrite') {
+        this.providers = incoming
+        this.roles = { ...DEFAULT_ROLES, ...(data.roles ?? {}) }
+      } else {
+        const byId = new Map(this.providers.map((p) => [p.id, p]))
+        for (const item of incoming) {
+          byId.set(item.id, item)
+        }
+        this.providers = [...byId.values()]
+        if (!this.roles.chatProviderId && data.roles?.chatProviderId) {
+          this.roles.chatProviderId = data.roles.chatProviderId
+        }
+      }
+      this.sanitizeRoles()
+      await this.persistConfig()
+    })
+  }
+}
