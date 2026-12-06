@@ -1,0 +1,242 @@
+export const DEFAULT_AI_TIMEOUT_MS = 60_000
+export const MIN_AI_TIMEOUT_MS = 5_000
+export const MAX_AI_TIMEOUT_MS = 300_000
+
+export type AiEmbeddingMode = 'local' | 'remote'
+
+export type AiUsagePurpose =
+  | 'test-chat'
+  | 'test-vision'
+  | 'classify'
+  | 'vision-ingest'
+  | 'relation'
+  | 'rewrite'
+  | 'ask'
+  | 'embedding'
+
+export interface AiProviderProfile {
+  id: string
+  name: string
+  baseUrl: string
+  model: string
+  apiKey: string
+  supportsVision: boolean
+  timeoutMs: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type PublicAiProviderProfile = Omit<AiProviderProfile, 'apiKey'> & {
+  hasApiKey: boolean
+  maskedApiKey: string
+}
+
+export interface AiProviderInput {
+  id?: string
+  name: string
+  baseUrl: string
+  model: string
+  apiKey?: string
+  supportsVision: boolean
+  timeoutMs?: number
+}
+
+export interface AiRoleAssignments {
+  chatProviderId: string | null
+  visionProviderId: string | null
+  embeddingMode: AiEmbeddingMode
+  remoteEmbeddingProviderId: string | null
+}
+
+export interface AiUsageRecord {
+  id: string
+  timestamp: number
+  purpose: AiUsagePurpose
+  providerId: string
+  model: string
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  latencyMs: number
+  success: boolean
+  errorKind?: string
+}
+
+export interface AiUsageSummary {
+  totalCalls: number
+  successCalls: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+}
+
+export interface AiServiceStatus {
+  providers: PublicAiProviderProfile[]
+  roles: AiRoleAssignments
+  effectiveVisionProviderId: string | null
+  recentUsage: AiUsageRecord[]
+  usageSummary: AiUsageSummary
+  encryptionAvailable: boolean
+}
+
+export interface AiTestResult {
+  ok: boolean
+  latencyMs: number
+  model?: string
+  replyPreview?: string
+  error?: string
+  errorKind?: string
+}
+
+export interface AiProviderPreset {
+  id: string
+  label: string
+  name: string
+  baseUrl: string
+  model: string
+  supportsVision: boolean
+}
+
+export const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
+  {
+    id: 'deepseek-flash',
+    label: 'DeepSeek-V4.1-Flash（对话 + 视觉）',
+    name: 'DeepSeek-V4.1-Flash',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-flash',
+    supportsVision: true
+  },
+  {
+    id: 'openai-gpt4o-mini',
+    label: 'OpenAI GPT-4o mini（对话 + 视觉）',
+    name: 'OpenAI GPT-4o mini',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    supportsVision: true
+  },
+  {
+    id: 'ollama-local',
+    label: 'Ollama 本地服务',
+    name: 'Ollama 本地模型',
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'qwen2.5:7b',
+    supportsVision: false
+  }
+]
+
+export interface AiServiceHostAPI {
+  aiServiceStatus: () => Promise<AiServiceStatus>
+  aiServiceSaveProvider: (input: AiProviderInput) => Promise<AiServiceStatus>
+  aiServiceDeleteProvider: (providerId: string) => Promise<AiServiceStatus>
+  aiServiceSetRoles: (roles: Partial<AiRoleAssignments>) => Promise<AiServiceStatus>
+  aiServiceTestConnection: (providerId: string) => Promise<AiTestResult>
+  aiServiceTestVision: (providerId: string) => Promise<AiTestResult>
+  aiServiceClearUsage: () => Promise<AiServiceStatus>
+}
+
+export function isLocalhostUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1'
+}
+
+export function validateAiBaseUrl(rawUrl: string): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+  if (!trimmed || trimmed.length > 2048) {
+    throw new Error('Base URL 无效')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('Base URL 格式无效')
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Base URL 不允许包含凭据')
+  }
+  if (parsed.search) {
+    throw new Error('Base URL 不允许包含查询参数')
+  }
+  if (parsed.hash) {
+    throw new Error('Base URL 不允许包含锚点')
+  }
+  if (parsed.protocol === 'https:') {
+    // Allowed for all hosts
+  } else if (parsed.protocol === 'http:' && isLocalhostUrl(parsed)) {
+    // Allowed only for localhost / loopback
+  } else {
+    throw new Error('Base URL 必须使用 HTTPS（仅 localhost 允许 HTTP）')
+  }
+  return parsed.href.replace(/\/+$/, '')
+}
+
+export function maskApiKey(apiKey: string): string {
+  if (!apiKey) return ''
+  if (apiKey.length <= 8) return '****'
+  return `${apiKey.slice(0, 4)}****${apiKey.slice(-4)}`
+}
+
+export function toPublicProvider(profile: AiProviderProfile): PublicAiProviderProfile {
+  return {
+    id: profile.id,
+    name: profile.name,
+    baseUrl: profile.baseUrl,
+    model: profile.model,
+    supportsVision: profile.supportsVision,
+    timeoutMs: profile.timeoutMs,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+    hasApiKey: profile.apiKey.length > 0,
+    maskedApiKey: maskApiKey(profile.apiKey)
+  }
+}
+
+export function normalizeProviderInput(
+  input: AiProviderInput,
+  existing?: AiProviderProfile,
+  idGenerator: () => string = () => `ai-${Date.now().toString(36)}`
+): {
+  id: string
+  name: string
+  baseUrl: string
+  model: string
+  apiKey: string
+  supportsVision: boolean
+  timeoutMs: number
+} {
+  if (!input || typeof input !== 'object') {
+    throw new Error('模型配置无效')
+  }
+  const id = existing?.id ?? (typeof input.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(input.id) ? input.id : idGenerator())
+  const name = typeof input.name === 'string' ? input.name.trim() : ''
+  if (!name || name.length > 100) {
+    throw new Error('配置名称不能为空且不超过 100 字')
+  }
+  const baseUrl = validateAiBaseUrl(input.baseUrl)
+  const model = typeof input.model === 'string' ? input.model.trim() : ''
+  if (!model || model.length > 160 || /[\r\n]/.test(model)) {
+    throw new Error('模型 ID 无效')
+  }
+  const parsedUrl = new URL(baseUrl)
+  const providedKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : ''
+  if (/[\r\n]/.test(providedKey) || providedKey.length > 4096) {
+    throw new Error('API Key 格式无效')
+  }
+  const apiKey = providedKey || existing?.apiKey || ''
+  if (!apiKey && !isLocalhostUrl(parsedUrl)) {
+    throw new Error('请填写 API Key')
+  }
+  const rawTimeout = input.timeoutMs ?? existing?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.min(MAX_AI_TIMEOUT_MS, Math.max(MIN_AI_TIMEOUT_MS, Math.round(rawTimeout)))
+    : DEFAULT_AI_TIMEOUT_MS
+
+  return {
+    id,
+    name,
+    baseUrl,
+    model,
+    apiKey,
+    supportsVision: Boolean(input.supportsVision),
+    timeoutMs
+  }
+}
