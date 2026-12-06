@@ -98,8 +98,9 @@ export class KbJobManager {
   }
 
   private async readJobRaw(jobId: string): Promise<KbJobRecord | null> {
+    const filePath = this.jobPath(jobId)
     try {
-      return JSON.parse(await readFile(this.jobPath(jobId), 'utf8')) as KbJobRecord
+      return JSON.parse(await readFile(filePath, 'utf8')) as KbJobRecord
     } catch {
       return null
     }
@@ -177,6 +178,7 @@ export class KbJobManager {
 
   /** Load a single job record by ID, or return `null` when missing or unreadable. */
   public async getJob(jobId: string): Promise<KbJobRecord | null> {
+    assertValidJobId(jobId)
     return this.readJobRaw(jobId)
   }
 
@@ -204,8 +206,7 @@ export class KbJobManager {
     await rm(this.inboxDir(jobId), { recursive: true, force: true }).catch(() => {})
   }
 
-  /** List persisted jobs sorted newest-first, ignoring corrupt job files. */
-  public async listJobs(limit = 100): Promise<KbJobRecord[]> {
+  private async loadSortedJobs(): Promise<KbJobRecord[]> {
     const dir = path.join(this.rootDir, '.kb', 'jobs')
     let files: string[]
     try {
@@ -222,13 +223,19 @@ export class KbJobManager {
         // Ignore corrupt job file
       }
     }
-    return jobs.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit)
+    return jobs.sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /** List persisted jobs sorted newest-first, ignoring corrupt job files. */
+  public async listJobs(limit = 100): Promise<KbJobRecord[]> {
+    const jobs = await this.loadSortedJobs()
+    return jobs.slice(0, limit)
   }
 
   /** Return all non-terminal jobs that should be inspected or resumed on startup. */
   public async listResumableJobs(): Promise<KbJobRecord[]> {
-    const all = await this.listJobs(500)
-    return all.filter((j) => !TERMINAL_STATES.has(j.state))
+    const all = await this.loadSortedJobs()
+    return all.filter((j) => !TERMINAL_STATES.has(j.state)).slice(0, 500)
   }
 
   /** Return the exponential retry delay in milliseconds, or `null` when retries are exhausted. */
@@ -275,11 +282,12 @@ export class KbJobManager {
     })
   }
 
-  /** Remove a content SHA-256 hash mapping from `.kb/hashes.json`. */
-  public async unregisterContentHash(sha256: string): Promise<void> {
+  /** Remove a content SHA-256 hash mapping from `.kb/hashes.json` when it still points to `expectedPath` (if supplied). */
+  public async unregisterContentHash(sha256: string, expectedPath?: string): Promise<void> {
     return this.serializeHash(async () => {
       const map = await this.readHashesMap()
       if (!Object.hasOwn(map, sha256)) return
+      if (expectedPath !== undefined && map[sha256]?.path !== expectedPath) return
       delete map[sha256]
       await atomicWriteJson(this.hashesPath(), map)
     })
@@ -308,7 +316,7 @@ export class KbJobManager {
           await this.deps.trashItem(abs)
         }
         if (job.contentSha256) {
-          await this.unregisterContentHash(job.contentSha256)
+          await this.unregisterContentHash(job.contentSha256, job.writtenPath)
         }
         await this.cleanupInboxPayload(jobId)
         return this.applyJobPatch(job, { state: 'reverted' })

@@ -29,6 +29,9 @@ export function validateSpaces(spaces: KbSpaceConfig[]): KbSpaceConfig[] {
     if (name === KB_RESERVED_INBOX_SPACE) {
       throw new Error(`「${KB_RESERVED_INBOX_SPACE}」是保留空间，不能添加为用户空间`)
     }
+    if (/^assets$/i.test(name)) {
+      throw new Error(`「${name}」是保留目录，不能添加为用户空间`)
+    }
     if (seen.has(name)) {
       throw new Error(`空间名称重复：${name}`)
     }
@@ -181,7 +184,10 @@ export class KbConfigStore {
             if (Array.isArray(candidate.consentedCloudModels)) {
               next.consentedCloudModels = Array.from(
                 new Set(
-                  candidate.consentedCloudModels.filter((m): m is string => typeof m === 'string' && m.length > 0)
+                  candidate.consentedCloudModels
+                    .filter((m): m is string => typeof m === 'string')
+                    .map((m) => m.trim())
+                    .filter(Boolean)
                 )
               )
             }
@@ -235,7 +241,12 @@ export class KbConfigStore {
     }
     if (definedPatch.consentedCloudModels !== undefined) {
       next.consentedCloudModels = Array.from(
-        new Set(definedPatch.consentedCloudModels.filter((m): m is string => typeof m === 'string' && m.length > 0))
+        new Set(
+          definedPatch.consentedCloudModels
+            .filter((m): m is string => typeof m === 'string')
+            .map((m) => m.trim())
+            .filter(Boolean)
+        )
       )
     }
     return next
@@ -249,6 +260,7 @@ export class KbConfigStore {
 
   public async updateConfig(patch: Partial<KbConfig>): Promise<KbConfig> {
     return this.serializeWrite(async () => {
+      await this.init()
       const next = this.buildNextConfig(patch)
       return this.persistAndApply(next)
     })
@@ -256,6 +268,7 @@ export class KbConfigStore {
 
   public async setRootDirectory(rootDir: string): Promise<KbConfig> {
     return this.serializeWrite(async () => {
+      await this.init()
       const next = this.buildNextConfig({ rootDir })
       await initKbDirectory(next.rootDir, next.spaces)
       return this.persistAndApply(next)
@@ -263,13 +276,16 @@ export class KbConfigStore {
   }
 
   public hasCloudConsent(modelKey: string): boolean {
-    return this.config.consentedCloudModels.includes(modelKey)
+    const trimmed = typeof modelKey === 'string' ? modelKey.trim() : ''
+    if (!trimmed) return false
+    return this.config.consentedCloudModels.includes(trimmed)
   }
 
   public async recordCloudConsent(modelKey: string): Promise<void> {
     const trimmed = typeof modelKey === 'string' ? modelKey.trim() : ''
     if (!trimmed) return
     await this.serializeWrite(async () => {
+      await this.init()
       if (this.hasCloudConsent(trimmed)) return
       const next = this.buildNextConfig({
         consentedCloudModels: [...this.config.consentedCloudModels, trimmed]

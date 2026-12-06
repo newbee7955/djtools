@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -71,7 +71,7 @@ function extractRawContentSection(body: string, isImage: boolean): string {
   const match = body.match(/(?:^|\r?\n)## 原文\r?\n([\s\S]*)$/)
   let section = (match ? match[1] : body).trim()
   if (isImage) {
-    section = section.replace(/^!\[[^\]]*\]\([^)]+\)\s*/, '').trim()
+    section = section.replace(/^!\[[^\]]*\]\((?:<[^>]+>|[^)]+)\)\s*/, '').trim()
   }
   return section === '（无正文）' ? '' : section
 }
@@ -224,31 +224,26 @@ export class KbIngestPipeline {
       })
 
       const ctx = await scanKbContext(cfg.rootDir, spaceNames)
+      const fallbackInput = {
+        sourceType: job.sourceType,
+        sourceName: job.sourceName,
+        text: data.extractedText,
+        isImage: data.isImage,
+        titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : undefined
+      }
       let classification: KbClassifyResult
       if (!cfg.aiEnabled || job.privacy === 'private') {
         classification = buildInboxFallback(
-          { sourceType: job.sourceType, sourceName: job.sourceName, text: data.extractedText, isImage: data.isImage },
+          fallbackInput,
           'skipped',
           job.privacy === 'private' ? '私密条目不发送至云端模型' : '已关闭 AI 处理'
         )
       } else if (sensitive.sensitive) {
-        classification = buildInboxFallback(
-          { sourceType: job.sourceType, sourceName: job.sourceName, text: data.extractedText, isImage: data.isImage },
-          'skipped',
-          sensitive.reasons.join('；')
-        )
+        classification = buildInboxFallback(fallbackInput, 'skipped', sensitive.reasons.join('；'))
       } else if (data.isImage && !this.deps.ai.hasVisionProvider()) {
-        classification = buildInboxFallback(
-          { sourceType: job.sourceType, sourceName: job.sourceName, text: data.extractedText, isImage: data.isImage },
-          'pending',
-          '未配置支持图片输入的模型'
-        )
+        classification = buildInboxFallback(fallbackInput, 'pending', '未配置支持图片输入的模型')
       } else if (!(await this.deps.ai.ensureCloudConsent({ isImage: data.isImage }))) {
-        classification = buildInboxFallback(
-          { sourceType: job.sourceType, sourceName: job.sourceName, text: data.extractedText, isImage: data.isImage },
-          'skipped',
-          '未授权云端模型处理'
-        )
+        classification = buildInboxFallback(fallbackInput, 'skipped', '未授权云端模型处理')
       } else {
         classification = await classifyWithFallback(this.deps.ai, {
           spaces: spaceNames,
@@ -352,7 +347,13 @@ export class KbIngestPipeline {
           rawContent: data.isImage ? (classification.content ?? '') : data.extractedText,
           ai: classification.ai
         })
-        await this.deps.jobManager.registerContentHash(data.sourceSha256, result.relativePath, result.frontMatter.title)
+        if (!duplicateOf) {
+          await this.deps.jobManager.registerContentHash(
+            data.sourceSha256,
+            result.relativePath,
+            result.frontMatter.title
+          )
+        }
         return result
       })
 
@@ -403,8 +404,9 @@ export class KbIngestPipeline {
     let imageDataUrl: string | undefined
     let attachmentRelFromRoot: string | undefined
     if (typeof frontMatter.attachment === 'string' && frontMatter.attachment.trim()) {
+      const canonicalRoot = realpathSync(cfg.rootDir)
       const resolvedAttachment = path.resolve(path.dirname(oldAbsPath), frontMatter.attachment.trim())
-      const relFromRoot = path.relative(cfg.rootDir, resolvedAttachment).replace(/\\/g, '/')
+      const relFromRoot = path.relative(canonicalRoot, resolvedAttachment).replace(/\\/g, '/')
       const safeAttachmentAbs = workspaceChild(cfg.rootDir, relFromRoot, false)
       attachmentRelFromRoot = relFromRoot
       const attachmentBytes = await readFile(safeAttachmentAbs)
@@ -493,13 +495,14 @@ export class KbIngestPipeline {
         .update(sourceSha256)
         .digest('hex')
 
+      const nextPrivacy: KbPrivacy = cfg.spaces.find((s) => s.name === safeSpace)?.defaultPrivacy ?? 'normal'
       const nextFrontMatter: KbFrontMatter = {
         title: classification.title.trim() || safeTitle,
         space: safeSpace,
         category: safeCategory,
         type: classification.type,
         tags: classification.tags.slice(0, 5),
-        privacy: 'normal',
+        privacy: nextPrivacy,
         status: (frontMatter.status === 'superseded' ? 'superseded' : 'active') as KbEntryStatus,
         supersedes: normalizeStringArray(frontMatter.supersedes),
         supersededBy: typeof frontMatter.supersededBy === 'string' ? frontMatter.supersededBy : null,
@@ -527,9 +530,9 @@ export class KbIngestPipeline {
       await atomicWriteUtf8(newAbsPath, nextMarkdown)
       if (candidateRel !== normalizedOldPath) {
         await unlink(oldAbsPath).catch(() => {})
-        if (sourceSha256) {
-          await this.deps.jobManager.registerContentHash(sourceSha256, candidateRel, nextFrontMatter.title)
-        }
+      }
+      if (sourceSha256) {
+        await this.deps.jobManager.registerContentHash(sourceSha256, candidateRel, nextFrontMatter.title)
       }
       return candidateRel
     })

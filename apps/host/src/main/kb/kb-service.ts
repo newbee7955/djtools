@@ -155,6 +155,7 @@ export class KbService {
   private initPromise: Promise<void> | null = null
   private initialized = false
   private started = false
+  private disposed = false
   private registeredClipboardShortcut: string | null = null
   private registeredScreenshotShortcut: string | null = null
   private shortcutStatus = { clipboardOk: false, screenshotOk: false }
@@ -213,7 +214,12 @@ export class KbService {
       return true
     }
 
-    const origin = new URL(provider.baseUrl).origin
+    let origin: string
+    try {
+      origin = new URL(provider.baseUrl).origin
+    } catch {
+      return false
+    }
     const modelKey = `${origin}|${provider.model}`
     if (this.configStore.hasCloudConsent(modelKey)) {
       return true
@@ -276,6 +282,7 @@ export class KbService {
           }
           if (validPaths.length > 0) {
             await this.ensureInitialized()
+            if (this.disposed) return
             await this.ingestFiles(validPaths)
           }
         },
@@ -310,8 +317,10 @@ export class KbService {
   }
 
   public async init(mainWindow: BrowserWindow): Promise<void> {
+    this.disposed = false
     this.mainWindow = mainWindow
     await this.ensureInitialized()
+    if (this.disposed) return
     if (!this.started) {
       this.started = true
       this.registerShortcuts()
@@ -511,6 +520,7 @@ export class KbService {
   }
 
   public dispose(): void {
+    this.disposed = true
     this.unregisterShortcuts()
     this.argBatcher?.dispose()
     this.argBatcher = null

@@ -148,7 +148,8 @@ test('KbJobManager handles indexed 24h undo, non-undoable states, and path trave
     })
     await assert.rejects(mgr.undoJob(badPathJob.id), /无效的工作区相对路径/)
 
-    // Invalid jobId rejected
+    // Invalid jobId rejected in getJob and updateJob
+    await assert.rejects(mgr.getJob('../evil'), /无效的任务 ID/)
     await assert.rejects(mgr.updateJob('../evil', { state: 'failed' }), /无效的任务 ID/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -176,6 +177,12 @@ test('KbJobManager serializes concurrent hash operations and filters terminal/co
     assert.equal(await mgr.findDuplicateBySha256('h1'), null)
     assert.deepEqual(await mgr.findDuplicateBySha256('h2'), { path: '开发/2.md', title: 'Two' })
     assert.equal(await mgr.findDuplicateBySha256('h3'), null)
+
+    // unregisterContentHash with mismatched expectedPath must keep original mapping
+    await mgr.unregisterContentHash('h2', '开发/duplicate-2.md')
+    assert.deepEqual(await mgr.findDuplicateBySha256('h2'), { path: '开发/2.md', title: 'Two' })
+    await mgr.unregisterContentHash('h2', '开发/2.md')
+    assert.equal(await mgr.findDuplicateBySha256('h2'), null)
 
     // Write a corrupt job file to verify listJobs ignores it gracefully
     writeFileSync(join(root, '.kb', 'jobs', 'corrupt.json'), '{not-valid-json', 'utf8')

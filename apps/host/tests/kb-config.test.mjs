@@ -9,7 +9,7 @@ import {
   DEFAULT_SCREENSHOT_SHORTCUT,
   DEFAULT_MAX_ATTACHMENT_BYTES
 } from '../src/shared/kb.ts'
-import { KbConfigStore, initKbDirectory } from '../src/main/kb/kb-config.ts'
+import { KbConfigStore, initKbDirectory, validateSpaces } from '../src/main/kb/kb-config.ts'
 
 test('initKbDirectory creates spaces, inbox, assets, .kb subdirs, kb.json, and .gitignore entry', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dj-kb-init-'))
@@ -70,6 +70,12 @@ test('KbConfigStore persists defaults, rejects reserved inbox space, and tracks 
       store.updateConfig({ spaces: [{ name: KB_RESERVED_INBOX_SPACE, defaultPrivacy: 'normal' }] }),
       /保留空间/
     )
+    assert.throws(() => validateSpaces([{ name: 'assets', defaultPrivacy: 'normal' }]), /保留目录/)
+    assert.throws(() => validateSpaces([{ name: 'Assets', defaultPrivacy: 'normal' }]), /保留目录/)
+    await assert.rejects(
+      store.updateConfig({ spaces: [{ name: 'Assets', defaultPrivacy: 'normal' }] }),
+      /保留目录/
+    )
 
     // In-memory state must remain unchanged after rejected update
     assert.deepEqual(
@@ -77,13 +83,20 @@ test('KbConfigStore persists defaults, rejects reserved inbox space, and tracks 
       ['开发', '工作', '生活']
     )
 
-    await store.recordCloudConsent('deepseek-flash')
+    await store.recordCloudConsent('  deepseek-flash  ')
     assert.equal(store.hasCloudConsent('deepseek-flash'), true)
+    assert.equal(store.hasCloudConsent('  deepseek-flash  '), true)
+    assert.equal(store.hasCloudConsent('   '), false)
 
-    // Reload verifies persistence
+    // Reload verifies persistence and mutating before explicit init() preserves disk state
     const reloaded = new KbConfigStore({ configPath, defaultRootDir: defaultRoot })
     await reloaded.init()
     assert.equal(reloaded.hasCloudConsent('deepseek-flash'), true)
+
+    const uninitStore = new KbConfigStore({ configPath, defaultRootDir: defaultRoot })
+    await uninitStore.recordCloudConsent('second-model')
+    assert.equal(uninitStore.hasCloudConsent('deepseek-flash'), true)
+    assert.equal(uninitStore.hasCloudConsent('second-model'), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

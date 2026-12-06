@@ -207,6 +207,13 @@ test('writeKbEntryAtomic renders all templates, roundtrips YAML front-matter, co
     const shotMd = readFileSync(join(root, shotRes.relativePath), 'utf8')
     assert.match(shotMd, /!\[报错截图\]\(\.\.\/\.\.\/\.\.\/assets\/2026\/12\/11223344-shot\.png\)/)
 
+    const spacedMd = renderEntryMarkdown(
+      { ...shotRes.frontMatter, title: '带空格截图' },
+      { rawContent: '正文', imageRelPath: '../../../assets/2026/12/11223344-my shot (1).png' }
+    )
+    assert.match(spacedMd, /!\[带空格截图\]\(<\.\.\/\.\.\/\.\.\/assets\/2026\/12\/11223344-my shot \(1\)\.png>\)/)
+    await assert.rejects(() => scanKbContext(root, ['../outside']), /无效的工作区相对路径/)
+
     // Deep >3 level folder is ignored by scanKbContext
     mkdirSync(join(root, '开发', '前端', 'React', 'Hooks', 'TooDeep'), { recursive: true })
     writeFileSync(join(root, '开发', '前端', 'React', 'Hooks', 'TooDeep', 'ignored.md'), '---\ntags: [Ignored]\n---\n', 'utf8')

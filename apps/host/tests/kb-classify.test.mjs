@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { detectImageMime, prepareImageForVision } from '../src/main/kb/image-prep.ts'
 import {
+  ClassifyParseError,
   extractPromptExcerpt,
   buildClassifyMessages,
   parseClassifyOutput,
@@ -80,17 +81,35 @@ test('buildClassifyMessages wraps untrusted text in delimiters and uses image_ur
   assert.ok(Array.isArray(imgMsgs[1].content))
   const imgPart = imgMsgs[1].content.find((p) => p.type === 'image_url')
   assert.equal(imgPart?.image_url.detail, 'original')
+
+  assert.throws(
+    () =>
+      buildClassifyMessages({
+        spaces: ['开发'],
+        categoryTree: { 开发: [] },
+        topTags: [],
+        sourceType: 'screenshot',
+        isImage: true
+      }),
+    /imageDataUrl/
+  )
 })
 
-test('parseClassifyOutput validates space/type/tags and rejects inbox or missing image content', () => {
+test('parseClassifyOutput validates space/type/tags/fields and rejects inbox or missing image content', () => {
   const ok = parseClassifyOutput(
-    '```json\n{"space":"开发","category":"前端/React/Hooks/Extra","isNewCategory":false,"type":"knowledge","title":"测试标题","tags":["A","B","C","D","E","F","A"],"summary":"摘要","fields":{"keyPoints":["一"],"details":"详情"}}\n```',
+    '```json\n{"space":"开发","category":"前端/React/Hooks/Extra","isNewCategory":false,"type":"knowledge","title":"测试标题","tags":["A",123,null,{"bad":true},"  ","B","C","D","E","F","A"],"summary":"摘要","fields":{"keyPoints":["一",42,null],"details":"详情","ignoredObj":{"nested":1},"ignoredNum":99}}\n```',
     ['开发', '生活'],
     false
   )
   assert.equal(ok.space, '开发')
   assert.equal(ok.category, '前端/React/Hooks')
-  assert.equal(ok.tags.length, 5)
+  assert.deepEqual(ok.tags, ['A', 'B', 'C', 'D', 'E'])
+  assert.deepEqual(ok.fields, { keyPoints: ['一'], details: '详情' })
+
+  assert.throws(
+    () => parseClassifyOutput('not json', ['开发'], false),
+    (err) => err instanceof ClassifyParseError
+  )
 
   assert.throws(
     () =>
@@ -203,6 +222,22 @@ test('classifyWithFallback retries once on invalid JSON and falls back to Inbox 
   assert.equal(transportFail.space, KB_RESERVED_INBOX_SPACE)
   assert.equal(transportFail.ai.status, 'pending')
   assert.equal(transportFail.ai.reason, '网络连接失败')
+
+  let jsonTransportCalls = 0
+  const jsonTransportFail = await classifyWithFallback(
+    {
+      chat: async () => {
+        jsonTransportCalls += 1
+        throw new Error('502 Bad Gateway: Unexpected token < in JSON at position 0')
+      },
+      hasVisionProvider: () => true
+    },
+    { spaces: ['开发'], categoryTree: { 开发: [] }, topTags: [], sourceType: 'clipboard', text: '测试', isImage: false }
+  )
+  assert.equal(jsonTransportCalls, 1)
+  assert.equal(jsonTransportFail.space, KB_RESERVED_INBOX_SPACE)
+  assert.equal(jsonTransportFail.ai.status, 'pending')
+  assert.match(jsonTransportFail.ai.reason ?? '', /JSON/)
 
   const noVision = await classifyWithFallback(
     {

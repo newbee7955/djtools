@@ -72,17 +72,22 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', '--other', '--kb-ingest']), [])
 
     const batches = []
+    let resolveBatch1
+    const batch1Done = new Promise((resolve) => {
+      resolveBatch1 = resolve
+    })
     const batcher = new IngestArgBatcher({
       windowMs: 40,
       maxBatchSize: MAX_INGEST_BATCH_FILES,
       onBatch: (validPaths, rejected) => {
         batches.push({ validPaths, rejected })
+        resolveBatch1()
       }
     })
     const toPush = [f1, join(dir, 'missing.txt')]
     batcher.push(toPush)
     batcher.push([f2, f1, dir, ...(symlinkCreated ? [junctionPath] : [])])
-    await new Promise((r) => setTimeout(r, 90))
+    await batch1Done
 
     assert.equal(batches.length, 1)
     assert.deepEqual(batches[0].validPaths, [f1, f2])
@@ -99,14 +104,19 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
       manyFiles.push(p)
     }
     const capBatches = []
+    let resolveCapBatch
+    const capBatchDone = new Promise((resolve) => {
+      resolveCapBatch = resolve
+    })
     const capBatcher = new IngestArgBatcher({
       windowMs: 30,
       onBatch: (validPaths, rejected) => {
         capBatches.push({ validPaths, rejected })
+        resolveCapBatch()
       }
     })
     capBatcher.push(manyFiles)
-    await new Promise((r) => setTimeout(r, 80))
+    await capBatchDone
 
     assert.equal(capBatches.length, 1)
     assert.equal(capBatches[0].validPaths.length, 50)
@@ -128,6 +138,10 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
 
     // Async rejection in timer-triggered onBatch is routed to onError without unhandledRejection
     const errors = []
+    let resolveErr
+    const errDone = new Promise((resolve) => {
+      resolveErr = resolve
+    })
     const errBatcher = new IngestArgBatcher({
       windowMs: 20,
       onBatch: async () => {
@@ -135,10 +149,11 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
       },
       onError: (err) => {
         errors.push(err)
+        resolveErr()
       }
     })
     errBatcher.push([f1])
-    await new Promise((r) => setTimeout(r, 60))
+    await errDone
     assert.equal(errors.length, 1)
     assert.match(String(errors[0]), /batch boom/)
   } finally {

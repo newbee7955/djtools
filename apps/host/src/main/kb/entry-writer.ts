@@ -112,7 +112,8 @@ export function renderEntryMarkdown(
 
   const rawParts: string[] = []
   if (body.imageRelPath) {
-    rawParts.push(`![${frontMatter.title}](${body.imageRelPath})`)
+    const formattedPath = /[\s()]/.test(body.imageRelPath) ? `<${body.imageRelPath}>` : body.imageRelPath
+    rawParts.push(`![${frontMatter.title}](${formattedPath})`)
   }
   if (body.rawContent.trim()) {
     rawParts.push(body.rawContent.trim())
@@ -273,7 +274,7 @@ export async function scanKbContext(
 
   for (const space of spaces) {
     const counts = new Map<string, number>()
-    const spaceDir = path.join(rootDir, space)
+    const spaceDir = workspaceChild(rootDir, space, false)
 
     const walk = async (absDir: string, relCat: string, depth: number): Promise<void> => {
       let entries

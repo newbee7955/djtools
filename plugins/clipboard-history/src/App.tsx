@@ -161,7 +161,7 @@ export default function App(): JSX.Element {
           showToast('文本内容为空')
           return
         }
-        res = await kbApi.ingestText({ text: item.text, sourceName: '剪贴板文本' })
+        res = await kbApi.ingestText({ text: item.text })
       }
 
       if (res.state === 'written') {

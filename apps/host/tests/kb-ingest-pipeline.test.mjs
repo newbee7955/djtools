@@ -28,6 +28,8 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     })
     const cardsSeen = []
     let aiAvailable = true
+    let saveDuplicateNext = false
+    let reprocessTargetSpace = '开发'
 
     const pipeline = new KbIngestPipeline({
       configStore: cfg,
@@ -54,7 +56,7 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
                     content: '图中有保存按钮和标题栏文字'
                   }
                 : {
-                    space: '开发',
+                    space: reprocessTargetSpace,
                     category: '后端/Node',
                     isNewCategory: true,
                     type: 'problem',
@@ -78,6 +80,10 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
       confirmCard: async (payload) => {
         cardsSeen.push(payload)
         if (payload.duplicateOf) {
+          if (saveDuplicateNext) {
+            saveDuplicateNext = false
+            return { jobId: payload.jobId, action: 'save' }
+          }
           return {
             jobId: payload.jobId,
             action: cardsSeen.filter((c) => c.duplicateOf).length === 2 ? 'open-existing' : 'cancel'
@@ -109,7 +115,17 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     assert.equal(tDupOpen.state, 'canceled')
     assert.deepEqual(opened, [t1.writtenPath])
 
-    // 3. Sensitive text skips AI and enters Inbox as private
+    // Saving and then undoing an explicit duplicate must NOT overwrite or erase original entry's hash
+    saveDuplicateNext = true
+    const tDupSaved = await pipeline.ingestText({ text: 'Error: listen EADDRINUSE :::3000', sourceType: 'clipboard' })
+    assert.equal(tDupSaved.state, 'written')
+    assert.notEqual(tDupSaved.writtenPath, t1.writtenPath)
+    assert.equal((await jobs.findDuplicateBySha256(t1.contentSha256))?.path, t1.writtenPath)
+    await pipeline.undoJob(tDupSaved.id)
+    assert.equal(trashed.length, 1)
+    assert.equal((await jobs.findDuplicateBySha256(t1.contentSha256))?.path, t1.writtenPath)
+
+    // 3. Sensitive text skips AI, sets generic title without secret leakage, populates card warning, and enters Inbox as private
     const tSens = await pipeline.ingestText({
       text: 'OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmno',
       sourceType: 'clipboard'
@@ -117,7 +133,13 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     assert.equal(tSens.state, 'written')
     assert.equal(tSens.privacy, 'private')
     assert.ok(tSens.writtenPath.startsWith(`${KB_RESERVED_INBOX_SPACE}/`))
+    assert.equal(tSens.writtenPath.includes('sk-proj-'), false)
+    assert.equal(tSens.writtenPath.includes('OPENAI_API_KEY'), false)
+    const sensCard = cardsSeen.find((c) => c.jobId === tSens.id)
+    assert.ok(Array.isArray(sensCard?.sensitiveWarning) && sensCard.sensitiveWarning.length > 0)
+    assert.equal(sensCard?.title, '敏感内容（待人工整理）')
     const sensMd = parseEntryMarkdown(readFileSync(join(root, tSens.writtenPath), 'utf8'))
+    assert.equal(sensMd.frontMatter.title, '敏感内容（待人工整理）')
     assert.equal(sensMd.frontMatter.privacy, 'private')
     assert.equal(sensMd.frontMatter.ai.status, 'skipped')
 
@@ -169,19 +191,29 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     const pendingImgJob = await pipeline.ingestImage({
       bytes: Buffer.concat([png, Buffer.from([0x00, 0x01])]),
       sourceType: 'screenshot',
-      sourceName: 'offline-shot.png'
+      sourceName: 'offline shot (1).png'
     })
     assert.equal(pendingImgJob.state, 'written')
     assert.ok(pendingImgJob.writtenPath.startsWith(`${KB_RESERVED_INBOX_SPACE}/`))
     const pendingParsed = parseEntryMarkdown(readFileSync(join(root, pendingImgJob.writtenPath), 'utf8'))
     assert.equal(pendingParsed.frontMatter.ai.status, 'pending')
 
+    await cfg.updateConfig({
+      spaces: [
+        { name: '开发', defaultPrivacy: 'normal' },
+        { name: '工作', defaultPrivacy: 'normal' },
+        { name: '生活', defaultPrivacy: 'private' }
+      ]
+    })
     aiAvailable = true
+    reprocessTargetSpace = '生活'
     const reprocessedText = await pipeline.reprocessPendingEntry(pendingTextJob.writtenPath)
     assert.equal(reprocessedText.updated, true)
-    assert.ok(reprocessedText.relativePath.startsWith('开发/后端/Node/'))
+    assert.ok(reprocessedText.relativePath.startsWith('生活/后端/Node/'))
     assert.equal(existsSync(join(root, pendingTextJob.writtenPath)), false)
     assert.equal(existsSync(join(root, reprocessedText.relativePath)), true)
+    const reprocessedTextParsed = parseEntryMarkdown(readFileSync(join(root, reprocessedText.relativePath), 'utf8'))
+    assert.equal(reprocessedTextParsed.frontMatter.privacy, 'private')
 
     const reprocessed = await pipeline.reprocessPendingEntry(pendingImgJob.writtenPath)
     assert.equal(reprocessed.updated, true)
@@ -191,11 +223,11 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     const reprocessedParsed = parseEntryMarkdown(readFileSync(join(root, reprocessed.relativePath), 'utf8'))
     assert.equal(reprocessedParsed.frontMatter.ai.status, 'done')
     assert.match(reprocessedParsed.body, /图中有保存按钮和标题栏文字/)
-    assert.match(reprocessedParsed.body, /!\[界面截图笔记\]\(\.\.\/\.\.\/assets\//)
+    assert.match(reprocessedParsed.body, /!\[界面截图笔记\]\(<\.\.\/\.\.\/assets\/[^>]+offline shot \(1\)\.png>\)/)
 
-    // 7. Undo trashes written entry and removes dedup hash
+    // 7. Undo trashes original written entry and removes dedup hash
     await pipeline.undoJob(t1.id)
-    assert.equal(trashed.length, 1)
+    assert.equal(trashed.length, 2)
     assert.equal(await jobs.findDuplicateBySha256(t1.contentSha256), null)
   } finally {
     rmSync(dir, { recursive: true, force: true })

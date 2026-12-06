@@ -24,6 +24,14 @@ export interface ClassifyDeps {
   hasVisionProvider: () => boolean
 }
 
+/** Error raised when AI classification output fails JSON parsing or schema validation. */
+export class ClassifyParseError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ClassifyParseError'
+  }
+}
+
 /** Extract leading text up to maxChars and preserve trailing Markdown headings when truncated. */
 export function extractPromptExcerpt(text: string, maxChars = 8000): string {
   const clean = text.trim()
@@ -78,7 +86,10 @@ export function buildClassifyMessages(input: ClassifyInput): AiChatMessage[] {
     `来源类型：${input.sourceType}${input.sourceName ? `（文件名：${input.sourceName}）` : ''}`
   ].join('\n')
 
-  if (input.isImage && input.imageDataUrl) {
+  if (input.isImage) {
+    if (!input.imageDataUrl) {
+      throw new Error('图片分类请求缺少 imageDataUrl')
+    }
     return [
       { role: 'system', content: systemPrompt },
       {
@@ -117,35 +128,48 @@ export function parseClassifyOutput(
   try {
     parsed = JSON.parse(stripJsonFences(rawText)) as Record<string, unknown>
   } catch {
-    throw new Error('AI 归类输出不是合法 JSON')
+    throw new ClassifyParseError('AI 归类输出不是合法 JSON')
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('AI 归类输出结构无效')
+    throw new ClassifyParseError('AI 归类输出结构无效')
   }
   const space = typeof parsed.space === 'string' ? parsed.space.trim() : ''
   if (!space || space === KB_RESERVED_INBOX_SPACE || !allowedSpaces.includes(space)) {
-    throw new Error(`AI 返回了无效空间：${space}`)
+    throw new ClassifyParseError(`AI 返回了无效空间：${space}`)
   }
   const type = parsed.type as KbEntryType
   if (!KB_ENTRY_TYPES.includes(type)) {
-    throw new Error(`AI 返回了无效类型：${String(parsed.type)}`)
+    throw new ClassifyParseError(`AI 返回了无效类型：${String(parsed.type)}`)
   }
   const title = typeof parsed.title === 'string' ? parsed.title.trim().slice(0, 80) : ''
   if (!title) {
-    throw new Error('AI 返回缺少标题')
+    throw new ClassifyParseError('AI 返回缺少标题')
   }
   const category = sanitizeCategoryPath(typeof parsed.category === 'string' ? parsed.category : '')
   const tags = Array.isArray(parsed.tags)
-    ? [...new Set(parsed.tags.map((t: unknown) => String(t).trim()).filter(Boolean))].slice(0, 5)
+    ? [
+        ...new Set(
+          parsed.tags
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter(Boolean)
+        )
+      ].slice(0, 5)
     : []
   const summary = typeof parsed.summary === 'string' ? parsed.summary.trim().slice(0, 200) : ''
-  const fields =
-    parsed.fields && typeof parsed.fields === 'object' && !Array.isArray(parsed.fields)
-      ? (parsed.fields as Record<string, string | string[]>)
-      : {}
+  const fields: Record<string, string | string[]> = {}
+  if (parsed.fields && typeof parsed.fields === 'object' && !Array.isArray(parsed.fields)) {
+    for (const [key, value] of Object.entries(parsed.fields as Record<string, unknown>)) {
+      if (typeof value === 'string') {
+        fields[key] = value
+      } else if (Array.isArray(value)) {
+        fields[key] = value.filter((item): item is string => typeof item === 'string')
+      }
+    }
+  }
   const content = typeof parsed.content === 'string' ? parsed.content.trim() : undefined
   if (isImage && !content) {
-    throw new Error('图片归类输出缺少 content 转写与描述')
+    throw new ClassifyParseError('图片归类输出缺少 content 转写与描述')
   }
   return {
     space,
@@ -162,13 +186,17 @@ export function parseClassifyOutput(
 
 /** Build a safe Inbox fallback result when AI classification is skipped, unavailable, or fails. */
 export function buildInboxFallback(
-  input: Pick<ClassifyInput, 'sourceType' | 'sourceName' | 'text' | 'isImage'>,
+  input: Pick<ClassifyInput, 'sourceType' | 'sourceName' | 'text' | 'isImage'> & {
+    titleOverride?: string
+  },
   status: 'pending' | 'skipped',
   reason: string
 ): KbClassifyResult {
   const nowLabel = new Date().toISOString().replace('T', ' ').slice(0, 16)
   let fallbackTitle = `截图 ${nowLabel}`
-  if (!input.isImage) {
+  if (input.titleOverride?.trim()) {
+    fallbackTitle = input.titleOverride.trim()
+  } else if (!input.isImage) {
     const firstLine = (input.text ?? '')
       .split(/\r?\n/)
       .map((l) => l.replace(/^#+\s*/, '').trim())
@@ -213,8 +241,7 @@ export async function classifyWithFallback(deps: ClassifyDeps, input: ClassifyIn
       }
     } catch (err: unknown) {
       lastError = err instanceof Error ? err.message : 'AI 归类失败'
-      const isFormatError = /JSON|结构无效|无效空间|无效类型|缺少标题|缺少 content/.test(lastError)
-      if (!isFormatError) {
+      if (!(err instanceof ClassifyParseError)) {
         break
       }
     }

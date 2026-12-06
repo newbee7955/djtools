@@ -59,11 +59,24 @@ if (!gotTheLock) {
   process.exit(0)
 }
 
-// 1. 必须在 app ready 之前声明自定义协议特权
-registerPluginScheme()
-
 let mainWindow: BrowserWindow | null = null
 let mainWindowHasOpened = false
+
+// 在 app.whenReady() 之前立即注册多开监听，避免冷启动批量右键 --kb-ingest 时丢失后续实例参数
+app.on('second-instance', (_event, commandLine) => {
+  if (extractKbIngestArgs(commandLine).length > 0) {
+    KbService.getInstance().handleArgv(commandLine)
+    return
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
+})
+
+// 1. 必须在 app ready 之前声明自定义协议特权
+registerPluginScheme()
 
 function createWindow(): BrowserWindow {
   const trayManager = AppTrayManager.getInstance()
@@ -264,19 +277,6 @@ app.whenReady().then(async () => {
   AppUpdateService.getInstance().startAutoCheck((info) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('host:app-update:available', info)
-    }
-  })
-
-  // 监听多开事件：优先路由 --kb-ingest 右键收录参数，否则唤醒现有主窗口
-  app.on('second-instance', (_event, commandLine) => {
-    if (extractKbIngestArgs(commandLine).length > 0) {
-      KbService.getInstance().handleArgv(commandLine)
-      return
-    }
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
     }
   })
 
