@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { AiServiceHostAPI } from '../shared/ai-service'
 import type { AiToolsHostAPI } from '../shared/ai-tools-runtime'
 import type { AlbumModelAPI } from '../shared/album-models'
 
@@ -19,9 +20,19 @@ const albumModelsAPI: AlbumModelAPI = {
   albumModelAction: (action, id) => ipcRenderer.invoke('host:album-models:action', action, id),
   albumModelImport: () => ipcRenderer.invoke('host:album-models:import')
 }
+const aiServiceAPI: AiServiceHostAPI = {
+  aiServiceStatus: () => ipcRenderer.invoke('host:ai-service:status'),
+  aiServiceSaveProvider: (input) => ipcRenderer.invoke('host:ai-service:save-provider', input),
+  aiServiceDeleteProvider: (providerId) => ipcRenderer.invoke('host:ai-service:delete-provider', providerId),
+  aiServiceSetRoles: (roles) => ipcRenderer.invoke('host:ai-service:set-roles', roles),
+  aiServiceTestConnection: (providerId) => ipcRenderer.invoke('host:ai-service:test-connection', providerId),
+  aiServiceTestVision: (providerId) => ipcRenderer.invoke('host:ai-service:test-vision', providerId),
+  aiServiceClearUsage: () => ipcRenderer.invoke('host:ai-service:clear-usage')
+}
 const hostAPI = {
   ...albumModelsAPI,
   ...aiToolsAPI,
+  ...aiServiceAPI,
   // 插件容器切换与管理
   showPlugin: (pluginId: string) => ipcRenderer.invoke('host:plugins:show', pluginId),
   hidePlugin: () => ipcRenderer.invoke('host:plugins:hide'),

@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
+import type { AiServiceHostAPI } from '../../shared/ai-service'
 import type { AiToolsHostAPI } from '../../shared/ai-tools-runtime'
 
 import type { AlbumModelAPI } from '../../shared/album-models'
-export interface HostAPI extends AiToolsHostAPI, AlbumModelAPI {
+export interface HostAPI extends AiToolsHostAPI, AlbumModelAPI, AiServiceHostAPI {
   showPlugin: (pluginId: string) => Promise<{ success: boolean }>
   hidePlugin: () => Promise<{ success: boolean }>
   setSidebarWidth?: (width: number) => Promise<{ success: boolean }>

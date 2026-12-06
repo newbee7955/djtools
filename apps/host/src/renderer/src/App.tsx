@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import appIcon from './assets/app-icon.png'
+import AiServicePanel from './components/AiServicePanel'
 import AiToolsPanel from './components/AiToolsPanel'
 import AlbumModelPanel from './components/AlbumModelPanel'
 
@@ -2038,6 +2039,7 @@ export default function App(): JSX.Element {
               </div>
 
               <AlbumModelPanel theme={currentTheme} />
+              <AiServicePanel theme={currentTheme} />
               <AiToolsPanel theme={currentTheme} />
 
               <div className={`p-5 rounded-xl border space-y-5 ${currentTheme.cardBg} ${currentTheme.border}`}>

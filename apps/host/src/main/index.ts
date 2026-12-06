@@ -14,6 +14,7 @@ import { registerHostIpc } from './ipc/host-api'
 import { ProxyManager } from './network/proxy-manager'
 import { AppTrayManager } from './tray'
 import { registerAiToolsIpc, startAiToolsRuntime, stopAiToolsRuntime } from './mcp/host-ipc'
+import { registerAiServiceIpc } from './ai/ai-settings-ipc'
 
 // Windows 控制台编码加固：自动将终端代码页切换为 UTF-8 (65001)，仅在开发模式下生效
 if (process.platform === 'win32' && is.dev) {
@@ -118,6 +119,7 @@ function createWindow(): BrowserWindow {
 
   registerHostIpc(win)
   registerAiToolsIpc(win)
+  registerAiServiceIpc(win)
   registerPluginIpcBridge()
 
   // 加载宿主 Shell 界面

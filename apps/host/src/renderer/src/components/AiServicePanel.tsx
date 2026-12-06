@@ -1,0 +1,556 @@
+import React, { useEffect, useRef, useState } from 'react'
+import type { ThemeConfig } from '../App'
+import {
+  AI_PROVIDER_PRESETS,
+  DEFAULT_AI_TIMEOUT_MS,
+  MAX_AI_TIMEOUT_MS,
+  MIN_AI_TIMEOUT_MS,
+  type AiProviderInput,
+  type AiServiceStatus,
+  type AiTestResult,
+  type PublicAiProviderProfile
+} from '../../../shared/ai-service'
+
+const PURPOSE_LABELS: Record<string, string> = {
+  'test-chat': '连接测试',
+  'test-vision': '图片测试',
+  classify: '归类总结',
+  'vision-ingest': '图片收录',
+  relation: '关系判断',
+  rewrite: '问题改写',
+  ask: '知识库问答',
+  embedding: '向量计算'
+}
+
+function formatError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '').trim()
+  return cleaned || fallback
+}
+
+export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.Element {
+  const api = window.hostAPI
+  const [status, setStatus] = useState<AiServiceStatus | null>(null)
+  const [loading, setLoading] = useState(Boolean(api?.aiServiceStatus))
+  const [editing, setEditing] = useState<AiProviderInput | null>(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [testResults, setTestResults] = useState<Record<string, AiTestResult>>({})
+  const mounted = useRef(true)
+
+  const refresh = async (): Promise<void> => {
+    if (!api?.aiServiceStatus) return
+    try {
+      const next = await api.aiServiceStatus()
+      if (mounted.current) setStatus(next)
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '无法加载 AI 服务配置'))
+    } finally {
+      if (mounted.current) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    mounted.current = true
+    void refresh()
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const startCreate = (presetId?: string): void => {
+    const preset = AI_PROVIDER_PRESETS.find((p) => p.id === presetId)
+    setError('')
+    setNotice('')
+    setEditing({
+      name: preset?.name ?? '',
+      baseUrl: preset?.baseUrl ?? 'https://api.deepseek.com/v1',
+      model: preset?.model ?? 'deepseek-flash',
+      apiKey: '',
+      supportsVision: preset?.supportsVision ?? true,
+      timeoutMs: DEFAULT_AI_TIMEOUT_MS
+    })
+  }
+
+  const startEdit = (provider: PublicAiProviderProfile): void => {
+    setError('')
+    setNotice('')
+    setEditing({
+      id: provider.id,
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      model: provider.model,
+      apiKey: '',
+      supportsVision: provider.supportsVision,
+      timeoutMs: provider.timeoutMs
+    })
+  }
+
+  const clearProviderTestResults = (providerId: string): void => {
+    setTestResults((prev) => {
+      if (!prev[`chat:${providerId}`] && !prev[`vision:${providerId}`]) return prev
+      const next = { ...prev }
+      delete next[`chat:${providerId}`]
+      delete next[`vision:${providerId}`]
+      return next
+    })
+  }
+
+  const handleSave = async (): Promise<void> => {
+    if (!editing || !api?.aiServiceSaveProvider) return
+    setBusy('save')
+    setError('')
+    setNotice('')
+    try {
+      const editingId = editing.id
+      const next = await api.aiServiceSaveProvider(editing)
+      if (!mounted.current) return
+      if (editingId) clearProviderTestResults(editingId)
+      setStatus(next)
+      setEditing(null)
+      setNotice('AI 模型配置已安全加密保存')
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '保存失败'))
+    } finally {
+      if (mounted.current) setBusy('')
+    }
+  }
+
+  const handleDelete = async (id: string): Promise<void> => {
+    if (!api?.aiServiceDeleteProvider) return
+    setBusy(`delete:${id}`)
+    setError('')
+    setNotice('')
+    try {
+      const next = await api.aiServiceDeleteProvider(id)
+      if (!mounted.current) return
+      clearProviderTestResults(id)
+      if (editing?.id === id) setEditing(null)
+      setStatus(next)
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '删除失败'))
+    } finally {
+      if (mounted.current) setBusy('')
+    }
+  }
+
+  const handleRoleChange = async (patch: Partial<AiServiceStatus['roles']>): Promise<void> => {
+    if (!api?.aiServiceSetRoles) return
+    setBusy('roles')
+    setError('')
+    setNotice('')
+    try {
+      const next = await api.aiServiceSetRoles(patch)
+      if (mounted.current) setStatus(next)
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '更新角色分配失败'))
+    } finally {
+      if (mounted.current) setBusy('')
+    }
+  }
+
+  const runTest = async (id: string, kind: 'chat' | 'vision'): Promise<void> => {
+    if (!api?.aiServiceTestConnection || !api?.aiServiceTestVision) return
+    setBusy(`${kind}:${id}`)
+    setError('')
+    setNotice('')
+    try {
+      const res = kind === 'chat' ? await api.aiServiceTestConnection(id) : await api.aiServiceTestVision(id)
+      if (!mounted.current) return
+      setTestResults((prev) => ({ ...prev, [`${kind}:${id}`]: res }))
+      await refresh()
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '测试调用失败'))
+    } finally {
+      if (mounted.current) setBusy('')
+    }
+  }
+
+  const handleClearUsage = async (): Promise<void> => {
+    if (!api?.aiServiceClearUsage) return
+    setBusy('clear-usage')
+    setError('')
+    setNotice('')
+    try {
+      const next = await api.aiServiceClearUsage()
+      if (mounted.current) setStatus(next)
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '清空记录失败'))
+    } finally {
+      if (mounted.current) setBusy('')
+    }
+  }
+
+  const visionProviders = (status?.providers ?? []).filter((p) => p.supportsVision)
+  const inputClass = `w-full px-2.5 py-1.5 text-xs rounded border outline-none focus:ring-2 focus:ring-emerald-500/50 ${theme.subcardBg} ${theme.border} ${theme.textPrimary}`
+  const selectClass = `w-full px-2 py-1.5 text-xs rounded border outline-none focus:ring-2 focus:ring-emerald-500/50 ${theme.subcardBg} ${theme.border} ${theme.textPrimary}`
+  const optionClass = `${theme.drawerBg} ${theme.textPrimary}`
+
+  return (
+    <section aria-labelledby="ai-service-title" className={`p-5 rounded-xl border space-y-5 ${theme.cardBg} ${theme.border}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 id="ai-service-title" className={`text-sm font-medium ${theme.textPrimary}`}>
+            AI 服务（大模型与向量配置）
+          </h2>
+          <p className={`text-xs ${theme.textSecondary} mt-0.5`}>
+            统一管理 OpenAI 兼容接口（如 DeepSeek-V4.1-Flash、OpenAI、Ollama）。API Key 由系统加密保存在本机，不暴露给插件。
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={!api?.aiServiceStatus || !!busy}
+          onClick={() => startCreate('deepseek-flash')}
+          className="px-3 py-1.5 text-xs rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 transition-colors shrink-0"
+        >
+          + 添加模型
+        </button>
+      </div>
+
+      {!api?.aiServiceStatus && (
+        <p className={`text-xs ${theme.textSecondary}`}>请在豆角桌面应用中使用 AI 服务配置。</p>
+      )}
+
+      {status && !status.encryptionAvailable && (
+        <div role="alert" className="text-xs px-3 py-2 rounded-lg bg-amber-500/10 text-amber-500 border border-amber-500/30">
+          当前操作系统安全加密存储不可用，无法保存 API Key。
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className="text-xs px-3 py-2 rounded-lg bg-rose-500/10 text-rose-500 border border-rose-500/30">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="text-xs px-3 py-2 rounded-lg bg-emerald-500/10 text-emerald-500 border border-emerald-500/30">
+          {notice}
+        </div>
+      )}
+
+      {/* 模型配置表单 */}
+      {editing && (
+        <div className={`p-4 rounded-lg border space-y-3 ${theme.border}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className={`text-xs font-medium ${theme.textPrimary}`}>
+              {editing.id ? '编辑模型配置' : '新增模型配置'}
+            </div>
+            {!editing.id && (
+              <div className="flex flex-wrap gap-1.5">
+                {AI_PROVIDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      setEditing((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              name: preset.name,
+                              baseUrl: preset.baseUrl,
+                              model: preset.model,
+                              supportsVision: preset.supportsVision
+                            }
+                          : prev
+                      )
+                    }
+                    className={`text-[11px] px-2 py-0.5 rounded border ${theme.border} ${theme.textSecondary} hover:text-emerald-500`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className={`text-xs ${theme.textSecondary}`}>名称</span>
+              <input
+                value={editing.name}
+                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                placeholder="例如 DeepSeek-V4.1-Flash"
+                className={inputClass}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-xs ${theme.textSecondary}`}>模型 ID</span>
+              <input
+                value={editing.model}
+                onChange={(e) => setEditing({ ...editing, model: e.target.value })}
+                placeholder="deepseek-flash"
+                className={`${inputClass} font-mono`}
+              />
+            </label>
+            <label className="sm:col-span-2 space-y-1">
+              <span className={`text-xs ${theme.textSecondary}`}>Base URL（须 HTTPS，仅 localhost 允许 HTTP）</span>
+              <input
+                value={editing.baseUrl}
+                onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })}
+                placeholder="https://api.deepseek.com/v1"
+                className={`${inputClass} font-mono`}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-xs ${theme.textSecondary}`}>
+                API Key{editing.id ? '（留空保持原有密钥）' : ''}
+              </span>
+              <input
+                type="password"
+                value={editing.apiKey ?? ''}
+                onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })}
+                placeholder={editing.id ? '••••••••（留空不修改）' : 'sk-...'}
+                className={`${inputClass} font-mono`}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-xs ${theme.textSecondary}`}>超时（毫秒）</span>
+              <input
+                type="number"
+                min={MIN_AI_TIMEOUT_MS}
+                max={MAX_AI_TIMEOUT_MS}
+                step={1000}
+                placeholder={String(DEFAULT_AI_TIMEOUT_MS)}
+                value={editing.timeoutMs ?? ''}
+                onChange={(e) =>
+                  setEditing({
+                    ...editing,
+                    timeoutMs: e.target.value === '' ? undefined : Number(e.target.value)
+                  })
+                }
+                className={`${inputClass} font-mono`}
+              />
+            </label>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              className="accent-emerald-500"
+              checked={editing.supportsVision}
+              onChange={(e) => setEditing({ ...editing, supportsVision: e.target.checked })}
+            />
+            <span className={theme.textPrimary}>支持图片输入（视觉理解，截图与图片将直接发给此模型）</span>
+          </label>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className={`px-3 py-1.5 text-xs rounded border ${theme.border} ${theme.textSecondary}`}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={busy === 'save'}
+              onClick={() => void handleSave()}
+              className="px-3 py-1.5 text-xs rounded bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50"
+            >
+              {busy === 'save' ? '保存中…' : '保存'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 已配置模型列表 */}
+      {api?.aiServiceStatus && (
+        <div className="space-y-2">
+          {loading && !status ? (
+            <div className={`text-xs py-4 text-center rounded-lg border border-dashed ${theme.border} ${theme.textSecondary}`}>
+              正在加载 AI 服务配置…
+            </div>
+          ) : (status?.providers ?? []).length === 0 ? (
+            <div className={`text-xs py-4 text-center rounded-lg border border-dashed ${theme.border} ${theme.textSecondary}`}>
+              暂未配置 AI 模型。点击右上角「+ 添加模型」可一键载入 DeepSeek-V4.1-Flash 预设。
+            </div>
+          ) : (
+            (status?.providers ?? []).map((p) => {
+              const chatTest = testResults[`chat:${p.id}`]
+              const visionTest = testResults[`vision:${p.id}`]
+              return (
+                <div key={p.id} className={`p-3 rounded-lg border space-y-2 ${theme.border}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className={`text-xs font-medium flex flex-wrap items-center gap-2 ${theme.textPrimary}`}>
+                        <span className="truncate">{p.name}</span>
+                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-500/10">{p.model}</span>
+                        {p.supportsVision && (
+                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500">支持图片</span>
+                        )}
+                      </div>
+                      <div className={`text-[11px] font-mono truncate ${theme.textSecondary}`}>
+                        {p.baseUrl} · Key: {p.hasApiKey ? p.maskedApiKey : '无（本地服务）'}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => void runTest(p.id, 'chat')}
+                        className={`px-2 py-1 text-[11px] rounded border disabled:opacity-50 ${theme.border} ${theme.textPrimary}`}
+                      >
+                        {busy === `chat:${p.id}` ? '测试中…' : '测试连接'}
+                      </button>
+                      {p.supportsVision && (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => void runTest(p.id, 'vision')}
+                          className={`px-2 py-1 text-[11px] rounded border disabled:opacity-50 ${theme.border} ${theme.textPrimary}`}
+                        >
+                          {busy === `vision:${p.id}` ? '测试中…' : '测试图片输入'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => startEdit(p)}
+                        className={`px-2 py-1 text-[11px] rounded border disabled:opacity-50 ${theme.border} ${theme.textSecondary}`}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => void handleDelete(p.id)}
+                        className="px-2 py-1 text-[11px] rounded border border-rose-500/30 text-rose-500 disabled:opacity-50"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  {chatTest && (
+                    <div className={`text-[11px] ${chatTest.ok ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      连接测试：{chatTest.ok ? `成功（${chatTest.latencyMs}ms，回复：${chatTest.replyPreview}）` : chatTest.error}
+                    </div>
+                  )}
+                  {visionTest && (
+                    <div className={`text-[11px] ${visionTest.ok ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      图片输入测试：{visionTest.ok ? `成功（${visionTest.latencyMs}ms，回复：${visionTest.replyPreview}）` : visionTest.error}
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
+
+      {/* 用途分配 */}
+      {status && (
+        <div className={`pt-4 border-t grid grid-cols-1 md:grid-cols-3 gap-3 ${theme.border}`}>
+          <label className="space-y-1">
+            <span className={`text-xs ${theme.textSecondary}`}>对话模型（归类 / 总结 / 问答）</span>
+            <select
+              value={status.roles.chatProviderId ?? ''}
+              disabled={!!busy}
+              onChange={(e) => void handleRoleChange({ chatProviderId: e.target.value || null })}
+              className={selectClass}
+            >
+              <option value="" className={optionClass}>未选择</option>
+              {status.providers.map((p) => (
+                <option key={p.id} value={p.id} className={optionClass}>
+                  {p.name} ({p.model})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className={`text-xs ${theme.textSecondary}`}>图片模型（留空沿用对话模型）</span>
+            <select
+              value={status.roles.visionProviderId ?? ''}
+              disabled={!!busy}
+              onChange={(e) => void handleRoleChange({ visionProviderId: e.target.value || null })}
+              className={selectClass}
+            >
+              <option value="" className={optionClass}>跟随对话模型</option>
+              {visionProviders.map((p) => (
+                <option key={p.id} value={p.id} className={optionClass}>
+                  {p.name} ({p.model})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className={`text-xs ${theme.textSecondary}`}>向量（Embedding）模式</span>
+            <select
+              value={status.roles.embeddingMode}
+              disabled={!!busy}
+              onChange={(e) =>
+                void handleRoleChange({ embeddingMode: e.target.value as 'local' | 'remote' })
+              }
+              className={selectClass}
+            >
+              <option value="local" className={optionClass}>本地 bge-base-zh-v1.5（推荐，离线免费）</option>
+              <option value="remote" className={optionClass}>云端 OpenAI 兼容 /embeddings</option>
+            </select>
+          </label>
+
+          {status.roles.embeddingMode === 'remote' && (
+            <label className="md:col-span-3 space-y-1">
+              <span className={`text-xs ${theme.textSecondary}`}>云端 Embedding 模型配置（切换后需重建知识库索引）</span>
+              <select
+                value={status.roles.remoteEmbeddingProviderId ?? ''}
+                disabled={!!busy}
+                onChange={(e) => void handleRoleChange({ remoteEmbeddingProviderId: e.target.value || null })}
+                className={selectClass}
+              >
+                <option value="" className={optionClass}>请选择支持 /embeddings 的配置</option>
+                {status.providers.map((p) => (
+                  <option key={p.id} value={p.id} className={optionClass}>
+                    {p.name} ({p.model})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+
+      {/* 用量统计与日志 */}
+      {status && (
+        <div className={`pt-4 border-t space-y-2 ${theme.border}`}>
+          <div className="flex items-center justify-between">
+            <div className={`text-xs ${theme.textSecondary}`}>
+              近期调用：{status.usageSummary.totalCalls} 次（成功 {status.usageSummary.successCalls}），累计 Token：
+              <span className={`font-mono ml-1 ${theme.textPrimary}`}>
+                {status.usageSummary.totalTokens.toLocaleString()}
+              </span>
+            </div>
+            {status.recentUsage.length > 0 && (
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => void handleClearUsage()}
+                className={`text-[11px] disabled:opacity-50 ${theme.textSecondary} hover:text-rose-500`}
+              >
+                清空记录
+              </button>
+            )}
+          </div>
+          {status.recentUsage.length > 0 && (
+            <div className="max-h-36 overflow-y-auto space-y-1">
+              {status.recentUsage.slice(0, 10).map((r) => (
+                <div
+                  key={r.id}
+                  className={`text-[11px] flex items-center justify-between px-2 py-1 rounded border ${theme.border}`}
+                >
+                  <span className={theme.textPrimary}>
+                    {PURPOSE_LABELS[r.purpose] ?? r.purpose} · <span className="font-mono">{r.model}</span>
+                  </span>
+                  <span className={r.success ? theme.textSecondary : 'text-rose-500'}>
+                    {r.success ? `${r.totalTokens} tok · ${r.latencyMs}ms` : `失败(${r.errorKind ?? 'error'}) · ${r.latencyMs}ms`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
