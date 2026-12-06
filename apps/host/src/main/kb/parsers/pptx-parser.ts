@@ -1,10 +1,15 @@
 import yauzl, { type Entry, type ZipFile } from 'yauzl'
 import { validateZipArchive, validateZipBuffer } from './zip-guard.ts'
 
+function decodeXmlCodePoint(raw: string, radix: number, fallback: string): string {
+  const code = Number.parseInt(raw, radix)
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : fallback
+}
+
 function decodeXmlEntities(input: string): string {
   return input
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => decodeXmlCodePoint(hex, 16, m))
+    .replace(/&#(\d+);/g, (m, dec) => decodeXmlCodePoint(dec, 10, m))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -14,7 +19,7 @@ function decodeXmlEntities(input: string): string {
 
 function extractXmlTextRuns(xml: string): string {
   const runs: string[] = []
-  const re = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
+  const re = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>/g
   let match: RegExpExecArray | null
   while ((match = re.exec(xml)) !== null) {
     const text = decodeXmlEntities(match[1]).trim()

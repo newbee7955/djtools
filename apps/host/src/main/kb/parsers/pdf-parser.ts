@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 export async function parsePdfFile(filePath: string, preloadedBytes?: Buffer): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const raw = preloadedBytes ?? (await readFile(filePath))
-  const data = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+  const data = new Uint8Array(raw)
 
   const task = pdfjs.getDocument({
     data,
@@ -27,14 +27,17 @@ export async function parsePdfFile(filePath: string, preloadedBytes?: Buffer): P
     const pages: string[] = []
     for (let i = 1; i <= doc.numPages; i += 1) {
       const page = await doc.getPage(i)
-      const content = await page.getTextContent()
-      const pageText = (content.items as Array<{ str?: unknown }>)
-        .map((item) => (typeof item?.str === 'string' ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      if (pageText) pages.push(`## 第 ${i} 页\n${pageText}`)
-      page.cleanup()
+      try {
+        const content = await page.getTextContent()
+        const pageText = (content.items as Array<{ str?: unknown }>)
+          .map((item) => (typeof item?.str === 'string' ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        if (pageText) pages.push(`## 第 ${i} 页\n${pageText}`)
+      } finally {
+        page.cleanup()
+      }
     }
     return pages.join('\n\n')
   } finally {

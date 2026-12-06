@@ -20,11 +20,12 @@ function buildZip(entries) {
   const localParts = []
   const centralParts = []
   let offset = 0
-  for (const { name, data, compress } of entries) {
+  for (const { name, data, compress, spoofUncompressedSize } of entries) {
     const nameBuf = Buffer.from(name, 'utf8')
     const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
     const body = compress ? deflateRawSync(raw) : raw
     const method = compress ? 8 : 0
+    const declaredSize = spoofUncompressedSize ?? raw.length
 
     let crc = 0xffffffff
     for (let i = 0; i < raw.length; i++) {
@@ -40,7 +41,7 @@ function buildZip(entries) {
     local.writeUInt16LE(method, 8)
     local.writeUInt32LE(crc, 14)
     local.writeUInt32LE(body.length, 18)
-    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt32LE(declaredSize, 22)
     local.writeUInt16LE(nameBuf.length, 26)
     local.writeUInt16LE(0, 28)
     localParts.push(local, nameBuf, body)
@@ -53,7 +54,7 @@ function buildZip(entries) {
     central.writeUInt16LE(method, 10)
     central.writeUInt32LE(crc, 16)
     central.writeUInt32LE(body.length, 20)
-    central.writeUInt32LE(raw.length, 24)
+    central.writeUInt32LE(declaredSize, 24)
     central.writeUInt16LE(nameBuf.length, 28)
     central.writeUInt32LE(offset, 42)
     centralParts.push(central, nameBuf)
@@ -177,6 +178,24 @@ test('zip-guard accepts valid archives and rejects zip bombs (ratio, entries, un
       /解压后总大小超过安全上限/
     )
 
+    // Spoofed Central Directory uncompressedSize header (claims 10 bytes, actually inflates > 512KB)
+    const spoofPath = join(dir, 'spoof.zip')
+    writeFileSync(
+      spoofPath,
+      buildZip([
+        {
+          name: 'payload.txt',
+          data: Buffer.alloc(600 * 1024, 65),
+          compress: true,
+          spoofUncompressedSize: 10
+        }
+      ])
+    )
+    await assert.rejects(
+      validateZipArchive(spoofPath, { maxUncompressedBytes: 512 * 1024, maxRatio: 10000 }),
+      /解压后总大小超过安全上限/
+    )
+
     // Corrupt archive
     const badPath = join(dir, 'bad.zip')
     writeFileSync(badPath, Buffer.from('not a zip'))
@@ -238,6 +257,30 @@ test('parseFileForKb handles pptx slides + speaker notes in numeric page order a
       buildZip([{ name: 'ppt/slides/slide1.xml', data: Buffer.alloc(2 * 1024 * 1024, 0), compress: true }])
     )
     await assert.rejects(parseFileForKb(bombPptx), /压缩包|解压/)
+
+    // Tables, text boxes, and self-closing <a:tab/> must not leak raw XML tags
+    const tablePptx = join(dir, 'table.pptx')
+    writeFileSync(
+      tablePptx,
+      buildZip([
+        {
+          name: 'ppt/slides/slide1.xml',
+          data: '<p:sld><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>单元格内容</a:t></a:r><a:r><a:tab/></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:sld>'
+        }
+      ])
+    )
+    const tableRes = await parseFileForKb(tablePptx)
+    assert.equal(tableRes.kind, 'text')
+    assert.match(tableRes.text, /单元格内容/)
+    assert.doesNotMatch(tableRes.text, /<a:/)
+
+    const entityPptx = join(dir, 'entity.pptx')
+    writeFileSync(
+      entityPptx,
+      buildZip([{ name: 'ppt/slides/slide1.xml', data: '<p:sld><a:t>安全&#65;&#x42;&#99999999;</a:t></p:sld>' }])
+    )
+    const entityRes = await parseFileForKb(entityPptx)
+    assert.match(entityRes.text, /安全AB&#99999999;/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -312,6 +355,7 @@ test('parseFileForKb extracts text from valid PDF and rejects encrypted PDFs', a
     writeFileSync(pdfPath, buildMinimalPdf('Hello KB PDF'))
     const pdfRes = await parseFileForKb(pdfPath)
     assert.equal(pdfRes.kind, 'text')
+    assert.equal(pdfRes.rawBytes.byteLength, pdfRes.size)
     assert.match(pdfRes.text, /## 第 1 页/)
     assert.match(pdfRes.text, /Hello KB PDF/)
     assert.match(await parsePdfFile(pdfPath), /Hello KB PDF/)

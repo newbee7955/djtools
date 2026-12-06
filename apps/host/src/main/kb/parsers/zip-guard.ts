@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream'
 import yauzl, { type Entry, type ZipFile } from 'yauzl'
 
 export interface ZipSafetyLimits {
@@ -14,50 +15,94 @@ const DEFAULT_LIMITS: Required<ZipSafetyLimits> = {
 
 const RATIO_CHECK_MIN_BYTES = 1024 * 1024
 
+function formatByteLimit(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024)
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)}MB`
+  }
+  if (bytes >= 1024) {
+    const kb = bytes / 1024
+    return `${Number.isInteger(kb) ? kb : kb.toFixed(1)}KB`
+  }
+  return `${bytes}B`
+}
+
 function inspectZipEntries(
   zipfile: ZipFile,
   cfg: Required<ZipSafetyLimits>
 ): Promise<{ entryCount: number; totalUncompressedBytes: number }> {
   return new Promise((resolve, reject) => {
     let entryCount = 0
-    let totalUncompressed = 0
+    let declaredUncompressed = 0
+    let actualUncompressed = 0
     let totalCompressed = 0
     let settled = false
+    let activeStream: Readable | null = null
 
     const fail = (message: string) => {
       if (settled) return
       settled = true
+      const stream = activeStream
+      activeStream = null
+      if (stream && !stream.destroyed) stream.destroy()
       zipfile.close()
       reject(new Error(message))
+    }
+
+    const checkBudget = (uncompressedBytes: number): boolean => {
+      if (uncompressedBytes > cfg.maxUncompressedBytes) {
+        fail(`压缩包解压后总大小超过安全上限（>${formatByteLimit(cfg.maxUncompressedBytes)}）`)
+        return false
+      }
+      if (
+        uncompressedBytes > RATIO_CHECK_MIN_BYTES &&
+        (totalCompressed === 0 || uncompressedBytes / totalCompressed > cfg.maxRatio)
+      ) {
+        fail('压缩包压缩比异常，疑似压缩炸弹，已拒绝解析')
+        return false
+      }
+      return true
     }
 
     zipfile.on('entry', (entry: Entry) => {
       if (settled) return
       entryCount += 1
-      totalUncompressed += entry.uncompressedSize
+      declaredUncompressed += entry.uncompressedSize
       totalCompressed += entry.compressedSize
       if (entryCount > cfg.maxEntries) {
         fail(`压缩包条目数超过安全上限（>${cfg.maxEntries}）`)
         return
       }
-      if (totalUncompressed > cfg.maxUncompressedBytes) {
-        fail('压缩包解压后总大小超过安全上限（100MB）')
+      if (!checkBudget(declaredUncompressed)) return
+      if (/\/$/.test(entry.fileName)) {
+        zipfile.readEntry()
         return
       }
-      if (
-        totalUncompressed > RATIO_CHECK_MIN_BYTES &&
-        (totalCompressed === 0 || totalUncompressed / totalCompressed > cfg.maxRatio)
-      ) {
-        fail('压缩包压缩比异常，疑似压缩炸弹，已拒绝解析')
-        return
-      }
-      zipfile.readEntry()
+      zipfile.openReadStream(entry, (streamErr, stream) => {
+        if (settled) return
+        if (streamErr || !stream) {
+          fail('压缩包结构异常，已拒绝解析')
+          return
+        }
+        activeStream = stream
+        stream.on('data', (chunk: Buffer) => {
+          if (settled) return
+          actualUncompressed += chunk.length
+          checkBudget(actualUncompressed)
+        })
+        stream.on('error', () => fail('压缩包结构异常，已拒绝解析'))
+        stream.on('end', () => {
+          if (activeStream === stream) activeStream = null
+          if (settled) return
+          zipfile.readEntry()
+        })
+      })
     })
 
     zipfile.on('end', () => {
       if (settled) return
       settled = true
-      resolve({ entryCount, totalUncompressedBytes: totalUncompressed })
+      resolve({ entryCount, totalUncompressedBytes: actualUncompressed })
     })
 
     zipfile.on('error', () => fail('压缩包结构异常，已拒绝解析'))
@@ -81,13 +126,13 @@ function openAndValidateZip(
   })
 }
 
-/** Validate a ZIP file against entry count, total uncompressed size, and compression ratio limits. */
+/** Validate a ZIP file against entry count, real decompressed byte size, and compression ratio limits. */
 export function validateZipArchive(
   filePath: string,
   limits?: ZipSafetyLimits
 ): Promise<{ entryCount: number; totalUncompressedBytes: number }> {
   return openAndValidateZip(
-    (cb) => yauzl.open(filePath, { lazyEntries: true, validateEntrySizes: true }, cb),
+    (cb) => yauzl.open(filePath, { lazyEntries: true, validateEntrySizes: false }, cb),
     limits
   )
 }
@@ -98,7 +143,7 @@ export function validateZipBuffer(
   limits?: ZipSafetyLimits
 ): Promise<{ entryCount: number; totalUncompressedBytes: number }> {
   return openAndValidateZip(
-    (cb) => yauzl.fromBuffer(bytes, { lazyEntries: true, validateEntrySizes: true }, cb),
+    (cb) => yauzl.fromBuffer(bytes, { lazyEntries: true, validateEntrySizes: false }, cb),
     limits
   )
 }
