@@ -13,11 +13,13 @@ function createHarness(fetchImpl, opts = {}) {
     configPath,
     usageLogPath,
     isEncryptionAvailable: opts.isEncryptionAvailable ?? (() => true),
-    encrypt: (plain) => `ENC:${Buffer.from(plain, 'utf8').toString('base64')}`,
-    decrypt: (cipher) => {
-      if (!cipher.startsWith('ENC:')) throw new Error('corrupt')
-      return Buffer.from(cipher.slice(4), 'base64').toString('utf8')
-    },
+    encrypt: opts.encrypt ?? ((plain) => `ENC:${Buffer.from(plain, 'utf8').toString('base64')}`),
+    decrypt:
+      opts.decrypt ??
+      ((cipher) => {
+        if (!cipher.startsWith('ENC:')) throw new Error('corrupt')
+        return Buffer.from(cipher.slice(4), 'base64').toString('utf8')
+      }),
     fetchImpl
   })
   return {
@@ -352,3 +354,178 @@ test('chatStream, embed, testConnection, testVision, and clearUsage work end-to-
     h.cleanup()
   }
 })
+
+test('failed persistConfig leaves in-memory providers and roles unchanged', async () => {
+  let shouldFailEncrypt = false
+  const h = createHarness(undefined, {
+    encrypt: (plain) => {
+      if (shouldFailEncrypt) throw new Error('disk/encrypt failure')
+      return `ENC:${Buffer.from(plain, 'utf8').toString('base64')}`
+    }
+  })
+  try {
+    await h.service.init()
+    const initial = await h.service.saveProvider({
+      name: 'Primary',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-flash',
+      apiKey: 'sk-primary-1234',
+      supportsVision: true
+    })
+    const withBackup = await h.service.saveProvider({
+      name: 'Backup',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-backup-5678',
+      supportsVision: true
+    })
+    const primaryId = initial.providers[0].id
+    const backupId = withBackup.providers[1].id
+    const diskBefore = readFileSync(h.configPath, 'utf8')
+
+    shouldFailEncrypt = true
+
+    await assert.rejects(
+      () =>
+        h.service.saveProvider({
+          name: 'Third',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o',
+          apiKey: 'sk-third-9012',
+          supportsVision: true
+        }),
+      /encrypt failure/
+    )
+    await assert.rejects(() => h.service.setRoleAssignments({ embeddingMode: 'remote' }), /encrypt failure/)
+    await assert.rejects(() => h.service.deleteProvider(backupId), /encrypt failure/)
+    await assert.rejects(
+      () =>
+        h.service.importFromBackup(
+          {
+            providers: [
+              {
+                id: 'imported-1',
+                name: 'Imported',
+                baseUrl: 'https://api.openai.com/v1',
+                model: 'gpt-4o-mini',
+                apiKey: 'sk-import-9999',
+                supportsVision: false,
+                timeoutMs: 60_000,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+              }
+            ],
+            roles: {
+              chatProviderId: 'imported-1',
+              visionProviderId: null,
+              embeddingMode: 'local',
+              remoteEmbeddingProviderId: null
+            }
+          },
+          'overwrite'
+        ),
+      /encrypt failure/
+    )
+
+    const status = await h.service.getStatus()
+    assert.equal(status.providers.length, 2)
+    assert.equal(status.providers[0].id, primaryId)
+    assert.equal(status.providers[1].id, backupId)
+    assert.equal(status.roles.chatProviderId, primaryId)
+    assert.equal(status.roles.embeddingMode, 'local')
+    assert.equal(h.service.resolveChatProvider()?.apiKey, 'sk-primary-1234')
+    assert.equal(readFileSync(h.configPath, 'utf8'), diskBefore)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('startup decryption failure blocks mutating config writes so saved keys are not wiped', async () => {
+  const h = createHarness()
+  try {
+    await h.service.init()
+    await h.service.saveProvider({
+      name: 'Protected',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-flash',
+      apiKey: 'sk-locked-keyring-4321',
+      supportsVision: true
+    })
+    const diskBefore = readFileSync(h.configPath, 'utf8')
+
+    // Simulate locked OS keyring on next startup
+    const locked = new AiServiceCore({
+      configPath: h.configPath,
+      usageLogPath: h.usageLogPath,
+      isEncryptionAvailable: () => true,
+      encrypt: (p) => `ENC:${Buffer.from(p, 'utf8').toString('base64')}`,
+      decrypt: () => {
+        throw new Error('OS keyring is locked')
+      }
+    })
+    await locked.init()
+
+    await assert.rejects(() => locked.setRoleAssignments({ embeddingMode: 'local' }), /无法解密/)
+    await assert.rejects(
+      () =>
+        locked.saveProvider({
+          name: 'New',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          apiKey: 'sk-new-9999',
+          supportsVision: true
+        }),
+      /无法解密/
+    )
+    await assert.rejects(() => locked.deleteProvider('any-id'), /无法解密/)
+    await assert.rejects(
+      () =>
+        locked.importFromBackup(
+          {
+            providers: [],
+            roles: {
+              chatProviderId: null,
+              visionProviderId: null,
+              embeddingMode: 'local',
+              remoteEmbeddingProviderId: null
+            }
+          },
+          'merge'
+        ),
+      /无法解密/
+    )
+
+    // Original encrypted config on disk must remain untouched
+    assert.equal(readFileSync(h.configPath, 'utf8'), diskBefore)
+
+    // Explicit overwrite import is allowed and clears the lock guard once persisted
+    await locked.importFromBackup(
+      {
+        providers: [
+          {
+            id: 'fresh-1',
+            name: 'Fresh',
+            baseUrl: 'https://api.openai.com/v1',
+            model: 'gpt-4o-mini',
+            apiKey: 'sk-fresh-1111',
+            supportsVision: true,
+            timeoutMs: 60_000,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+          }
+        ],
+        roles: {
+          chatProviderId: 'fresh-1',
+          visionProviderId: null,
+          embeddingMode: 'local',
+          remoteEmbeddingProviderId: null
+        }
+      },
+      'overwrite'
+    )
+    assert.equal(locked.resolveChatProvider()?.id, 'fresh-1')
+  } finally {
+    h.cleanup()
+  }
+})
+

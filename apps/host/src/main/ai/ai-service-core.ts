@@ -69,6 +69,7 @@ export class AiServiceCore {
   private usageRecords: AiUsageRecord[] = []
   private initialized = false
   private initPromise: Promise<void> | null = null
+  private hasUnreadableEncryptedProviders = false
   private writeQueue: Promise<unknown> = Promise.resolve()
 
   constructor(deps: AiServiceDeps) {
@@ -90,14 +91,17 @@ export class AiServiceCore {
   }
 
   private async loadConfig(): Promise<void> {
+    this.hasUnreadableEncryptedProviders = false
     try {
       const raw = await readFile(this.deps.configPath, 'utf8')
       const parsed = JSON.parse(raw) as Partial<PersistedConfig>
       if (parsed?.version !== 1 || !Array.isArray(parsed.providers)) return
       const loaded: AiProviderProfile[] = []
       for (const item of parsed.providers) {
+        let decrypted = false
         try {
           const apiKey = item.encryptedApiKey ? this.deps.decrypt(item.encryptedApiKey) : ''
+          decrypted = true
           const normalized = normalizeProviderInput({
             id: item.id,
             name: item.name,
@@ -113,15 +117,17 @@ export class AiServiceCore {
             updatedAt: Number(item.updatedAt) || Date.now()
           })
         } catch {
+          if (item?.encryptedApiKey && !decrypted) {
+            this.hasUnreadableEncryptedProviders = true
+          }
           // Skip unreadable entry rather than breaking all providers
         }
       }
       this.providers = loaded
-      this.roles = {
+      this.roles = this.sanitizeRoles(loaded, {
         ...DEFAULT_ROLES,
         ...(parsed.roles ?? {})
-      }
-      this.sanitizeRoles()
+      })
     } catch (err: unknown) {
       if ((err as { code?: string })?.code !== 'ENOENT') {
         this.providers = []
@@ -148,29 +154,42 @@ export class AiServiceCore {
     }
   }
 
-  private sanitizeRoles(): void {
-    const ids = new Set(this.providers.map((p) => p.id))
-    if (this.roles.chatProviderId && !ids.has(this.roles.chatProviderId)) {
-      this.roles.chatProviderId = this.providers[0]?.id ?? null
+  private sanitizeRoles(providers: readonly AiProviderProfile[], roles: AiRoleAssignments): AiRoleAssignments {
+    const ids = new Set(providers.map((p) => p.id))
+    let chatProviderId = roles.chatProviderId
+    if (chatProviderId && !ids.has(chatProviderId)) {
+      chatProviderId = providers[0]?.id ?? null
     }
-    if (!this.roles.chatProviderId && this.providers.length > 0) {
-      this.roles.chatProviderId = this.providers[0].id
+    if (!chatProviderId && providers.length > 0) {
+      chatProviderId = providers[0].id
     }
-    if (this.roles.visionProviderId && !ids.has(this.roles.visionProviderId)) {
-      this.roles.visionProviderId = null
-    }
-    if (this.roles.remoteEmbeddingProviderId && !ids.has(this.roles.remoteEmbeddingProviderId)) {
-      this.roles.remoteEmbeddingProviderId = null
-    }
-    if (this.roles.embeddingMode !== 'local' && this.roles.embeddingMode !== 'remote') {
-      this.roles.embeddingMode = 'local'
+    const visionProviderId = roles.visionProviderId && ids.has(roles.visionProviderId) ? roles.visionProviderId : null
+    const remoteEmbeddingProviderId =
+      roles.remoteEmbeddingProviderId && ids.has(roles.remoteEmbeddingProviderId)
+        ? roles.remoteEmbeddingProviderId
+        : null
+    const embeddingMode = roles.embeddingMode === 'local' || roles.embeddingMode === 'remote' ? roles.embeddingMode : 'local'
+    return {
+      chatProviderId,
+      visionProviderId,
+      embeddingMode,
+      remoteEmbeddingProviderId
     }
   }
 
-  private async persistConfig(): Promise<void> {
+  private assertWritableConfig(): void {
+    if (this.hasUnreadableEncryptedProviders) {
+      throw new Error('存在无法解密的已保存配置，请先解锁系统凭据存储后再修改')
+    }
+  }
+
+  private async persistConfig(providers: readonly AiProviderProfile[], roles: AiRoleAssignments): Promise<void> {
+    if (providers.some((p) => p.apiKey.length > 0) && !this.deps.isEncryptionAvailable()) {
+      throw new Error('系统安全加密存储不可用，无法保存 API Key')
+    }
     const persisted: PersistedConfig = {
       version: 1,
-      providers: this.providers.map((p) => ({
+      providers: providers.map((p) => ({
         id: p.id,
         name: p.name,
         baseUrl: p.baseUrl,
@@ -181,7 +200,7 @@ export class AiServiceCore {
         createdAt: p.createdAt,
         updatedAt: p.updatedAt
       })),
-      roles: { ...this.roles }
+      roles: { ...roles }
     }
     await mkdir(dirname(this.deps.configPath), { recursive: true })
     const tempPath = `${this.deps.configPath}.${randomUUID()}.tmp`
@@ -194,6 +213,20 @@ export class AiServiceCore {
     } finally {
       await handle.close().catch(() => {})
       await unlink(tempPath).catch(() => {})
+    }
+  }
+
+  private async commitConfig(
+    nextProviders: AiProviderProfile[],
+    nextRoles: AiRoleAssignments,
+    options?: { clearUnreadableFlag?: boolean }
+  ): Promise<void> {
+    const sanitizedRoles = this.sanitizeRoles(nextProviders, nextRoles)
+    await this.persistConfig(nextProviders, sanitizedRoles)
+    this.providers = nextProviders
+    this.roles = sanitizedRoles
+    if (options?.clearUnreadableFlag) {
+      this.hasUnreadableEncryptedProviders = false
     }
   }
 
@@ -268,6 +301,7 @@ export class AiServiceCore {
 
   public async saveProvider(input: AiProviderInput): Promise<AiServiceStatus> {
     return this.serializeWrite(async () => {
+      this.assertWritableConfig()
       if (!this.deps.isEncryptionAvailable()) {
         throw new Error('系统安全加密存储不可用，无法保存 API Key')
       }
@@ -279,46 +313,44 @@ export class AiServiceCore {
         createdAt: existing?.createdAt ?? now,
         updatedAt: now
       }
-      if (existing) {
-        this.providers = this.providers.map((p) => (p.id === profile.id ? profile : p))
-      } else {
-        this.providers = [...this.providers, profile]
-        if (!this.roles.chatProviderId) {
-          this.roles.chatProviderId = profile.id
-        }
+      const nextProviders = existing
+        ? this.providers.map((p) => (p.id === profile.id ? profile : p))
+        : [...this.providers, profile]
+      const nextRoles: AiRoleAssignments = {
+        ...this.roles,
+        chatProviderId: !existing && !this.roles.chatProviderId ? profile.id : this.roles.chatProviderId
       }
-      this.sanitizeRoles()
-      await this.persistConfig()
+      await this.commitConfig(nextProviders, nextRoles)
       return this.getStatus()
     })
   }
 
   public async deleteProvider(providerId: string): Promise<AiServiceStatus> {
     return this.serializeWrite(async () => {
-      this.providers = this.providers.filter((p) => p.id !== providerId)
-      this.sanitizeRoles()
-      await this.persistConfig()
+      this.assertWritableConfig()
+      const nextProviders = this.providers.filter((p) => p.id !== providerId)
+      await this.commitConfig(nextProviders, { ...this.roles })
       return this.getStatus()
     })
   }
 
   public async setRoleAssignments(roles: Partial<AiRoleAssignments>): Promise<AiServiceStatus> {
     return this.serializeWrite(async () => {
-      this.roles = {
+      this.assertWritableConfig()
+      const nextRoles: AiRoleAssignments = {
         ...this.roles,
         ...roles
       }
-      this.sanitizeRoles()
-      await this.persistConfig()
+      await this.commitConfig([...this.providers], nextRoles)
       return this.getStatus()
     })
   }
 
   public async clearUsage(): Promise<AiServiceStatus> {
     return this.serializeWrite(async () => {
-      this.usageRecords = []
       await mkdir(dirname(this.deps.usageLogPath), { recursive: true })
       await writeFile(this.deps.usageLogPath, '', 'utf8')
+      this.usageRecords = []
       return this.getStatus()
     })
   }
@@ -488,6 +520,9 @@ export class AiServiceCore {
     mode: 'merge' | 'overwrite'
   ): Promise<void> {
     return this.serializeWrite(async () => {
+      if (mode === 'merge') {
+        this.assertWritableConfig()
+      }
       if (!this.deps.isEncryptionAvailable()) {
         throw new Error('系统安全加密存储不可用，无法导入 AI 配置')
       }
@@ -499,21 +534,23 @@ export class AiServiceCore {
           updatedAt: Number(p.updatedAt) || Date.now()
         }
       })
+      let nextProviders: AiProviderProfile[]
+      let nextRoles: AiRoleAssignments
       if (mode === 'overwrite') {
-        this.providers = incoming
-        this.roles = { ...DEFAULT_ROLES, ...(data.roles ?? {}) }
+        nextProviders = incoming
+        nextRoles = { ...DEFAULT_ROLES, ...(data.roles ?? {}) }
       } else {
         const byId = new Map(this.providers.map((p) => [p.id, p]))
         for (const item of incoming) {
           byId.set(item.id, item)
         }
-        this.providers = [...byId.values()]
-        if (!this.roles.chatProviderId && data.roles?.chatProviderId) {
-          this.roles.chatProviderId = data.roles.chatProviderId
+        nextProviders = [...byId.values()]
+        nextRoles = {
+          ...this.roles,
+          chatProviderId: this.roles.chatProviderId || data.roles?.chatProviderId || null
         }
       }
-      this.sanitizeRoles()
-      await this.persistConfig()
+      await this.commitConfig(nextProviders, nextRoles, { clearUnreadableFlag: mode === 'overwrite' })
     })
   }
 }
