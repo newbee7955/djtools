@@ -11,6 +11,7 @@ import {
   KB_SHELL_CMD_KEY
 } from '../src/main/kb/shell-menu-core.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from '../src/main/kb/capture-core.ts'
+import { sanitizeDecision, computeBounds, resolveUnexpectedCloseAction } from '../src/main/kb/card-logic.ts'
 import { MAX_INGEST_BATCH_FILES, KB_ENTRY_TYPES } from '../src/shared/kb.ts'
 
 test('buildContextMenuRegCommands constructs HKCU reg.exe args safely without shell interpolation', async () => {
@@ -124,6 +125,22 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
     disposedBatcher.dispose()
     await new Promise((r) => setTimeout(r, 60))
     assert.equal(disposedCalled, false)
+
+    // Async rejection in timer-triggered onBatch is routed to onError without unhandledRejection
+    const errors = []
+    const errBatcher = new IngestArgBatcher({
+      windowMs: 20,
+      onBatch: async () => {
+        throw new Error('batch boom')
+      },
+      onError: (err) => {
+        errors.push(err)
+      }
+    })
+    errBatcher.push([f1])
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(errors.length, 1)
+    assert.match(String(errors[0]), /batch boom/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -148,7 +165,78 @@ test('preload/kb-card, electron.vite.config, and card-window enforce sandboxed I
   assert.match(winSrc, /kbCard\.cjs/)
   assert.match(winSrc, /setWindowOpenHandler/)
   assert.match(winSrc, /will-navigate/)
+  assert.match(winSrc, /if \(this\.win !== win\) return/)
+  assert.match(winSrc, /resolveUnexpectedCloseAction/)
+  assert.match(winSrc, /const closing = this\.win/)
   assert.equal(KB_ENTRY_TYPES.length, 5)
+})
+
+test('card-logic sanitizeDecision, computeBounds, and resolveUnexpectedCloseAction enforce validation and clamping', () => {
+  assert.equal(sanitizeDecision(null), null)
+  assert.equal(sanitizeDecision({ jobId: '', action: 'save' }), null)
+  assert.equal(sanitizeDecision({ jobId: 'j1', action: 'delete' }), null)
+
+  assert.deepEqual(
+    sanitizeDecision({
+      jobId: 'j1',
+      action: 'save',
+      overrides: {
+        title: '标题',
+        space: '开发',
+        category: '前端/React',
+        type: 'invalid-type',
+        tags: [' a ', 123, '', 'b'],
+        privacy: 'secret',
+        extra: 'ignored'
+      }
+    }),
+    {
+      jobId: 'j1',
+      action: 'save',
+      overrides: {
+        title: '标题',
+        space: '开发',
+        category: '前端/React',
+        tags: ['a', 'b']
+      }
+    }
+  )
+
+  assert.deepEqual(
+    sanitizeDecision({
+      jobId: 'j2',
+      action: 'open-existing',
+      overrides: { type: 'problem', privacy: 'private', tags: [] }
+    }),
+    {
+      jobId: 'j2',
+      action: 'open-existing',
+      overrides: { type: 'problem', privacy: 'private', tags: [] }
+    }
+  )
+
+  // Bottom-right bounds respect non-zero workArea offset and clamp height
+  const b1 = computeBounds({ x: 40, y: 20, width: 1880, height: 1020 }, [{}], 0)
+  assert.equal(b1.width, 420)
+  assert.equal(b1.height, 220)
+  assert.equal(b1.x, 40 + 1880 - 420 - 16)
+  assert.equal(b1.y, 20 + 1020 - 220 - 16)
+
+  const b3 = computeBounds(
+    { x: 0, y: 0, width: 500, height: 520 },
+    [
+      { duplicateOf: { path: 'a.md', title: 'A' }, sensitiveWarning: ['key'] },
+      { duplicateOf: { path: 'b.md', title: 'B' } },
+      { sensitiveWarning: ['token'] }
+    ],
+    4
+  )
+  assert.equal(b3.width, 420)
+  assert.equal(b3.height, 488) // clamped to 520 - 32
+
+  // Unexpected close cancels duplicates and auto-saves normal cards
+  assert.equal(resolveUnexpectedCloseAction({ duplicateOf: { path: 'a.md', title: 'dup' } }), 'cancel')
+  assert.equal(resolveUnexpectedCloseAction({}), 'save')
 })
 
 function createMockDom() {
@@ -388,7 +476,7 @@ test('card-window UI supports categoryTree datalist switching, type & tags edits
 
   const tagsIn1 = card1.querySelector('.tags')
   assert.equal(tagsIn1.value, 'React, Hook')
-  tagsIn1.value = 'Docker， #Compose, 部署'
+  tagsIn1.value = 'Docker， # Compose, #, 部署'
   tagsIn1.oninput()
 
   const privSel1 = card1.querySelector('.priv')

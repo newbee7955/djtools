@@ -25,6 +25,7 @@ export interface IngestArgBatcherOptions {
   windowMs?: number
   maxBatchSize?: number
   onBatch: (validPaths: string[], rejected: Array<{ path: string; reason: string }>) => void | Promise<void>
+  onError?: (err: unknown) => void
 }
 
 function normalizeDedupeKey(filePath: string): string {
@@ -40,6 +41,7 @@ export class IngestArgBatcher {
   private readonly windowMs: number
   private readonly maxBatchSize: number
   private readonly onBatch: IngestArgBatcherOptions['onBatch']
+  private readonly onError?: IngestArgBatcherOptions['onError']
   private pending: string[] = []
   private pendingKeys = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -49,6 +51,7 @@ export class IngestArgBatcher {
     this.windowMs = options.windowMs ?? 500
     this.maxBatchSize = options.maxBatchSize ?? MAX_INGEST_BATCH_FILES
     this.onBatch = options.onBatch
+    this.onError = options.onError
   }
 
   public push(filePaths: string[]): void {
@@ -65,7 +68,7 @@ export class IngestArgBatcher {
     if (this.pending.length === 0) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
-      void this.flush()
+      void this.flush().catch((err) => this.onError?.(err))
     }, this.windowMs)
   }
 

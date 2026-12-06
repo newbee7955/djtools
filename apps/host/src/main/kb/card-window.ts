@@ -2,13 +2,8 @@ import { app, BrowserWindow, ipcMain, screen } from 'electron'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import {
-  KB_ENTRY_TYPES,
-  type KbCardDecision,
-  type KbCardPayload,
-  type KbEntryType,
-  type KbPrivacy
-} from '../../shared/kb.ts'
+import type { KbCardDecision, KbCardPayload } from '../../shared/kb.ts'
+import { computeBounds, resolveUnexpectedCloseAction, sanitizeDecision } from './card-logic.ts'
 
 interface PendingCard {
   payload: KbCardPayload
@@ -16,39 +11,6 @@ interface PendingCard {
 }
 
 const MAX_VISIBLE_CARDS = 3
-const VALID_ACTIONS = new Set<KbCardDecision['action']>(['save', 'cancel', 'open-existing'])
-const VALID_TYPES = new Set<KbEntryType>(KB_ENTRY_TYPES)
-
-function sanitizeDecision(raw: unknown): KbCardDecision | null {
-  if (!raw || typeof raw !== 'object') return null
-  const record = raw as Record<string, unknown>
-  if (typeof record.jobId !== 'string' || !record.jobId) return null
-  if (typeof record.action !== 'string' || !VALID_ACTIONS.has(record.action as KbCardDecision['action'])) {
-    return null
-  }
-  const action = record.action as KbCardDecision['action']
-  const out: KbCardDecision = { jobId: record.jobId, action }
-
-  if (record.overrides && typeof record.overrides === 'object') {
-    const ov = record.overrides as Record<string, unknown>
-    const cleanOv: NonNullable<KbCardDecision['overrides']> = {}
-    if (typeof ov.title === 'string') cleanOv.title = ov.title
-    if (typeof ov.space === 'string') cleanOv.space = ov.space
-    if (typeof ov.category === 'string') cleanOv.category = ov.category
-    if (typeof ov.type === 'string' && VALID_TYPES.has(ov.type as KbEntryType)) {
-      cleanOv.type = ov.type as KbEntryType
-    }
-    if (Array.isArray(ov.tags)) {
-      cleanOv.tags = ov.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean)
-    }
-    if (ov.privacy === 'normal' || ov.privacy === 'private') {
-      cleanOv.privacy = ov.privacy as KbPrivacy
-    }
-    out.overrides = cleanOv
-  }
-
-  return out
-}
 
 /**
  * Manages the frameless always-on-top bottom-right light confirmation card window
@@ -125,23 +87,7 @@ export class CardWindowManager {
     visible: KbCardPayload[],
     queuedMore: number
   ): { x: number; y: number; width: number; height: number } {
-    const display = screen.getPrimaryDisplay()
-    const workArea = display.workArea
-    const width = Math.min(420, Math.max(320, workArea.width - 32))
-    const cardHeightEstimate = visible.reduce((sum, card) => {
-      let h = 196
-      if (card.duplicateOf) h += 30
-      if (card.sensitiveWarning && card.sensitiveWarning.length > 0) h += 30
-      return sum + h
-    }, 0)
-    const gaps = Math.max(0, visible.length - 1) * 8
-    const badgeHeight = queuedMore > 0 ? 32 : 0
-    const rawHeight = 16 + badgeHeight + cardHeightEstimate + gaps
-    const maxHeight = Math.max(240, workArea.height - 32)
-    const height = Math.min(maxHeight, Math.max(220, rawHeight))
-    const x = workArea.x + workArea.width - width - 16
-    const y = workArea.y + workArea.height - height - 16
-    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
+    return computeBounds(screen.getPrimaryDisplay().workArea, visible, queuedMore)
   }
 
   private ensureWindow(): void {
@@ -156,7 +102,7 @@ export class CardWindowManager {
     const bounds = this.computeBounds(visible, queuedMore)
 
     this.windowReady = false
-    this.win = new BrowserWindow({
+    const win = new BrowserWindow({
       x: bounds.x,
       y: bounds.y,
       width: bounds.width,
@@ -176,24 +122,29 @@ export class CardWindowManager {
         preload: this.resolvePreloadPath()
       }
     })
-    this.win.setAlwaysOnTop(true, 'floating')
-    this.win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    this.win = win
+    win.setAlwaysOnTop(true, 'floating')
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     const expectedUrl = pathToFileURL(htmlPath).href
-    this.win.webContents.on('will-navigate', (event, url) => {
+    win.webContents.on('will-navigate', (event, url) => {
       if (url !== expectedUrl) event.preventDefault()
     })
 
-    this.win.on('closed', () => {
+    win.on('closed', () => {
+      if (this.win !== win) return
       this.win = null
       this.windowReady = false
       const remaining = this.queue.splice(0)
       for (const item of remaining) {
-        item.resolve({ jobId: item.payload.jobId, action: 'save' })
+        item.resolve({
+          jobId: item.payload.jobId,
+          action: resolveUnexpectedCloseAction(item.payload)
+        })
       }
     })
-    void this.win.loadFile(htmlPath).catch(() => {
-      if (this.win && !this.win.isDestroyed()) {
-        this.win.close()
+    void win.loadFile(htmlPath).catch(() => {
+      if (!win.isDestroyed()) {
+        win.close()
       }
     })
   }
@@ -209,8 +160,11 @@ export class CardWindowManager {
   }
 
   private closeWindow(): void {
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.close()
+    const closing = this.win
+    this.win = null
+    this.windowReady = false
+    if (closing && !closing.isDestroyed()) {
+      closing.close()
     }
   }
 
@@ -284,7 +238,7 @@ function buildCardHtml(): string {
     const seen = new Set();
     const out = [];
     for (const part of String(raw || '').split(/[,，]+/)) {
-      const tag = part.trim().replace(/^#/, '');
+      const tag = part.trim().replace(/^#/, '').trim();
       if (tag && !seen.has(tag)) {
         seen.add(tag);
         out.push(tag);
