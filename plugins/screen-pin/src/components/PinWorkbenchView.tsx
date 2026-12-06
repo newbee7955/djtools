@@ -6,6 +6,7 @@ export const PinWorkbenchView: React.FC = () => {
   const [pinHistory, setPinHistory] = useState<PinItem[]>([])
   const [toastMsg, setToastMsg] = useState<string>('')
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false)
+  const [ingestingPinIds, setIngestingPinIds] = useState<Set<string>>(() => new Set())
 
   const showToast = (msg: string) => {
     setToastMsg(msg)
@@ -205,6 +206,38 @@ export const PinWorkbenchView: React.FC = () => {
     }
   }
 
+  // 收录贴图到知识库
+  const handleIngestPin = async (pin: PinItem) => {
+    if (ingestingPinIds.has(pin.id)) return
+    const kb = window.doujiaoSDK?.kb
+    if (!kb) {
+      showToast('当前版本暂不支持知识库收录')
+      return
+    }
+    setIngestingPinIds((prev) => new Set(prev).add(pin.id))
+    try {
+      const res = await kb.ingestImage({
+        dataUrl: pin.dataUrl,
+        sourceName: pin.title ? `${pin.title}.png` : '桌面贴图.png'
+      })
+      if (res.state === 'written') {
+        showToast('已收录到知识库')
+      } else if (res.state === 'canceled') {
+        showToast('已取消收录')
+      } else {
+        showToast('已提交收录')
+      }
+    } catch (err: any) {
+      showToast(err?.message || '收录到知识库失败')
+    } finally {
+      setIngestingPinIds((prev) => {
+        const next = new Set(prev)
+        next.delete(pin.id)
+        return next
+      })
+    }
+  }
+
   return (
     <div
       className={`relative w-full h-full flex flex-col bg-slate-950 text-slate-100 p-6 overflow-y-auto select-none transition-colors ${
@@ -393,6 +426,18 @@ export const PinWorkbenchView: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    <button
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                        ingestingPinIds.has(pin.id)
+                          ? 'bg-slate-800 text-slate-500 cursor-wait'
+                          : 'bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30'
+                      }`}
+                      onClick={() => void handleIngestPin(pin)}
+                      disabled={ingestingPinIds.has(pin.id)}
+                      title="收录到知识库"
+                    >
+                      {ingestingPinIds.has(pin.id) ? '收录中...' : '收录'}
+                    </button>
                     <button
                       className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
                         pin.clickThrough

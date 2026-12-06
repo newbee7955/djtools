@@ -23,6 +23,9 @@
     },
     {
       "capability": "screen.capture"
+    },
+    {
+      "capability": "knowledge.base.ingest"
     }
   ]
 }

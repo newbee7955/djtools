@@ -15,6 +15,8 @@ import { ProxyManager } from './network/proxy-manager'
 import { AppTrayManager } from './tray'
 import { registerAiToolsIpc, startAiToolsRuntime, stopAiToolsRuntime } from './mcp/host-ipc'
 import { registerAiServiceIpc } from './ai/ai-settings-ipc'
+import { extractKbIngestArgs } from './kb/capture-core'
+import { KbService } from './kb/kb-service'
 
 // Windows 控制台编码加固：自动将终端代码页切换为 UTF-8 (65001)，仅在开发模式下生效
 if (process.platform === 'win32' && is.dev) {
@@ -253,6 +255,9 @@ app.whenReady().then(async () => {
   ScreenRecordingService.getInstance().init(mainWindow)
   const { DiskCleanerService } = await import('./services/disk-cleaner/service')
   void DiskCleanerService.getInstance().recoverOnStartup()
+  void KbService.getInstance().init(mainWindow).catch((err) => {
+    console.error('[Host] 初始化知识库服务失败:', err)
+  })
 
   // 5. 启动主程序静默更新检测（延时 4 秒，不阻塞首屏）
   const { AppUpdateService } = await import('./services/app-update-service')
@@ -262,8 +267,12 @@ app.whenReady().then(async () => {
     }
   })
 
-  // 监听多开事件，唤醒现有主窗口
-  app.on('second-instance', () => {
+  // 监听多开事件：优先路由 --kb-ingest 右键收录参数，否则唤醒现有主窗口
+  app.on('second-instance', (_event, commandLine) => {
+    if (extractKbIngestArgs(commandLine).length > 0) {
+      KbService.getInstance().handleArgv(commandLine)
+      return
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
@@ -301,6 +310,7 @@ app.on('before-quit', (event) => {
     PinManager.getInstance().unregisterShortcuts()
     PinManager.getInstance().closeAllPins()
     ShelfManager.getInstance().shutdown()
+    KbService.getInstance().dispose()
     globalShortcut.unregister('CommandOrControl+Alt+Shift+Esc')
     await Promise.allSettled([
       stopAiToolsRuntime(),

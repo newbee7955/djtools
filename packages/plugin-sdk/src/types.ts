@@ -23,6 +23,8 @@ export type CapabilityType =
   | 'remote.file.transfer'
   | 'remote.clipboard.sync'
   | 'disk.clean'
+  | 'knowledge.base'
+  | 'knowledge.base.ingest'
   | 'ui.dialog';
 
 export interface NetworkCapability {
@@ -93,6 +95,14 @@ export interface DiskCleanCapability {
   capability: 'disk.clean';
 }
 
+export interface KnowledgeBaseCapability {
+  capability: 'knowledge.base';
+}
+
+export interface KnowledgeBaseIngestCapability {
+  capability: 'knowledge.base.ingest';
+}
+
 export type PluginCapability =
   | NetworkCapability
   | DownloadCapability
@@ -110,6 +120,8 @@ export type PluginCapability =
   | RemoteFileTransferCapability
   | RemoteClipboardSyncCapability
   | DiskCleanCapability
+  | KnowledgeBaseCapability
+  | KnowledgeBaseIngestCapability
   | { capability: CapabilityType; [key: string]: any };
 
 export interface SambaConfig {
@@ -622,6 +634,9 @@ export interface DoujiaoSDK {
   /** C 盘清理与磁盘空间管理能力（仅官方 disk-cleaner 插件可用） */
   diskCleaner?: DiskCleanerApi;
 
+  /** 豆角 AI 知识库收录与管理能力 */
+  kb?: KbPluginApi;
+
   /** UI 交互与通知 */
   ui: {
     notify(options: { message: string; type?: 'info' | 'success' | 'warning' | 'error' }): void;
@@ -1054,6 +1069,29 @@ export interface DiskCleanerApi {
   getRecoveryNotices(): Promise<string[]>;
   onScanProgress(callback: (event: DiskScanProgressEvent) => void): () => void;
   onTaskProgress(callback: (event: DiskTaskProgressEvent) => void): () => void;
+}
+
+export interface KbIngestResult {
+  jobId: string;
+  state: string;
+  writtenPath?: string;
+}
+
+export interface KbPluginApi {
+  ingestText(request: {
+    text: string;
+    sourceName?: string;
+    privacy?: 'normal' | 'private';
+  }): Promise<KbIngestResult>;
+  ingestImage(request: {
+    dataUrl: string;
+    sourceName?: string;
+    privacy?: 'normal' | 'private';
+  }): Promise<KbIngestResult>;
+  ingestFile(request: {
+    filePath: string;
+    privacy?: 'normal' | 'private';
+  }): Promise<KbIngestResult>;
 }
 
 declare global {

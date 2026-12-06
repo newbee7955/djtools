@@ -24,6 +24,7 @@ export default function App(): JSX.Element {
   const [searchQuery, setSearchQuery] = useState('')
   const [filterType, setFilterType] = useState<'all' | 'pinned' | 'image' | 'code' | 'multiline'>('all')
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [ingestingIds, setIngestingIds] = useState<Set<string>>(() => new Set())
   const [inspectItem, setInspectItem] = useState<ClipboardItem | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
@@ -125,6 +126,60 @@ export default function App(): JSX.Element {
       }
     } catch (err) {
       console.error('[ClipboardHistory] 写入剪贴板失败:', err)
+    }
+  }
+
+  // 收录到豆角知识库
+  const handleIngestToKb = async (item: ClipboardItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    if (ingestingIds.has(item.id)) return
+
+    let kbApi = typeof window !== 'undefined' ? window.doujiaoSDK?.kb : undefined
+    let sdk: ReturnType<typeof getSDK> | undefined
+    try {
+      sdk = getSDK()
+      kbApi = kbApi ?? sdk.kb
+    } catch {}
+
+    if (!kbApi) {
+      showToast('当前宿主暂不支持知识库收录')
+      return
+    }
+
+    setIngestingIds((prev) => new Set(prev).add(item.id))
+    try {
+      let res
+      if (item.type === 'image') {
+        const dataUrl = item.dataUrl || (await sdk?.clipboard?.getImage?.(item.id))
+        if (!dataUrl) {
+          showToast('图片不可用')
+          return
+        }
+        res = await kbApi.ingestImage({ dataUrl, sourceName: '剪贴板图片.png' })
+      } else {
+        if (!item.text?.trim()) {
+          showToast('文本内容为空')
+          return
+        }
+        res = await kbApi.ingestText({ text: item.text, sourceName: '剪贴板文本' })
+      }
+
+      if (res.state === 'written') {
+        showToast('已收录到知识库')
+      } else if (res.state === 'canceled') {
+        showToast('已取消收录')
+      } else {
+        showToast('已提交收录')
+      }
+    } catch (err) {
+      console.error('[ClipboardHistory] 收录到知识库失败:', err)
+      showToast(err instanceof Error ? err.message : '收录到知识库失败')
+    } finally {
+      setIngestingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
     }
   }
 
@@ -426,6 +481,20 @@ export default function App(): JSX.Element {
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    {/* 收录到知识库按钮 */}
+                    <button
+                      onClick={(e) => void handleIngestToKb(item, e)}
+                      disabled={ingestingIds.has(item.id)}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex items-center gap-1 ${
+                        ingestingIds.has(item.id)
+                          ? 'bg-slate-800 border-slate-700 text-slate-500 cursor-wait'
+                          : 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/30 text-emerald-300'
+                      }`}
+                      title="收录到知识库"
+                    >
+                      <span>{ingestingIds.has(item.id) ? '收录中...' : '收录'}</span>
+                    </button>
+
                     {/* 一键回写复制按钮 */}
                     <button
                       onClick={(e) => handleCopy(item, e)}
@@ -537,6 +606,17 @@ export default function App(): JSX.Element {
                 捕获时间: {new Date(inspectItem.timestamp).toLocaleString()}
               </span>
               <div className="flex items-center gap-2">
+                <button
+                  onClick={() => void handleIngestToKb(inspectItem)}
+                  disabled={ingestingIds.has(inspectItem.id)}
+                  className={`px-4 py-1.5 rounded-xl border font-medium transition-all flex items-center gap-1.5 ${
+                    ingestingIds.has(inspectItem.id)
+                      ? 'bg-slate-800 border-slate-700 text-slate-500 cursor-wait'
+                      : 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/40 text-emerald-300'
+                  }`}
+                >
+                  <span>{ingestingIds.has(inspectItem.id) ? '收录中...' : '收录到知识库'}</span>
+                </button>
                 <button
                   onClick={() => handleCopy(inspectItem)}
                   className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5"

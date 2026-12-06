@@ -35,9 +35,10 @@ export function authorizePlugin(
   if (!permitsPluginFrame(event, wc, plugin, channel, aux?.url)) throw Error('插件调用未获授权')
   if (aux) {
     const family = id === 'screen-pin' ? 'pin' : 'shelf'
-    if (!channel.startsWith('plugin:' + family + ':') && channel !== 'plugin:files:grant-drop')
+    const isScreenPinKbIngest = id === 'screen-pin' && channel === 'plugin:kb:ingest-image'
+    if (!channel.startsWith('plugin:' + family + ':') && channel !== 'plugin:files:grant-drop' && !isScreenPinKbIngest)
       throw Error('浮窗操作未获授权')
-    if (aux.pinId) {
+    if (aux.pinId && !isScreenPinKbIngest) {
       const name = channel.slice('plugin:pin:'.length)
       const target = ['get-data', 'move', 'resize', 'set-opacity', 'set-click-through', 'close']
       if (target.includes(name)) {

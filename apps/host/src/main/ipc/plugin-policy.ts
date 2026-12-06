@@ -21,7 +21,7 @@ const capabilities = new Map<string, string[]>()
 function register(family: string, actions: string, ...requirements: string[]): void {
   for (const action of actions.split(' ')) capabilities.set(`plugin:${family}:${action}`, requirements)
 }
-register('files', 'grant-drop', 'media.convert', 'drop.shelf', 'lan.transfer', 'object.storage')
+register('files', 'grant-drop', 'media.convert', 'drop.shelf', 'lan.transfer', 'object.storage', 'knowledge.base')
 register('lifecycle', 'set-album-analysis-active', 'workspace')
 register('network', 'request', 'network.request')
 register('auth', 'request-login get-status', 'browser.login')
@@ -83,6 +83,9 @@ register(
   'get-drive-overview start-scan cancel-scan clean-items clean-elevated list-migration-candidates run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting get-history get-recovery-notices',
   'disk.clean',
 )
+// knowledge.base is restricted to official knowledge-base; knowledge.base.ingest only exposes text/image ingest.
+register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
+register('kb', 'ingest-file', 'knowledge.base')
 export function requiredCapabilities(channel: string): readonly string[] {
   return capabilities.get(channel) ?? []
 }
@@ -107,11 +110,13 @@ export function permitsPluginFrame(
   )
     return false
   const allowed = requiredCapabilities(channel)
+  const isOfficialKb = plugin.id === 'knowledge-base' && plugin.manifest.publisher === 'doujiao-official'
   return (
     Array.isArray(plugin.manifest.permissions) &&
     plugin.manifest.permissions.some(
       (grant) =>
         allowed.includes(grant.capability) &&
+        (grant.capability !== 'knowledge.base' || isOfficialKb) &&
         (!grant.operations || grant.operations.includes(channel.split(':').slice(2).join(':'))),
     )
   )
@@ -228,6 +233,9 @@ shape('disk-cleaner', {
   'start-scan': 'o?',
   'clean-items clean-elevated run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting': 'o',
 })
+shape('kb', {
+  'ingest-text ingest-image ingest-file': 'o',
+})
 export function validatePluginArguments(channel: string, args: unknown[]) {
   const signature = shapes.get(channel)
   if (signature === undefined) throw Error('未知插件操作')
@@ -283,6 +291,35 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
         continue
       throw Error('剪贴板设置无效')
     }
+  }
+  if (channel === 'plugin:kb:ingest-text') {
+    const req = args[0] as Record<string, unknown>
+    if (typeof req.text !== 'string' || !req.text.trim() || req.text.length > 2 * 1024 * 1024)
+      throw Error('收录文本无效')
+    if (req.sourceName !== undefined && (typeof req.sourceName !== 'string' || req.sourceName.length > 260))
+      throw Error('来源名称无效')
+    if (req.privacy !== undefined && req.privacy !== 'normal' && req.privacy !== 'private')
+      throw Error('隐私级别无效')
+  }
+  if (channel === 'plugin:kb:ingest-image') {
+    const req = args[0] as Record<string, unknown>
+    if (
+      typeof req.dataUrl !== 'string' ||
+      !req.dataUrl.startsWith('data:image/') ||
+      req.dataUrl.length > 48 * 1024 * 1024
+    )
+      throw Error('收录图片数据无效')
+    if (req.sourceName !== undefined && (typeof req.sourceName !== 'string' || req.sourceName.length > 260))
+      throw Error('来源名称无效')
+    if (req.privacy !== undefined && req.privacy !== 'normal' && req.privacy !== 'private')
+      throw Error('隐私级别无效')
+  }
+  if (channel === 'plugin:kb:ingest-file') {
+    const req = args[0] as Record<string, unknown>
+    if (typeof req.filePath !== 'string' || !req.filePath.trim() || req.filePath.length > 4096)
+      throw Error('收录文件路径无效')
+    if (req.privacy !== undefined && req.privacy !== 'normal' && req.privacy !== 'private')
+      throw Error('隐私级别无效')
   }
 }
 

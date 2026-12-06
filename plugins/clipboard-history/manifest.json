@@ -16,6 +16,9 @@
   "permissions": [
     {
       "capability": "clipboard.history"
+    },
+    {
+      "capability": "knowledge.base.ingest"
     }
   ]
 }

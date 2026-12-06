@@ -537,6 +537,12 @@ const sdk: DoujiaoSDK = {
     }
   },
 
+  kb: {
+    ingestText: (request) => ipcRenderer.invoke('plugin:kb:ingest-text', request),
+    ingestImage: (request) => ipcRenderer.invoke('plugin:kb:ingest-image', request),
+    ingestFile: (request) => ipcRenderer.invoke('plugin:kb:ingest-file', request)
+  },
+
   ui: {
     notify: (options) => {
       console.log(`[PluginToast] [${options.type || 'info'}] ${options.message}`)

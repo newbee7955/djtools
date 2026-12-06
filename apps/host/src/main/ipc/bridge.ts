@@ -1043,5 +1043,49 @@ export function registerPluginIpcBridge(): void {
     return true
   })
 
+  // ==========================================
+  // 12. 知识库受控收录能力 (需要 knowledge.base 或 knowledge.base.ingest 权限)
+  // ==========================================
+  handle(
+    'plugin:kb:ingest-text',
+    async (event, request: { text: string; sourceName?: string; privacy?: 'normal' | 'private' }) => {
+      const plugin = authorizePlugin(event, 'plugin:kb:ingest-text')
+      const { KbService } = await import('../kb/kb-service')
+      const sourceType = plugin.id === 'clipboard-history' ? 'clipboard' : 'file'
+      const job = await KbService.getInstance().ingestText({
+        text: request.text,
+        sourceType,
+        sourceName: request.sourceName,
+        privacy: request.privacy
+      })
+      return { jobId: job.id, state: job.state, writtenPath: job.writtenPath }
+    }
+  )
+
+  handle(
+    'plugin:kb:ingest-image',
+    async (event, request: { dataUrl: string; sourceName?: string; privacy?: 'normal' | 'private' }) => {
+      const plugin = authorizePlugin(event, 'plugin:kb:ingest-image')
+      const { KbService } = await import('../kb/kb-service')
+      const sourceType =
+        plugin.id === 'screen-pin' ? 'screenshot' : plugin.id === 'clipboard-history' ? 'clipboard' : 'file'
+      const job = await KbService.getInstance().ingestImageDataUrl({
+        dataUrl: request.dataUrl,
+        sourceType,
+        sourceName: request.sourceName,
+        privacy: request.privacy
+      })
+      return { jobId: job.id, state: job.state, writtenPath: job.writtenPath }
+    }
+  )
+
+  handle('plugin:kb:ingest-file', async (event, request: { filePath: string; privacy?: 'normal' | 'private' }) => {
+    authorizePlugin(event, 'plugin:kb:ingest-file')
+    const grantedPath = requireFile(event.sender, request.filePath)
+    const { KbService } = await import('../kb/kb-service')
+    const job = await KbService.getInstance().ingestFile(grantedPath, request.privacy)
+    return { jobId: job.id, state: job.state, writtenPath: job.writtenPath }
+  })
+
   registerDiskCleanerIpc()
 }

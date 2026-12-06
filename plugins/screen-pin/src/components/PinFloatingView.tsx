@@ -18,6 +18,7 @@ export const PinFloatingView: React.FC<Props> = ({ pinId }) => {
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [toastMsg, setToastMsg] = useState<string>('')
   const [badgeCount, setBadgeCount] = useState<number>(1)
+  const [isIngestingKb, setIsIngestingKb] = useState<boolean>(false)
 
   // 内联文字输入状态
   const [textInput, setTextInput] = useState<{
@@ -469,6 +470,35 @@ export const PinFloatingView: React.FC<Props> = ({ pinId }) => {
     await window.doujiaoSDK?.pin?.saveAs?.(finalUrl, `贴图_${Date.now()}.png`)
   }
 
+  // 收录到知识库
+  const handleIngestToKb = async () => {
+    if (!pinItem?.dataUrl || isIngestingKb) return
+    const kb = window.doujiaoSDK?.kb
+    if (!kb) {
+      showToast('当前版本暂不支持知识库收录')
+      return
+    }
+    setIsIngestingKb(true)
+    try {
+      const finalUrl = getComposedDataUrl() || pinItem.dataUrl
+      const res = await kb.ingestImage({
+        dataUrl: finalUrl,
+        sourceName: pinItem.title ? `${pinItem.title}.png` : '桌面贴图.png'
+      })
+      if (res.state === 'written') {
+        showToast('已收录到知识库')
+      } else if (res.state === 'canceled') {
+        showToast('已取消收录')
+      } else {
+        showToast('已提交收录')
+      }
+    } catch (err: any) {
+      showToast(err?.message || '收录到知识库失败')
+    } finally {
+      setIsIngestingKb(false)
+    }
+  }
+
   // 键盘快捷键监听
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -812,6 +842,18 @@ export const PinFloatingView: React.FC<Props> = ({ pinId }) => {
           👻
         </button>
         <button
+          className={`px-1.5 py-0.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+            isIngestingKb
+              ? 'bg-slate-800 text-slate-400 cursor-wait'
+              : 'bg-emerald-600/80 hover:bg-emerald-500 text-white'
+          }`}
+          onClick={() => void handleIngestToKb()}
+          disabled={isIngestingKb}
+          title="收录到知识库"
+        >
+          {isIngestingKb ? '收录中' : '收录'}
+        </button>
+        <button
           className="p-1 rounded hover:bg-slate-800 text-slate-300"
           onClick={handleCopyImage}
           title="复制图片 (Ctrl+C)"
@@ -844,6 +886,15 @@ export const PinFloatingView: React.FC<Props> = ({ pinId }) => {
           }}
           onClick={(e) => e.stopPropagation()}
         >
+          <div
+            className="px-3 py-1.5 hover:bg-emerald-600 hover:text-white cursor-pointer flex items-center justify-between text-emerald-300"
+            onClick={() => {
+              void handleIngestToKb()
+              setContextMenuPos(null)
+            }}
+          >
+            <span>收录到知识库</span>
+          </div>
           <div
             className="px-3 py-1.5 hover:bg-sky-600 hover:text-white cursor-pointer flex items-center justify-between"
             onClick={() => {
