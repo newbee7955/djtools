@@ -25,12 +25,15 @@
     "busboy": "^1.6.0",
     "electron-log": "^5.2.0",
     "electron-store": "^10.0.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "semver": "7.8.6",
     "tesseract.js": "7.0.0",
     "ws": "^8.23.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yauzl": "3.4.0"
   },
   "devDependencies": {
