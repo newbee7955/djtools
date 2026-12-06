@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@electron-toolkit/utils": "^3.0.0",
+    "@huggingface/transformers": "^4.3.2",
     "@marsaud/smb2": "^0.18.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "archiver": "8.0.0",
