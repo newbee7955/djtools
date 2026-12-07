@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.0/djtools-Setup-1.5.0.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.1/djtools-Setup-1.5.1.exe"
   ],
-  "version": "1.5.0",
+  "version": "1.5.1",
   "releaseDate": "2026-12-07",
   "productName": "豆角工具箱",
-  "changelog": "1. 全新上线官方「AI 个人知识库」插件（v1.2.0）与宿主统一 AI 服务配置：支持截图、剪贴板、文件右键三入口自动归类收录，本地 bge-base-zh-v1.5 向量与中文全文混合检索，搜索页 AI 总结与多轮 RAG 问答（含引用定位与冲突标记），新旧知识关系识别与 24 小时撤销，时间线与主题演变，文件默认引用源文件并支持变更检测与一键/批量同步，以及失效引用 SHA-256 批量重映射与云盘目录风险提醒。\n2. 新增 3 个知识库 MCP 工具（kb_search / kb_read / kb_ingest_text），支持严格私密隔离与外部写入审批。\n3. 全局配置加密备份新增「知识库设置」与「AI 服务配置（含加密 API Key）」模块，支持跨机安全迁移。\n4. 应用设置页全部 11 项配置升级为默认折叠卡片，并支持一键全部展开/折叠；同步升级剪贴板历史、屏幕贴图与 Markdown 编辑器内置插件。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.0/djtools-Setup-1.5.0.exe",
-  "size": 206911825,
-  "sha256": "05b2f68b6309bf5387d836b7d9fbb616f801feb36d20adf595800a1f92a97b47",
-  "signature": "OF/3SIdThh+eyJqLxbIJ/WJewz7Z+cwmnWiV85sErmflHchp9WeCqfP5rTf3D1iSmU6+YmkkMaMUbj2miZzYDQ=="
+  "changelog": "1. 知识库新增文件夹右键批量收录（支持文件夹及文件夹空白处右键「收录到豆角知识库」，以及知识库顶部「导入文件夹」）：自动递归扫描可收录文档与图片并标记已收录重复项，弹窗确认目标空间与引用/归档模式后后台静默批量入库并实时显示进度。\n2. 知识库「收录记录」升级为「全部已收录文件位置与同步」并默认展开：支持关键词检索与状态筛选（全部/已更新/失效/已同步），每条同时展示源文件原路径与知识库内 Markdown 路径。\n3. 知识库「设置」页新增「知识库迁移指南」卡片，内置知识库插件同步升级至 v1.3.0。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.1/djtools-Setup-1.5.1.exe",
+  "size": 206921568,
+  "sha256": "1da8b383c1f0c4122ef420f027bd1161d905a206ed5890d978f0856703156f73",
+  "signature": "UJjpq3VCoFhjBHM7olzFWa+bkDrv7wvLwS3KlLp3JXNgvfrlkNEIyWQUFgKbIgNCSTRrUWwWK1tNj9Jgt438DQ=="
 }
