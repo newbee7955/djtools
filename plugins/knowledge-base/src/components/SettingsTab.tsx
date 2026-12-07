@@ -5,6 +5,7 @@ import { formatBytes } from '../utils/format'
 interface SettingsTabProps {
   status: KbStatusResponse | null
   busy: boolean
+  downloadingPending: boolean
   onSelectDirectory: () => Promise<void>
   onOpenExistingDirectory: () => Promise<void>
   onUpdateConfig: (patch: KbConfigPatch) => Promise<void>
@@ -30,6 +31,7 @@ const INDEX_STATE_LABELS: Record<string, { label: string; cls: string }> = {
 export function SettingsTab({
   status,
   busy,
+  downloadingPending,
   onSelectDirectory,
   onOpenExistingDirectory,
   onUpdateConfig,
@@ -51,13 +53,27 @@ export function SettingsTab({
   const [clipboardShortcut, setClipboardShortcut] = useState('')
   const [screenshotShortcut, setScreenshotShortcut] = useState('')
   const [maxAttachmentMb, setMaxAttachmentMb] = useState('20')
+  const [thresholdError, setThresholdError] = useState<string | null>(null)
+
+  const cfgClipboardShortcut = config?.clipboardShortcut
+  const cfgScreenshotShortcut = config?.screenshotShortcut
+  const cfgMaxAttachmentBytes = config?.maxAttachmentBytes
 
   useEffect(() => {
-    if (!config) return
-    setClipboardShortcut(config.clipboardShortcut)
-    setScreenshotShortcut(config.screenshotShortcut)
-    setMaxAttachmentMb(String(Math.round(config.maxAttachmentBytes / (1024 * 1024))))
-  }, [config])
+    if (cfgClipboardShortcut === undefined) return
+    setClipboardShortcut(cfgClipboardShortcut)
+  }, [cfgClipboardShortcut])
+
+  useEffect(() => {
+    if (cfgScreenshotShortcut === undefined) return
+    setScreenshotShortcut(cfgScreenshotShortcut)
+  }, [cfgScreenshotShortcut])
+
+  useEffect(() => {
+    if (cfgMaxAttachmentBytes === undefined) return
+    setMaxAttachmentMb(String(Number((cfgMaxAttachmentBytes / (1024 * 1024)).toFixed(2))))
+    setThresholdError(null)
+  }, [cfgMaxAttachmentBytes])
 
   if (!status || !config || !index || !model) {
     return (
@@ -119,13 +135,27 @@ export function SettingsTab({
   }
 
   const handleSaveAttachmentThreshold = async () => {
-    const mb = Number(maxAttachmentMb)
-    if (!Number.isFinite(mb) || mb < 0) return
+    const trimmed = maxAttachmentMb.trim()
+    if (trimmed === '') {
+      setThresholdError('大文件阈值不能为空，请输入大于 0 的数字（MB）')
+      return
+    }
+    const mb = Number(trimmed)
+    if (!Number.isFinite(mb) || mb <= 0) {
+      setThresholdError('大文件阈值必须为大于 0 的有效数字（MB）')
+      return
+    }
+    if (mb > 1024) {
+      setThresholdError('大文件阈值不能超过 1024 MB')
+      return
+    }
+    setThresholdError(null)
     await onUpdateConfig({ maxAttachmentBytes: Math.round(mb * 1024 * 1024) })
   }
 
   const indexMeta = INDEX_STATE_LABELS[index.state] ?? { label: index.state, cls: 'kb-badge-muted' }
   const modelPct = Math.max(0, Math.min(100, Math.round(model.progress * 100)))
+  const modelDownloading = downloadingPending || model.state === 'downloading'
 
   return (
     <div>
@@ -257,18 +287,28 @@ export function SettingsTab({
         </div>
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs">
-            <span style={{ color: 'var(--kb-text-secondary)' }}>大文件附件复制阈值 (MB)：</span>
-            <input
-              type="number"
-              min={0}
-              className="kb-input w-24"
-              value={maxAttachmentMb}
-              onChange={(e) => setMaxAttachmentMb(e.target.value)}
-            />
-            <button className="kb-btn kb-btn-sm" disabled={busy} onClick={() => void handleSaveAttachmentThreshold()}>
-              保存阈值
-            </button>
+          <div>
+            <div className="flex items-center gap-2 text-xs">
+              <span style={{ color: 'var(--kb-text-secondary)' }}>大文件附件复制阈值 (MB)：</span>
+              <input
+                type="number"
+                min={1}
+                className="kb-input w-24"
+                value={maxAttachmentMb}
+                onChange={(e) => {
+                  setMaxAttachmentMb(e.target.value)
+                  setThresholdError(null)
+                }}
+              />
+              <button className="kb-btn kb-btn-sm" disabled={busy} onClick={() => void handleSaveAttachmentThreshold()}>
+                保存阈值
+              </button>
+            </div>
+            {thresholdError && (
+              <div className="mt-1 text-xs" style={{ color: 'var(--kb-red)' }}>
+                {thresholdError}
+              </div>
+            )}
           </div>
 
           <button className="kb-btn kb-btn-sm kb-btn-primary" disabled={busy} onClick={() => void handleSaveShortcuts()}>
@@ -374,21 +414,25 @@ export function SettingsTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             className="kb-btn kb-btn-primary"
-            disabled={busy || model.state === 'downloading'}
+            disabled={busy || modelDownloading}
             onClick={() => void onDownloadModel()}
           >
-            {model.state === 'ready' ? '校验 / 重新下载模型' : '下载 bge-base-zh-v1.5 模型'}
+            {modelDownloading
+              ? '模型下载中…'
+              : model.state === 'ready'
+                ? '校验 / 重新下载模型'
+                : '下载 bge-base-zh-v1.5 模型'}
           </button>
           <button
             className="kb-btn"
-            disabled={busy || model.state === 'downloading'}
+            disabled={busy || modelDownloading}
             onClick={() => void onImportModel('zip')}
           >
             导入离线模型 ZIP
           </button>
           <button
             className="kb-btn"
-            disabled={busy || model.state === 'downloading'}
+            disabled={busy || modelDownloading}
             onClick={() => void onImportModel('directory')}
           >
             导入本地模型目录

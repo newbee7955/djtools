@@ -127,6 +127,8 @@ export interface KbIndexStats {
   vectors: number
 }
 
+const SQLITE_IN_BATCH_SIZE = 500
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -157,6 +159,7 @@ CREATE TABLE IF NOT EXISTS documents (
 
 CREATE INDEX IF NOT EXISTS idx_documents_space_status ON documents(space, status);
 CREATE INDEX IF NOT EXISTS idx_documents_privacy ON documents(privacy);
+CREATE INDEX IF NOT EXISTS idx_documents_ai_status ON documents(ai_status);
 
 CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -321,8 +324,23 @@ export class KbIndexStore {
     if (meta.schemaVersion !== String(KB_INDEX_SCHEMA_VERSION)) return true
     if (meta.chunkerVersion !== String(KB_CHUNKER_VERSION)) return true
     if (meta.embeddingModel !== expected.embeddingModel) return true
-    if (meta.dims !== String(expected.dims)) return true
+    if (expected.dims > 0 && meta.dims !== String(expected.dims)) return true
+    if (expected.dims <= 0 && Number(meta.dims) <= 0 && this.getStats().vectors > 0) return true
     return false
+  }
+
+  /** Update stored embedding model/dims metadata without clearing pending rebuild state. */
+  public updateEmbeddingMeta(config: KbIndexMetaConfig): void {
+    this.requireDb()
+    this.writeMeta(config)
+  }
+
+  /** Remove all stored vectors (e.g. when dynamic remote embedding dimension changes). */
+  public clearVectors(): void {
+    const db = this.requireDb()
+    this.runInTransaction(() => {
+      db.prepare('DELETE FROM vectors').run()
+    })
   }
 
   /** Record updated index metadata and clear pending corruption-rebuild state after a full rebuild completes. */
@@ -350,19 +368,22 @@ export class KbIndexStore {
     return row ? mapDocumentRow(row) : null
   }
 
-  /** Fetch multiple document records keyed by their numeric IDs. */
+  /** Fetch multiple document records keyed by their numeric IDs (batched <= 500 IDs per query). */
   public getDocumentsByIds(docIds: number[]): Map<number, KbDocumentRecord> {
     const result = new Map<number, KbDocumentRecord>()
     if (docIds.length === 0) return result
     const db = this.requireDb()
     const unique = [...new Set(docIds)]
-    const placeholders = unique.map(() => '?').join(',')
-    const rows = db.prepare(`SELECT * FROM documents WHERE id IN (${placeholders})`).all(...unique) as Array<
-      Record<string, unknown>
-    >
-    for (const row of rows) {
-      const doc = mapDocumentRow(row)
-      result.set(doc.id, doc)
+    for (let i = 0; i < unique.length; i += SQLITE_IN_BATCH_SIZE) {
+      const batch = unique.slice(i, i + SQLITE_IN_BATCH_SIZE)
+      const placeholders = batch.map(() => '?').join(',')
+      const rows = db.prepare(`SELECT * FROM documents WHERE id IN (${placeholders})`).all(...batch) as Array<
+        Record<string, unknown>
+      >
+      for (const row of rows) {
+        const doc = mapDocumentRow(row)
+        result.set(doc.id, doc)
+      }
     }
     return result
   }
@@ -380,6 +401,21 @@ export class KbIndexStore {
       mtime: Number(row.mtime),
       size: Number(row.size)
     }))
+  }
+
+  /** List indexed documents whose `ai_status` is `'pending'`. */
+  public listPendingDocuments(limit = 500): KbDocumentRecord[] {
+    if (limit <= 0) return []
+    const db = this.requireDb()
+    const rows = db
+      .prepare(
+        `SELECT * FROM documents
+         WHERE ai_status = 'pending'
+         ORDER BY updated_at DESC, id DESC
+         LIMIT ?`
+      )
+      .all(limit) as Array<Record<string, unknown>>
+    return rows.map(mapDocumentRow)
   }
 
   /** List all indexed document records. */
@@ -674,20 +710,27 @@ export class KbIndexStore {
     }))
   }
 
-  /** Fetch chunk records by their primary IDs (for search snippets and RAG citations). */
+  /** Fetch chunk records by their primary IDs (batched <= 500 IDs per query). */
   public getChunksByIds(chunkIds: number[]): KbChunkRecord[] {
     if (chunkIds.length === 0) return []
     const db = this.requireDb()
     const unique = [...new Set(chunkIds)]
-    const placeholders = unique.map(() => '?').join(',')
-    const rows = db
-      .prepare(
-        `SELECT id, doc_id, ord, heading, text, text_hash, is_summary
-         FROM chunks
-         WHERE id IN (${placeholders})`
-      )
-      .all(...unique) as Array<Record<string, unknown>>
-    return rows.map(mapChunkRow)
+    const out: KbChunkRecord[] = []
+    for (let i = 0; i < unique.length; i += SQLITE_IN_BATCH_SIZE) {
+      const batch = unique.slice(i, i + SQLITE_IN_BATCH_SIZE)
+      const placeholders = batch.map(() => '?').join(',')
+      const rows = db
+        .prepare(
+          `SELECT id, doc_id, ord, heading, text, text_hash, is_summary
+           FROM chunks
+           WHERE id IN (${placeholders})`
+        )
+        .all(...batch) as Array<Record<string, unknown>>
+      for (const row of rows) {
+        out.push(mapChunkRow(row))
+      }
+    }
+    return out
   }
 
   /** Fetch chunks adjacent to a given chunk ordinal within the same document (for RAG context expansion). */

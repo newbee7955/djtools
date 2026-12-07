@@ -179,11 +179,17 @@ test('EmbeddingModelManager cancel aborts active download and cleans up .part fi
   }
 
   const manager = new EmbeddingModelManager(root, { fetchImpl, assets })
-  const job = manager.download()
+  const events = []
+  const job = manager.download((st) => events.push({ ...st }))
   await started
+  assert.equal(events[0]?.state, 'downloading')
   manager.cancel()
 
   await assert.rejects(job)
+  assert.equal(events.at(-1)?.state, 'idle')
+  assert.equal(events.at(-1)?.error, undefined)
+  assert.equal((await manager.getStatus()).state, 'idle')
+  assert.equal((await manager.getStatus()).error, undefined)
   assert.equal(await manager.isReady(), false)
   const files = await readdir(manager.getModelDir(), { recursive: true }).catch(() => [])
   assert.equal(files.some((f) => String(f).endsWith('.part')), false)
@@ -339,4 +345,35 @@ test('LocalBgeEmbedder prepends prefix ONLY on embedQuery, normalizes CLS output
   await embedder.dispose()
   assert.equal(disposeCalls, 2)
   assert.equal(embedder.isLoaded(), false)
+})
+
+test('LocalBgeEmbedder rejects mismatched output tensor lengths and aborts mid-batch on dispose', async () => {
+  const oversized = new LocalBgeEmbedder({
+    modelsBaseDir: join(tmpdir(), 'unused-models'),
+    idleUnloadMs: 0,
+    pipelineFactory: async () => async () => ({
+      data: new Float32Array(BGE_DIMS + 10)
+    })
+  })
+  await assert.rejects(() => oversized.embedQuery('hello'), /输出维度异常/)
+  await oversized.dispose()
+
+  let batchCount = 0
+  let embedderRef
+  const midDispose = new LocalBgeEmbedder({
+    modelsBaseDir: join(tmpdir(), 'unused-models'),
+    idleUnloadMs: 0,
+    batchSize: 1,
+    pipelineFactory: async () => async (input) => {
+      batchCount += 1
+      if (batchCount === 1) {
+        await embedderRef.dispose()
+      }
+      const inputs = Array.isArray(input) ? input : [input]
+      return { data: new Float32Array(inputs.length * BGE_DIMS) }
+    }
+  })
+  embedderRef = midDispose
+  await assert.rejects(() => midDispose.embedDocuments(['one', 'two']), /disposed/i)
+  assert.equal(batchCount, 1)
 })

@@ -17,10 +17,10 @@ export function segmentZh(text: string): string {
   return segmentZhTokens(text).join(' ')
 }
 
-/** Build an FTS5-safe query string by quoting segmented unique tokens (up to 24). */
+/** Build an FTS5-safe OR query string by quoting segmented unique tokens (up to 24). */
 export function buildFtsQuery(query: string): string {
   const tokens = segmentZhTokens(query)
   if (tokens.length === 0) return ''
   const unique = [...new Set(tokens)].slice(0, 24)
-  return unique.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ')
+  return unique.map((t) => `"${t.replace(/"/g, '""')}"`).join(' OR ')
 }

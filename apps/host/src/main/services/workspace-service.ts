@@ -342,8 +342,58 @@ export class WorkspaceService {
     }
   }
 
+  private checkKbRelativePathAllowed(relFromBase: string): void {
+    const segments = relFromBase.split(/[\\/]/).filter(Boolean)
+    if (
+      segments.length === 0 ||
+      relFromBase === '..' ||
+      relFromBase.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relFromBase)
+    ) {
+      throw new Error('知识库系统保留路径或隐藏目录禁止访问')
+    }
+    if (segments[0].toLowerCase() === 'assets') {
+      throw new Error('知识库系统保留路径或隐藏目录禁止访问')
+    }
+    if (segments.some((seg) => seg === '.kb' || seg.startsWith('.'))) {
+      throw new Error('知识库系统保留路径或隐藏目录禁止访问')
+    }
+  }
+
+  private canonicalizeForKbGuardSync(targetPath: string): string {
+    const pendingParts: string[] = []
+    let cursor = path.resolve(targetPath)
+    while (!fs.existsSync(cursor)) {
+      const parent = path.dirname(cursor)
+      if (parent === cursor) break
+      pendingParts.unshift(path.basename(cursor))
+      cursor = parent
+    }
+    const base = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor
+    return pendingParts.length > 0 ? path.join(base, ...pendingParts) : base
+  }
+
+  private assertKbWorkspacePathAllowed(baseDir: string, resolvedPath: string): void {
+    const canonicalBase = fs.realpathSync(baseDir)
+    const canonicalResolved = this.canonicalizeForKbGuardSync(resolvedPath)
+    const relFromBase = path.relative(canonicalBase, canonicalResolved)
+    this.checkKbRelativePathAllowed(relFromBase)
+  }
+
+  private async assertKbWorkspacePathAllowedAsync(baseDir: string, resolvedPath: string): Promise<void> {
+    const canonicalBase = await fs.promises.realpath(baseDir)
+    const canonicalResolved = await fs.promises.realpath(resolvedPath)
+    const relFromBase = path.relative(canonicalBase, canonicalResolved)
+    this.checkKbRelativePathAllowed(relFromBase)
+  }
+
   private resolveSafePath(scope: string, relativePath: string): string {
-    return workspaceChild(this.getDirectory(scope),relativePath)
+    const baseDir = this.getDirectory(scope)
+    const fullPath = workspaceChild(baseDir, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(baseDir, fullPath)
+    }
+    return fullPath
   }
 
   private writeContent(targetPath: string, content: string): void {
@@ -384,13 +434,16 @@ export class WorkspaceService {
 
   public async readFile(scope: string, relativePath: string): Promise<string> {
     const root = this.getDirectory(scope)
-    if (scope !== 'time-album') return this.readChild(root, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(root, workspaceChild(root, relativePath))
+    }
+    if (scope !== 'time-album') return this.readChild(root, relativePath, scope)
 
     // The viewer, thumbnail and face analysis can request the same original at once.
     const key = JSON.stringify([root, relativePath])
     const pending = this.albumReads.get(key)
     if (pending) return pending
-    const read = this.readChild(root, relativePath)
+    const read = this.readChild(root, relativePath, scope)
     this.albumReads.set(key, read)
     try {
       return await read
@@ -399,9 +452,15 @@ export class WorkspaceService {
     }
   }
 
-  private async readChild(root: string, relativePath: string): Promise<string> {
+  private async readChild(root: string, relativePath: string, scope?: string): Promise<string> {
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(root, workspaceChild(root, relativePath))
+    }
     try {
       const fullPath = await workspaceChildForRead(root, relativePath)
+      if (scope === 'knowledge-base') {
+        await this.assertKbWorkspacePathAllowedAsync(root, fullPath)
+      }
       return await this.readContent(fullPath)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`文件不存在: ${relativePath}`)
@@ -411,6 +470,9 @@ export class WorkspaceService {
 
   public writeFile(scope: string, relativePath: string, content: string): { success: boolean; filePath: string } {
     const fullPath = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), fullPath)
+    }
     const parent = path.dirname(fullPath)
     if (!fs.existsSync(parent)) {
       fs.mkdirSync(parent, { recursive: true })
@@ -421,6 +483,9 @@ export class WorkspaceService {
 
   public deleteFile(scope: string, relativePath: string): boolean {
     const fullPath = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), fullPath)
+    }
     if (fs.existsSync(fullPath)) {
       const stat = fs.statSync(fullPath)
       if (stat.isDirectory()) {
@@ -435,6 +500,9 @@ export class WorkspaceService {
 
   public async trashFile(scope: string, relativePath: string): Promise<boolean> {
     const fullPath = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), fullPath)
+    }
     if (!fs.existsSync(fullPath)) return false
     await shell.trashItem(fullPath)
     return true
@@ -442,6 +510,9 @@ export class WorkspaceService {
 
   public showItemInFolder(scope: string, relativePath: string): boolean {
     const fullPath = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), fullPath)
+    }
     if (!fs.existsSync(fullPath)) {
       throw new Error(`文件不存在: ${relativePath}`)
     }
@@ -451,6 +522,9 @@ export class WorkspaceService {
 
   public async copyImage(scope: string, relativePath: string): Promise<boolean> {
     const fullPath = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), fullPath)
+    }
     if (!fs.existsSync(fullPath)) {
       throw new Error(`文件不存在: ${relativePath}`)
     }
@@ -465,6 +539,11 @@ export class WorkspaceService {
   public renameFile(scope: string, oldName: string, newName: string): boolean {
     const oldPath = this.resolveSafePath(scope, oldName)
     const newPath = this.resolveSafePath(scope, newName)
+    if (scope === 'knowledge-base') {
+      const baseDir = this.getDirectory(scope)
+      this.assertKbWorkspacePathAllowed(baseDir, oldPath)
+      this.assertKbWorkspacePathAllowed(baseDir, newPath)
+    }
     if (!fs.existsSync(oldPath)) {
       throw new Error(`原文件不存在: ${oldName}`)
     }
@@ -478,6 +557,9 @@ export class WorkspaceService {
 
   public createDirectory(scope: string, relativePath: string): { success: boolean; dirPath: string } {
     const fullPath = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), fullPath)
+    }
     if (fs.existsSync(fullPath)) {
       return { success: true, dirPath: fullPath }
     }
@@ -517,6 +599,10 @@ export class WorkspaceService {
   public saveSnapshot(
     scope: string, relativePath: string, content: string, type: 'auto' | 'milestone' = 'auto', label?: string
   ): Promise<WorkspaceSnapshotItem> {
+    const resolvedTarget = this.resolveSafePath(scope, relativePath)
+    if (scope === 'knowledge-base') {
+      this.assertKbWorkspacePathAllowed(this.getDirectory(scope), resolvedTarget)
+    }
     const historyDir = this.getHistoryDir(scope, relativePath)
     return this.inOrder(historyDir, () => this.saveSnapshotInOrder(scope,relativePath,content,type,label,historyDir))
   }

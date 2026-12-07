@@ -1,6 +1,7 @@
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'
 import type { KbSearchResponse } from './worker/search.ts'
+import type { KbDocumentRecord } from './worker/store.ts'
 import type {
   KbCoordinatorSearchParams,
   KbIndexProgress,
@@ -98,6 +99,11 @@ export class KbWorkerClient {
   /** Get current indexing progress snapshot from `kb-worker` (or cached status if halted). */
   public getStatus(): Promise<KbIndexProgress> {
     return this.core.getStatus()
+  }
+
+  /** Query indexed documents with `ai_status === 'pending'` from `kb-worker`. */
+  public listPendingDocuments(limit = 500): Promise<KbDocumentRecord[]> {
+    return this.core.listPendingDocuments(limit)
   }
 
   /** Reload embedding model configuration inside `kb-worker`. */

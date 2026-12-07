@@ -350,6 +350,10 @@ test('50-query Chinese recall@5 benchmark across fts-only, vector-only, and hybr
     )
 
     assert.ok(
+      ftsRecall >= 0.70,
+      `expected fts-only recall@5 >= 0.70, got ${ftsRecall.toFixed(3)} (${ftsHitsAt5}/50)`
+    )
+    assert.ok(
       hybridRecall >= 0.85,
       `expected hybrid recall@5 >= 0.85, got ${hybridRecall.toFixed(3)} (${hybridHitsAt5}/50)`
     )

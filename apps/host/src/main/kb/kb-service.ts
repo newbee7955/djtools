@@ -1,16 +1,13 @@
 import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, shell } from 'electron'
 import { execFile } from 'node:child_process'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
-  KB_ENTRY_TYPES,
-  KB_RESERVED_INBOX_SPACE,
-  type KbAiStatus,
   type KbConfig,
   type KbConfigPatch,
   type KbDirectorySelectionResult,
-  type KbEntryType,
+  type KbIndexStatus,
   type KbIngestResult,
   type KbJobRecord,
   type KbMetaFile,
@@ -37,13 +34,13 @@ import { WorkspaceService } from '../services/workspace-service.ts'
 import { CardWindowManager } from './card-window.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from './capture-core.ts'
 import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from './embedding-models.ts'
-import { parseEntryMarkdown } from './entry-writer.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
 import { KbJobManager } from './jobs.ts'
 import { initKbDirectory, KbConfigStore, validateSpaces } from './kb-config.ts'
 import { KbIngestPipeline } from './kb-ingest-pipeline.ts'
+import { collectPendingEntries } from './pending-entries.ts'
 import { syncContextMenuRegistry } from './shell-menu-core.ts'
-import { KbWorkerClient, type KbReloadModelParams } from './worker-client.ts'
+import { KbWorkerClient, type KbEmbeddingMode, type KbReloadModelParams } from './worker-client.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_DATA_URL_LENGTH = 48 * 1024 * 1024
@@ -168,27 +165,12 @@ function decodeImageDataUrl(dataUrl: string): Buffer {
   return png
 }
 
-const MAX_PENDING_ENTRIES = 500
-const MAX_PENDING_FILE_BYTES = 2 * 1024 * 1024
-const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp'])
-const VALID_AI_STATUSES = new Set<KbAiStatus>(['done', 'pending', 'skipped'])
-
 function toIngestResult(job: KbJobRecord): KbIngestResult {
   return {
     jobId: job.id,
     state: job.state,
     ...(job.writtenPath ? { writtenPath: job.writtenPath } : {})
   }
-}
-
-function buildPendingSnippet(body: string): string {
-  const withoutSummary = body.replace(/^>\s*\*\*摘要\*\*：.*$/gm, '')
-  const plain = withoutSummary
-    .replace(/^#{1,6}\s+.*$/gm, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return plain.slice(0, 160)
 }
 
 async function readKbMetaFile(rootDir: string): Promise<KbMetaFile | null> {
@@ -240,6 +222,8 @@ export class KbService {
   private recentConsentDeclines = new Map<string, number>()
   private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
   private activeEmbeddingKey: string | null = null
+  private workerEpoch = 0
+  private workerStartPromise: Promise<void> | null = null
 
   private constructor() {
     const userData = app.getPath('userData')
@@ -281,26 +265,39 @@ export class KbService {
     }
   }
 
-  private ensureWorkerClient(): KbWorkerClient {
+  private async disposeWorkerClient(): Promise<void> {
+    this.workerEpoch += 1
+    this.unsubscribeWorkerProgress?.()
+    this.unsubscribeWorkerProgress = null
+    this.activeEmbeddingKey = null
+    const client = this.workerClient
+    this.workerClient = null
+    if (client) {
+      await client.stop().catch(() => {})
+    }
+  }
+
+  private async ensureWorkerStarted(): Promise<KbWorkerClient> {
+    if (this.disposed) {
+      throw new Error('KbService is disposed')
+    }
     if (!this.workerClient) {
-      const client = new KbWorkerClient({
-        remoteEmbed: async ({ texts }) => {
-          const ai = await AiService.ready()
-          const result = await ai.embed(texts)
-          return result.vectors
-        }
-      })
-      this.unsubscribeWorkerProgress = client.onProgress((status) => {
-        this.emitProgress({ type: 'index', status })
-      })
-      this.workerClient = client
+      await this.startWorker()
+    }
+    if (!this.workerClient) {
+      throw new Error('kb-worker 尚未就绪')
     }
     return this.workerClient
   }
 
   private async resolveWorkerEmbeddingConfig(): Promise<{
     key: string
-    params: Required<Pick<KbReloadModelParams, 'modelsBaseDir' | 'embeddingMode' | 'embeddingModel' | 'dims'>>
+    params: {
+      modelsBaseDir: string
+      embeddingMode: KbEmbeddingMode
+      embeddingModel: string
+      dims?: number
+    }
   }> {
     const aiCore = this.aiCore ?? (await AiService.ready())
     const status = await aiCore.getStatus()
@@ -312,8 +309,7 @@ export class KbService {
           params: {
             modelsBaseDir: this.modelsBaseDir,
             embeddingMode: 'remote',
-            embeddingModel: provider.model,
-            dims: BGE_DIMS
+            embeddingModel: provider.model
           }
         }
       }
@@ -340,27 +336,73 @@ export class KbService {
 
   private async startWorker(): Promise<void> {
     if (this.disposed) return
-    const cfg = this.configStore.getConfig()
-    const meta = await readKbMetaFile(cfg.rootDir)
-    const { key, params } = await this.resolveWorkerEmbeddingConfig()
-    this.activeEmbeddingKey = key
-    const client = this.ensureWorkerClient()
-    await client.start({
-      rootDir: cfg.rootDir,
-      kbId: meta?.kbId ?? '',
-      modelsBaseDir: params.modelsBaseDir,
-      embeddingMode: params.embeddingMode,
-      embeddingModel: params.embeddingModel,
-      dims: params.dims
+    if (this.workerStartPromise) {
+      return this.workerStartPromise
+    }
+    const run = (async () => {
+      if (this.disposed || this.workerClient) return
+      const epoch = this.workerEpoch
+      const cfg = this.configStore.getConfig()
+      const meta = await readKbMetaFile(cfg.rootDir)
+      const { key, params } = await this.resolveWorkerEmbeddingConfig()
+      if (this.disposed || epoch !== this.workerEpoch) return
+
+      const client = new KbWorkerClient({
+        remoteEmbed: async ({ texts }) => {
+          const ai = await AiService.ready()
+          const result = await ai.embed(texts)
+          return result.vectors
+        }
+      })
+      const unsubscribe = client.onProgress((status) => {
+        this.emitProgress({ type: 'index', status })
+      })
+      try {
+        await client.start({
+          rootDir: cfg.rootDir,
+          kbId: meta?.kbId ?? '',
+          modelsBaseDir: params.modelsBaseDir,
+          embeddingMode: params.embeddingMode,
+          embeddingModel: params.embeddingModel,
+          ...(params.dims !== undefined ? { dims: params.dims } : {})
+        })
+        if (this.disposed || epoch !== this.workerEpoch) {
+          unsubscribe()
+          await client.dispose().catch(() => {})
+          return
+        }
+        this.workerClient = client
+        this.unsubscribeWorkerProgress = unsubscribe
+        this.activeEmbeddingKey = key
+      } catch (err) {
+        unsubscribe()
+        this.activeEmbeddingKey = null
+        await client.dispose().catch(() => {})
+        throw err
+      }
+    })().finally(() => {
+      if (this.workerStartPromise === run) {
+        this.workerStartPromise = null
+      }
     })
+
+    this.workerStartPromise = run
+    await run
   }
 
   private async syncWorkerEmbeddingModel(force = false): Promise<void> {
-    if (!this.workerClient || this.disposed) return
+    if (this.disposed) return
+    if (!this.workerClient) {
+      await this.startWorker()
+      return
+    }
     const { key, params } = await this.resolveWorkerEmbeddingConfig()
     if (!force && key === this.activeEmbeddingKey) return
-    this.activeEmbeddingKey = key
-    await this.workerClient.reloadModel(params)
+    const client = this.workerClient
+    await client.reloadModel(params as KbReloadModelParams)
+    if (this.workerClient === client && !this.disposed) {
+      this.activeEmbeddingKey = key
+    }
   }
 
   private buildPipeline(aiCore: AiServiceCore): KbIngestPipeline {
@@ -741,7 +783,8 @@ export class KbService {
   public async search(request: KbSearchRequest): Promise<KbSearchResponse> {
     await this.ensureInitialized()
     await this.syncWorkerEmbeddingModel(false).catch(() => {})
-    return this.ensureWorkerClient().search({
+    const client = await this.ensureWorkerStarted()
+    return client.search({
       query: request.query,
       filters: request.filters,
       limit: request.limit
@@ -750,9 +793,27 @@ export class KbService {
 
   public async getStatus(): Promise<KbStatusResponse> {
     await this.ensureInitialized()
-    await this.syncWorkerEmbeddingModel(false).catch(() => {})
+    let workerError: string | undefined
+    try {
+      await this.syncWorkerEmbeddingModel(false)
+    } catch (err) {
+      workerError = err instanceof Error ? err.message : String(err)
+    }
     const config = this.configStore.getConfig()
-    const index = await this.ensureWorkerClient().getStatus()
+    const index: KbIndexStatus = this.workerClient
+      ? await this.workerClient.getStatus()
+      : {
+          state: workerError ? 'error' : 'idle',
+          processed: 0,
+          total: 0,
+          queued: 0,
+          modelReady: false,
+          needsRebuild: false,
+          docCount: 0,
+          chunkCount: 0,
+          vectorCount: 0,
+          ...(workerError ? { error: workerError } : {})
+        }
     const model = await this.modelManager.getStatus()
     const aiCore = this.aiCore ?? (await AiService.ready())
     const aiStatus = await aiCore.getStatus()
@@ -803,18 +864,13 @@ export class KbService {
   }
 
   private async switchRootDirectory(rootDir: string, spacesOverride?: KbSpaceConfig[]): Promise<void> {
-    if (spacesOverride && spacesOverride.length > 0) {
-      await this.configStore.updateConfig({ spaces: spacesOverride })
-    }
-    await this.configStore.setRootDirectory(rootDir)
+    await this.configStore.setRootDirectory(rootDir, spacesOverride)
     WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
     const aiCore = this.aiCore ?? (await AiService.ready())
     this.aiCore = aiCore
     this.pipeline = this.buildPipeline(aiCore)
 
-    if (this.workerClient) {
-      await this.workerClient.stop().catch(() => {})
-    }
+    await this.disposeWorkerClient()
     await this.startWorker()
   }
 
@@ -890,118 +946,13 @@ export class KbService {
   public async listPendingEntries(): Promise<KbPendingEntry[]> {
     await this.ensureInitialized()
     const cfg = this.configStore.getConfig()
-    const entries: Array<KbPendingEntry & { sortMs: number }> = []
-
-    const walk = async (absDir: string, relDir: string): Promise<void> => {
-      let dirEntries
-      try {
-        dirEntries = await readdir(absDir, { withFileTypes: true })
-      } catch {
-        return
-      }
-      for (const ent of dirEntries) {
-        if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue
-        if (relDir === '' && /^assets$/i.test(ent.name)) continue
-
-        const absPath = join(absDir, ent.name)
-        const relPath = relDir ? `${relDir}/${ent.name}` : ent.name
-
-        let st
-        try {
-          st = await lstat(absPath)
-        } catch {
-          continue
-        }
-        if (st.isSymbolicLink()) continue
-
-        if (st.isDirectory()) {
-          await walk(absPath, relPath)
-        } else if (st.isFile() && ent.name.toLowerCase().endsWith('.md') && st.size <= MAX_PENDING_FILE_BYTES) {
-          try {
-            const markdown = await readFile(absPath, 'utf8')
-            const { frontMatter, body } = parseEntryMarkdown(markdown)
-            const aiObj =
-              frontMatter.ai && typeof frontMatter.ai === 'object' && !Array.isArray(frontMatter.ai)
-                ? (frontMatter.ai as Record<string, unknown>)
-                : {}
-            const rawAiStatus = typeof aiObj.status === 'string' ? aiObj.status : ''
-            const aiStatus: KbAiStatus = VALID_AI_STATUSES.has(rawAiStatus as KbAiStatus)
-              ? (rawAiStatus as KbAiStatus)
-              : 'pending'
-            const inInbox = relPath.startsWith(`${KB_RESERVED_INBOX_SPACE}/`)
-            if (!inInbox && aiStatus !== 'pending') continue
-
-            const relParts = relPath.split('/')
-            const fileStem = ent.name.replace(/\.md$/i, '')
-            const title =
-              typeof frontMatter.title === 'string' && frontMatter.title.trim()
-                ? frontMatter.title.trim()
-                : fileStem
-            const space =
-              typeof frontMatter.space === 'string' && frontMatter.space.trim()
-                ? frontMatter.space.trim()
-                : relParts[0] || KB_RESERVED_INBOX_SPACE
-            const category =
-              typeof frontMatter.category === 'string'
-                ? frontMatter.category.trim()
-                : relParts.length > 2
-                  ? relParts.slice(1, -1).join('/')
-                  : ''
-            const rawType = typeof frontMatter.type === 'string' ? frontMatter.type : ''
-            const type: KbEntryType = (KB_ENTRY_TYPES as readonly string[]).includes(rawType)
-              ? (rawType as KbEntryType)
-              : 'knowledge'
-            const tags = Array.isArray(frontMatter.tags)
-              ? frontMatter.tags.map((t) => String(t).trim()).filter(Boolean)
-              : []
-            const privacy: KbPrivacy = frontMatter.privacy === 'private' ? 'private' : 'normal'
-            const sourceObj =
-              frontMatter.source && typeof frontMatter.source === 'object' && !Array.isArray(frontMatter.source)
-                ? (frontMatter.source as Record<string, unknown>)
-                : {}
-            const rawSourceType = typeof sourceObj.type === 'string' ? sourceObj.type : ''
-            const sourceType: KbSourceType = VALID_SOURCE_TYPES.has(rawSourceType as KbSourceType)
-              ? (rawSourceType as KbSourceType)
-              : 'file'
-            const aiReason = typeof aiObj.reason === 'string' && aiObj.reason.trim() ? aiObj.reason.trim() : undefined
-            const capturedAt =
-              typeof frontMatter.capturedAt === 'string' && frontMatter.capturedAt.trim()
-                ? frontMatter.capturedAt.trim()
-                : new Date(st.mtimeMs).toISOString()
-            const updatedAt =
-              typeof frontMatter.updatedAt === 'string' && frontMatter.updatedAt.trim()
-                ? frontMatter.updatedAt.trim()
-                : new Date(st.mtimeMs).toISOString()
-            const parsedTime = Date.parse(capturedAt)
-            const sortMs = Number.isNaN(parsedTime) ? st.mtimeMs : parsedTime
-            const snippet = buildPendingSnippet(body)
-
-            entries.push({
-              relativePath: relPath,
-              title,
-              space,
-              category,
-              type,
-              tags,
-              privacy,
-              sourceType,
-              aiStatus,
-              ...(aiReason ? { aiReason } : {}),
-              capturedAt,
-              updatedAt,
-              ...(snippet ? { snippet } : {}),
-              sortMs
-            })
-          } catch {
-            // Skip unreadable entry
-          }
-        }
-      }
-    }
-
-    await walk(cfg.rootDir, '')
-    entries.sort((a, b) => b.sortMs - a.sortMs)
-    return entries.slice(0, MAX_PENDING_ENTRIES).map(({ sortMs: _sortMs, ...rest }) => rest)
+    const indexedPending = this.workerClient
+      ? await this.workerClient.listPendingDocuments().catch(() => [])
+      : []
+    return collectPendingEntries({
+      rootDir: cfg.rootDir,
+      indexedPendingPaths: indexedPending.map((doc) => doc.path)
+    })
   }
 
   public async reprocessEntry(relativePath: string): Promise<KbReprocessResult> {
@@ -1035,17 +986,20 @@ export class KbService {
   public async rebuildIndex(): Promise<void> {
     await this.ensureInitialized()
     await this.syncWorkerEmbeddingModel(false).catch(() => {})
-    await this.ensureWorkerClient().rebuildAll()
+    const client = await this.ensureWorkerStarted()
+    await client.rebuildAll()
   }
 
   public async pauseIndex(): Promise<void> {
     await this.ensureInitialized()
-    await this.ensureWorkerClient().pause()
+    const client = await this.ensureWorkerStarted()
+    await client.pause()
   }
 
   public async resumeIndex(): Promise<void> {
     await this.ensureInitialized()
-    await this.ensureWorkerClient().resume()
+    const client = await this.ensureWorkerStarted()
+    await client.resume()
   }
 
   public async downloadModel(): Promise<KbModelStatus> {
@@ -1092,6 +1046,7 @@ export class KbService {
 
   public dispose(): void {
     this.disposed = true
+    this.workerEpoch += 1
     this.unregisterShortcuts()
     this.argBatcher?.dispose()
     this.argBatcher = null
@@ -1099,6 +1054,7 @@ export class KbService {
     this.modelManager.cancel()
     this.unsubscribeWorkerProgress?.()
     this.unsubscribeWorkerProgress = null
+    this.activeEmbeddingKey = null
     if (this.workerClient) {
       const client = this.workerClient
       this.workerClient = null

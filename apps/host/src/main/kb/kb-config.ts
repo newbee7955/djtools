@@ -266,10 +266,13 @@ export class KbConfigStore {
     })
   }
 
-  public async setRootDirectory(rootDir: string): Promise<KbConfig> {
+  public async setRootDirectory(rootDir: string, spacesOverride?: KbSpaceConfig[]): Promise<KbConfig> {
     return this.serializeWrite(async () => {
       await this.init()
-      const next = this.buildNextConfig({ rootDir })
+      const next = this.buildNextConfig({
+        rootDir,
+        ...(spacesOverride !== undefined ? { spaces: spacesOverride } : {})
+      })
       await initKbDirectory(next.rootDir, next.spaces)
       return this.persistAndApply(next)
     })

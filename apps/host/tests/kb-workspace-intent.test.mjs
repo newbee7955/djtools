@@ -44,7 +44,7 @@ async function createWorkspaceServiceFixture(t) {
       getAppPath: () => home,
       isPackaged: false
     },
-    shell: { openPath: async () => '' },
+    shell: { openPath: async () => '', trashItem: async () => {}, showItemInFolder: () => {} },
     dialog: {},
     nativeImage: {}
   }
@@ -127,6 +127,54 @@ test('WorkspaceService supports knowledge-base scope, dynamic resolver, read-onl
   await mkdir(secondRoot, { recursive: true })
   activeKbRoot = secondRoot
   assert.equal(service.getDirectory('knowledge-base'), secondRoot)
+})
+
+test('WorkspaceService rejects .kb/, top-level assets/, and dot-prefixed paths across all operations under knowledge-base scope', async (t) => {
+  const { home, service } = await createWorkspaceServiceFixture(t)
+  const kbRoot = join(home, 'kb-guard-root')
+  await mkdir(join(kbRoot, '.kb'), { recursive: true })
+  await mkdir(join(kbRoot, 'assets'), { recursive: true })
+  await mkdir(join(kbRoot, '开发', '.kb'), { recursive: true })
+  await mkdir(join(kbRoot, '.hidden'), { recursive: true })
+  await writeFile(join(kbRoot, '.kb', 'index.sqlite'), 'sqlite', 'utf8')
+  await writeFile(join(kbRoot, '.kb', 'kb.json'), '{}', 'utf8')
+  await writeFile(join(kbRoot, 'assets', 'img.png'), 'png', 'utf8')
+  await writeFile(join(kbRoot, '开发', '.kb', 'nested.json'), '{}', 'utf8')
+  await writeFile(join(kbRoot, '.hidden', 'secret.md'), '# secret', 'utf8')
+  await writeFile(join(kbRoot, 'valid.md'), '# Valid', 'utf8')
+
+  service.setScopeResolver('knowledge-base', () => kbRoot)
+
+  // Normal KB document read/write works
+  assert.equal(await service.readFile('knowledge-base', 'valid.md'), '# Valid')
+
+  const forbiddenTargets = [
+    '.kb/index.sqlite',
+    '.kb/kb.json',
+    'assets/img.png',
+    'Assets/img.png',
+    '开发/.kb/nested.json',
+    '.hidden/secret.md'
+  ]
+
+  for (const rel of forbiddenTargets) {
+    await assert.rejects(service.readFile('knowledge-base', rel), /禁止访问/, `readFile should reject ${rel}`)
+    assert.throws(() => service.writeFile('knowledge-base', rel, 'evil'), /禁止访问/, `writeFile should reject ${rel}`)
+    assert.throws(() => service.deleteFile('knowledge-base', rel), /禁止访问/, `deleteFile should reject ${rel}`)
+    await assert.rejects(service.trashFile('knowledge-base', rel), /禁止访问/, `trashFile should reject ${rel}`)
+    assert.throws(() => service.renameFile('knowledge-base', rel, 'escaped.md'), /禁止访问/, `renameFile(old) should reject ${rel}`)
+    assert.throws(() => service.renameFile('knowledge-base', 'valid.md', rel), /禁止访问/, `renameFile(new) should reject ${rel}`)
+    assert.throws(() => service.createDirectory('knowledge-base', rel), /禁止访问/, `createDirectory should reject ${rel}`)
+    assert.throws(() => service.showItemInFolder('knowledge-base', rel), /禁止访问/, `showItemInFolder should reject ${rel}`)
+    await assert.rejects(service.copyImage('knowledge-base', rel), /禁止访问/, `copyImage should reject ${rel}`)
+    assert.throws(() => service.saveSnapshot('knowledge-base', rel, 'snap'), /禁止访问/, `saveSnapshot should reject ${rel}`)
+  }
+
+  // Non-existent paths inside .kb/ or assets/ are also rejected
+  await assert.rejects(service.readFile('knowledge-base', '.kb/missing.sqlite'), /禁止访问/)
+  await assert.rejects(service.readFile('knowledge-base', 'assets/missing.png'), /禁止访问/)
+  assert.throws(() => service.createDirectory('knowledge-base', '.kb/newdir'), /禁止访问/)
+  assert.throws(() => service.createDirectory('knowledge-base', 'assets/2026'), /禁止访问/)
 })
 
 test('PluginIntentQueue buffers intents until plugin frame finishes loading, then flushes once', async () => {

@@ -43,6 +43,37 @@ interface Section {
   lines: string[]
 }
 
+function isFenceLine(trimmed: string): boolean {
+  return /^`{3,}/.test(trimmed)
+}
+
+function isSingleLineFence(trimmed: string): boolean {
+  const m = trimmed.match(/^(`{3,})(.*)$/)
+  if (!m) return false
+  const fence = m[1]
+  const rest = m[2].trimEnd()
+  return rest.length >= fence.length && rest.endsWith(fence)
+}
+
+function truncateToMaxTokens(text: string, maxTokens: number): string {
+  const trimmed = text.trim()
+  if (!trimmed || maxTokens <= 0) return ''
+  if (estimateTokens(trimmed) <= maxTokens) return trimmed
+  let lo = 1
+  let hi = trimmed.length
+  let best = 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (estimateTokens(trimmed.slice(0, mid)) <= maxTokens) {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return trimmed.slice(0, best).trimEnd()
+}
+
 function splitByHeadings(body: string): Section[] {
   const lines = body.split(/\r?\n/)
   const sections: Section[] = []
@@ -51,7 +82,11 @@ function splitByHeadings(body: string): Section[] {
 
   for (const line of lines) {
     const trimmed = line.trim()
-    if (/^```/.test(trimmed)) {
+    if (isFenceLine(trimmed)) {
+      if (!inFence && isSingleLineFence(trimmed)) {
+        current.lines.push(line)
+        continue
+      }
       inFence = !inFence
       current.lines.push(line)
       continue
@@ -90,12 +125,17 @@ function splitSectionBlocks(lines: string[]): Block[] {
       continue
     }
     // Fenced code block
-    if (/^```/.test(trimmed)) {
+    if (isFenceLine(trimmed)) {
+      if (isSingleLineFence(trimmed)) {
+        blocks.push({ kind: 'code', text: line })
+        i += 1
+        continue
+      }
       const buf = [line]
       i += 1
       while (i < lines.length) {
         buf.push(lines[i])
-        if (/^```/.test(lines[i].trim())) {
+        if (isFenceLine(lines[i].trim())) {
           i += 1
           break
         }
@@ -232,7 +272,7 @@ export function chunkMarkdownEntry(input: ChunkMarkdownInput): ChunkItem[] {
       if (snippet && snippet !== '无') summaryLines.push(`${sec.heading}：${snippet}`)
     }
   }
-  const summaryText = summaryLines.join('\n').trim()
+  const summaryText = truncateToMaxTokens(summaryLines.join('\n').trim(), maxTokens)
   if (summaryText) {
     const embedText = `${makeContextPrefix('摘要')}\n${summaryText}`
     chunks.push({

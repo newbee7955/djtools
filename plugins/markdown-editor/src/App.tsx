@@ -189,7 +189,8 @@ export default function App(): JSX.Element {
 
         if (fileItems.length === 0 && !targetSubDir && targetScope === 'markdown-editor' && !preferredDocId) {
           // 首次启动，若本地缓存有旧笔记或默认文档，自动无损平滑迁移写入磁盘
-          const initialDocs = docs.length > 0 ? docs : DEFAULT_DOCS
+          const markdownDocs = docs.filter((d) => (d.scope ?? 'markdown-editor') === 'markdown-editor')
+          const initialDocs = markdownDocs.length > 0 ? markdownDocs : DEFAULT_DOCS
           for (const d of initialDocs) {
             const fName = `${(d.title || '未命名文档').replace(/[\\/:*?"<>|]/g, '_')}.md`
             await sdk.workspace.writeFile(fName, d.content, targetScope)

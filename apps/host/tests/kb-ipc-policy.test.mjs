@@ -163,6 +163,9 @@ test('plugin:kb:search validates query, limit, and metadata filters strictly', (
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { tags: 'react' } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { tags: [123] } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { dateFrom: 'not-a-date' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { dateFrom: '' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { dateFrom: '   ' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { dateTo: '   ' } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { dateTo: 12345 } }]))
 })
 

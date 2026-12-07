@@ -62,6 +62,14 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
   const [searchError, setSearchError] = useState<string | null>(null)
 
   const latestSeqRef = useRef(0)
+  const debounceRef = useRef<number | null>(null)
+
+  const clearDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+  }, [])
 
   const activeFilters = useMemo<KbSearchFilters | undefined>(() => {
     const filters: KbSearchFilters = {}
@@ -116,17 +124,19 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
   )
 
   useEffect(() => {
+    clearDebounce()
     if (!query.trim()) {
       latestSeqRef.current += 1
       setResponse(null)
       setSearchError(null)
       return
     }
-    const timer = window.setTimeout(() => {
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null
       void executeSearch(query, activeFilters)
     }, 280)
-    return () => window.clearTimeout(timer)
-  }, [query, activeFilters, executeSearch])
+    return () => clearDebounce()
+  }, [query, activeFilters, executeSearch, clearDebounce])
 
   const handleResetFilters = () => {
     setSpace('')
@@ -145,6 +155,13 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
   }, [status])
 
   const showFtsDegradationNotice = Boolean(status && !status.index.modelReady)
+  const isRemoteMode = status?.embeddingMode === 'remote'
+  const ftsBannerBody = isRemoteMode
+    ? status?.remoteEmbeddingConfigured
+      ? '远程 Embedding 模型暂未就绪或向量索引尚未完成，暂不支持语义召回，关键词检索仍可正常使用。'
+      : '尚未配置远程 Embedding 模型，语义混合检索暂未启用，关键词检索仍可正常使用。'
+    : '本地向量模型 bge-base-zh-v1.5 尚未就绪，暂不支持语义召回，关键词检索仍可正常使用。'
+  const ftsBannerActionLabel = isRemoteMode ? '前往设置检查模型配置' : '前往设置下载 bge-base-zh-v1.5'
   const hasAnyFilter = Boolean(activeFilters)
 
   return (
@@ -154,12 +171,10 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
         <div className="kb-banner kb-banner-warn">
           <div>
             <strong>当前处于纯中文全文检索模式（FTS-only）：</strong>
-            {status?.embeddingMode === 'remote' && !status.remoteEmbeddingConfigured
-              ? '尚未配置远程 Embedding 模型，语义混合检索暂未启用。'
-              : '本地向量模型 bge-base-zh-v1.5 尚未就绪，暂不支持语义召回，关键词检索仍可正常使用。'}
+            {ftsBannerBody}
           </div>
           <button className="kb-btn kb-btn-sm kb-btn-warn" onClick={onGoSettings}>
-            前往设置下载 bge-base-zh-v1.5
+            {ftsBannerActionLabel}
           </button>
         </div>
       )}
@@ -175,6 +190,7 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
+                clearDebounce()
                 void executeSearch(query, activeFilters)
               }
             }}
@@ -183,6 +199,7 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
             <button
               className="kb-btn"
               onClick={() => {
+                clearDebounce()
                 setQuery('')
                 setResponse(null)
               }}
@@ -193,7 +210,10 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
           <button
             className="kb-btn kb-btn-primary"
             disabled={!query.trim() || searching}
-            onClick={() => void executeSearch(query, activeFilters)}
+            onClick={() => {
+              clearDebounce()
+              void executeSearch(query, activeFilters)
+            }}
           >
             {searching ? '检索中…' : '搜索'}
           </button>

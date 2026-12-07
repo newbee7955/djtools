@@ -236,11 +236,17 @@ export class EmbeddingModelManager {
     this.lastError = undefined
     const promise = this.runDownload(controller.signal)
       .catch((err) => {
-        const message = controller.signal.aborted
-          ? '模型下载已取消'
-          : err instanceof Error
-            ? err.message
-            : String(err)
+        if (controller.signal.aborted) {
+          this.lastError = undefined
+          this.emitProgress({
+            state: 'idle',
+            progress: 0,
+            downloadedBytes: 0,
+            totalBytes: this.currentStatus?.totalBytes ?? 0
+          })
+          throw err instanceof Error ? err : new Error('模型下载已取消')
+        }
+        const message = err instanceof Error ? err.message : String(err)
         this.lastError = message
         this.emitProgress({
           state: 'error',
@@ -271,6 +277,7 @@ export class EmbeddingModelManager {
     await mkdir(this.getModelDir(), { recursive: true })
 
     const knownTotals = new Map<string, number>()
+    const readyAssets = new Set<string>()
     let completedBytes = 0
     let completedCount = 0
 
@@ -282,6 +289,7 @@ export class EmbeddingModelManager {
         const stat = await statSafe(this.targetPath(asset))
         const size = stat?.size ?? asset.expectedBytes ?? 0
         knownTotals.set(asset.relPath, size)
+        readyAssets.add(asset.relPath)
         completedBytes += size
         completedCount += 1
       }
@@ -303,9 +311,19 @@ export class EmbeddingModelManager {
       return
     }
 
+    const firstPending = this.assets.find((a) => !readyAssets.has(a.relPath))
+    const initialTotal = computeTotalBytes()
+    this.emitProgress({
+      state: 'downloading',
+      progress: initialTotal > 0 ? Math.min(0.99, completedBytes / initialTotal) : 0,
+      downloadedBytes: completedBytes,
+      totalBytes: initialTotal,
+      ...(firstPending ? { currentFile: firstPending.relPath } : {})
+    })
+
     for (const asset of this.assets) {
       signal.throwIfAborted()
-      if (await this.isAssetReady(asset)) continue
+      if (readyAssets.has(asset.relPath) || (await this.isAssetReady(asset))) continue
 
       const urls = asset.urls ?? defaultAssetUrls(asset.relPath)
       let lastErr: unknown

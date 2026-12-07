@@ -33,7 +33,7 @@ const HOST_EMBED_TIMEOUT_MS = 60_000
  */
 class HostBridgedEmbedder implements EmbedderLike {
   public readonly modelId: string
-  public readonly dims: number
+  public dims: number
 
   private readonly port: WorkerPortLike
   private readonly pending = new Map<string, PendingHostEmbed>()
@@ -43,6 +43,12 @@ class HostBridgedEmbedder implements EmbedderLike {
     this.port = port
     this.modelId = modelId
     this.dims = dims
+  }
+
+  public syncDims(dims: number): void {
+    if (dims > 0 && this.dims <= 0) {
+      this.dims = dims
+    }
   }
 
   public handleReply(reply: KbHostEmbedReply): void {
@@ -64,6 +70,22 @@ class HostBridgedEmbedder implements EmbedderLike {
       const f32 = vec instanceof Float32Array ? new Float32Array(vec) : Float32Array.from(vec)
       return l2Normalize(f32)
     })
+    if (normalized.length > 0) {
+      const vecDims = normalized[0].length
+      if (vecDims <= 0) {
+        entry.reject(new Error('Host embed returned empty vector'))
+        return
+      }
+      for (let i = 1; i < normalized.length; i += 1) {
+        if (normalized[i].length !== vecDims) {
+          entry.reject(new Error(`Host embed dimension mismatch: ${normalized[i].length} vs ${vecDims}`))
+          return
+        }
+      }
+      if (this.dims <= 0 || this.dims !== vecDims) {
+        this.dims = vecDims
+      }
+    }
     entry.resolve(normalized)
   }
 
@@ -184,7 +206,7 @@ export class KbWorkerRuntime {
       const bridge = new HostBridgedEmbedder(
         this.port,
         params.embeddingModel ?? 'remote',
-        params.dims ?? BGE_DIMS
+        params.dims ?? 0
       )
       this.bridgedEmbedder = bridge
       return bridge
@@ -313,14 +335,24 @@ export class KbWorkerRuntime {
         return this.coordinator.getStatus()
       }
 
+      case 'list-pending': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as { limit?: number }
+        return coordinator.listPendingDocuments(params.limit)
+      }
+
       case 'reload-model': {
         const coordinator = this.requireCoordinator()
         const params = (rawParams ?? {}) as KbReloadModelParams
+        const nextMode = params.embeddingMode ?? this.lastInitParams?.embeddingMode
+        const nextModel = params.embeddingModel ?? this.lastInitParams?.embeddingModel
+        const sameTarget =
+          nextMode === this.lastInitParams?.embeddingMode && nextModel === this.lastInitParams?.embeddingModel
         const merged = {
           modelsBaseDir: params.modelsBaseDir ?? this.lastInitParams?.modelsBaseDir,
-          embeddingMode: params.embeddingMode ?? this.lastInitParams?.embeddingMode,
-          embeddingModel: params.embeddingModel ?? this.lastInitParams?.embeddingModel,
-          dims: params.dims ?? this.lastInitParams?.dims
+          embeddingMode: nextMode,
+          embeddingModel: nextModel,
+          dims: params.dims !== undefined ? params.dims : sameTarget ? this.lastInitParams?.dims : undefined
         }
         if (this.lastInitParams) {
           this.lastInitParams = { ...this.lastInitParams, ...merged }

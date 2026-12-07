@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_ATTACHMENT_BYTES
 } from '../src/shared/kb.ts'
 import { KbConfigStore, initKbDirectory, validateSpaces } from '../src/main/kb/kb-config.ts'
+import { collectPendingEntries } from '../src/main/kb/pending-entries.ts'
 
 test('initKbDirectory creates spaces, inbox, assets, .kb subdirs, kb.json, and .gitignore entry', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dj-kb-init-'))
@@ -170,6 +171,86 @@ test('KbConfigStore keeps safe defaults when config file is corrupt or has inval
     assert.deepEqual(
       storeInvalidSpaces.getConfig().spaces.map((s) => s.name),
       ['开发', '工作', '生活']
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('KbConfigStore.setRootDirectory applies spacesOverride atomically on new root without mutating old config on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-switch-atomic-'))
+  try {
+    const configPath = join(dir, 'kb-config.json')
+    const oldRoot = join(dir, 'kb-old')
+    const store = new KbConfigStore({ configPath, defaultRootDir: oldRoot })
+    await store.init()
+    await initKbDirectory(oldRoot, store.getConfig().spaces)
+
+    // Failing switch with spacesOverride must NOT mutate existing spaces
+    const blockingFile = join(dir, 'blocked-target')
+    writeFileSync(blockingFile, 'file', 'utf8')
+    await assert.rejects(
+      store.setRootDirectory(blockingFile, [{ name: '研究', defaultPrivacy: 'private' }])
+    )
+    assert.equal(store.getConfig().rootDir, oldRoot)
+    assert.deepEqual(
+      store.getConfig().spaces.map((s) => s.name),
+      ['开发', '工作', '生活']
+    )
+
+    // Successful switch applies spacesOverride ONLY to newRoot (never creates old spaces inside newRoot)
+    const newRoot = join(dir, 'kb-new')
+    const updated = await store.setRootDirectory(newRoot, [{ name: '研究', defaultPrivacy: 'private' }])
+    assert.equal(updated.rootDir, newRoot)
+    assert.deepEqual(updated.spaces, [{ name: '研究', defaultPrivacy: 'private' }])
+    assert.equal(existsSync(join(newRoot, '研究')), true)
+    assert.equal(existsSync(join(newRoot, '开发')), false)
+    assert.equal(existsSync(join(newRoot, '工作')), false)
+    assert.equal(existsSync(join(newRoot, '生活')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('collectPendingEntries scans only 收件箱/ plus SQLite-reported pending paths instead of walking entire vault', async () => {
+  const { mkdirSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-pending-opt-'))
+  try {
+    const root = join(dir, 'kb')
+    mkdirSync(join(root, KB_RESERVED_INBOX_SPACE), { recursive: true })
+    mkdirSync(join(root, '开发'), { recursive: true })
+
+    writeFileSync(
+      join(root, KB_RESERVED_INBOX_SPACE, 'inbox-note.md'),
+      '---\ntitle: 收件箱待整理\nspace: 收件箱\nai:\n  status: pending\n---\n\n> **摘要**：收件箱正文\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(root, '开发', 'vault-pending.md'),
+      '---\ntitle: 开发空间待处理\nspace: 开发\nai:\n  status: pending\n---\n\n> **摘要**：通过索引查出\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(root, '开发', 'vault-done.md'),
+      '---\ntitle: 已完成条目\nspace: 开发\nai:\n  status: done\n---\n\n> **摘要**：不应出现在待整理列表\n',
+      'utf8'
+    )
+
+    // Without indexedPendingPaths, 开发/ is NOT walked at all
+    const inboxOnly = await collectPendingEntries({ rootDir: root })
+    assert.deepEqual(
+      inboxOnly.map((e) => e.relativePath),
+      [`${KB_RESERVED_INBOX_SPACE}/inbox-note.md`]
+    )
+
+    // With indexedPendingPaths from SQLite, non-inbox pending entries are included while done/stale entries are filtered
+    const combined = await collectPendingEntries({
+      rootDir: root,
+      indexedPendingPaths: ['开发/vault-pending.md', '开发/vault-done.md', '.kb/ignored.md', '开发/missing.md']
+    })
+    assert.deepEqual(
+      combined.map((e) => e.relativePath).sort(),
+      [`${KB_RESERVED_INBOX_SPACE}/inbox-note.md`, '开发/vault-pending.md'].sort()
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })

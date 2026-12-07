@@ -8,6 +8,7 @@ const DEFAULT_BATCH_SIZE = 32
 export interface EmbedderLike {
   readonly modelId: string
   readonly dims: number
+  syncDims?(dims: number): void
   embedDocuments(texts: string[]): Promise<Float32Array[]>
   embedQuery(query: string): Promise<Float32Array>
   dispose(): Promise<void>
@@ -122,9 +123,9 @@ export class LocalBgeEmbedder implements EmbedderLike {
 
   private extractNormalizedRows(output: FeatureExtractionOutputLike, count: number): Float32Array[] {
     const expectedLen = count * this.dims
-    if (!output?.data || output.data.length < expectedLen) {
+    if (!output?.data || output.data.length !== expectedLen) {
       const actual = output?.data?.length ?? 0
-      throw new Error(`Embedding 输出维度异常：期望至少 ${expectedLen}，实际 ${actual}`)
+      throw new Error(`Embedding 输出维度异常：期望 ${expectedLen}，实际 ${actual}`)
     }
 
     const rows: Float32Array[] = []
@@ -148,14 +149,21 @@ export class LocalBgeEmbedder implements EmbedderLike {
   async embedDocuments(texts: string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return []
 
+    const callGeneration = this.generation
     this.inFlight += 1
     this.clearIdleTimer()
     try {
       const runner = await this.ensureRunner()
       const vectors: Float32Array[] = []
       for (let i = 0; i < texts.length; i += this.batchSize) {
+        if (this.generation !== callGeneration) {
+          throw new Error('Embedder disposed during embedding')
+        }
         const batch = texts.slice(i, i + this.batchSize)
         const output = await runner(batch, { pooling: 'cls', normalize: true })
+        if (this.generation !== callGeneration) {
+          throw new Error('Embedder disposed during embedding')
+        }
         vectors.push(...this.extractNormalizedRows(output, batch.length))
       }
       return vectors
@@ -167,12 +175,16 @@ export class LocalBgeEmbedder implements EmbedderLike {
 
   /** Embed a search query with BGE retrieval prefix, returning an L2-normalized 768-dim vector. */
   async embedQuery(query: string): Promise<Float32Array> {
+    const callGeneration = this.generation
     this.inFlight += 1
     this.clearIdleTimer()
     try {
       const runner = await this.ensureRunner()
       const prefixed = `${BGE_QUERY_PREFIX}${query}`
       const output = await runner(prefixed, { pooling: 'cls', normalize: true })
+      if (this.generation !== callGeneration) {
+        throw new Error('Embedder disposed during embedding')
+      }
       return this.extractNormalizedRows(output, 1)[0]
     } finally {
       this.inFlight -= 1

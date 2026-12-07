@@ -11,7 +11,7 @@ import {
   KB_CHUNKER_VERSION,
   KbIndexStore
 } from '../src/main/kb/worker/store.ts'
-import { hybridSearch } from '../src/main/kb/worker/search.ts'
+import { hybridSearch, selectTopVectorCandidates } from '../src/main/kb/worker/search.ts'
 
 function makeNormalizedVec(dims, seed, accentIdx = -1, accentWeight = 0) {
   const arr = new Float32Array(dims)
@@ -528,6 +528,77 @@ test('hybridSearch combines vector + FTS via RRF (k=60), penalizes superseded 0.
     })
     assert.equal(emptyRes.mode, 'fts-only')
     assert.deepEqual(emptyRes.hits, [])
+
+    // 9. Whitespace-only dateFrom/dateTo bounds are ignored; queryVector undefined falls back safely; selectTopVectorCandidates guards topK/NaN
+    const blankDates = hybridSearch(store, cache, {
+      query: '并发渲染',
+      queryVector: undefined,
+      filters: { dateFrom: '   ', dateTo: '  ' }
+    })
+    assert.equal(blankDates.mode, 'fts-only')
+    assert.ok(blankDates.hits.length >= 1)
+
+    assert.deepEqual(selectTopVectorCandidates(queryVec, cache, 0), [])
+    assert.deepEqual(selectTopVectorCandidates(queryVec, cache, -5), [])
+    assert.deepEqual(selectTopVectorCandidates(queryVec, cache, Number.NaN), [])
+    const nanCache = {
+      chunkIds: new Int32Array([1, 2]),
+      docIds: new Int32Array([1, 2]),
+      scales: new Float32Array([Number.NaN, 1]),
+      matrix: new Int8Array(32).fill(1),
+      dims: 16,
+      count: 2
+    }
+    const nanSafe = selectTopVectorCandidates(queryVec, nanCache, 1)
+    assert.equal(nanSafe.length, 1)
+    assert.equal(nanSafe[0].chunkId, 2)
+  } finally {
+    store?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('KbIndexStore batches getDocumentsByIds and getChunksByIds over >500 IDs cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-batch-in-'))
+  let store
+  try {
+    store = new KbIndexStore(join(dir, '.kb', 'index.sqlite'))
+    store.open({ embeddingModel: 'bge-base-zh-v1.5', dims: 16, kbId: 'kb-batch' })
+
+    const docIds = []
+    for (let i = 0; i < 620; i += 1) {
+      const id = store.upsertDocument({
+        path: `开发/doc-${i}.md`,
+        contentHash: `h-${i}`,
+        mtime: 1000 + i,
+        size: 50,
+        title: `Doc ${i}`,
+        space: '开发',
+        category: '',
+        type: 'knowledge',
+        tags: [],
+        privacy: 'normal',
+        status: 'active',
+        supersedes: [],
+        supersededBy: null,
+        related: [],
+        sourceType: 'file',
+        capturedAt: '2026-12-06T10:00:00Z',
+        updatedAt: '2026-12-06T10:00:00Z',
+        aiStatus: 'done',
+        chunks: [
+          { ord: 0, heading: 'A', text: `chunk A ${i}`, textHash: `ta-${i}`, isSummary: true, vector: null },
+          { ord: 1, heading: 'B', text: `chunk B ${i}`, textHash: `tb-${i}`, isSummary: false, vector: null }
+        ]
+      })
+      docIds.push(id)
+    }
+
+    const docsById = store.getDocumentsByIds(docIds)
+    assert.equal(docsById.size, 620)
+    const allChunkIds = Array.from({ length: 1240 }, (_, idx) => idx + 1)
+    const chunksById = store.getChunksByIds(allChunkIds)
+    assert.equal(chunksById.length, 1240)
   } finally {
     store?.close()
     rmSync(dir, { recursive: true, force: true })

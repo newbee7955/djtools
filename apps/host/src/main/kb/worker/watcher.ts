@@ -18,6 +18,7 @@ import { l2Normalize, quantizeInt8 } from './quantize.ts'
 import { hybridSearch, type KbSearchFilters, type KbSearchResponse } from './search.ts'
 import {
   KbIndexStore,
+  type KbDocumentRecord,
   type QuantizedVector,
   type UpsertChunkInput,
   type VectorMemoryCache
@@ -164,6 +165,9 @@ export class KbIndexCoordinator {
   private watcher: FSWatcher | null = null
   private pumpPromise: Promise<void> | null = null
   private scanPromise: Promise<void> | null = null
+  private vectorCacheDirty = false
+  private processedSinceCacheLoad = 0
+  private hadNonFatalEmbedErrorInPump = false
 
   constructor(options: KbIndexCoordinatorOptions) {
     this.rootDir = path.resolve(options.rootDir)
@@ -203,7 +207,17 @@ export class KbIndexCoordinator {
         dims: this.dims,
         kbId: this.kbId
       })
+      if (this.embedder && this.dims <= 0) {
+        const meta = this.store.getMeta()
+        const metaDims = Number(meta.dims)
+        if (meta.embeddingModel === this.embeddingModel && Number.isFinite(metaDims) && metaDims > 0) {
+          this.dims = metaDims
+          this.embedder.syncDims?.(metaDims)
+        }
+      }
       this.vectorCache = this.store.loadVectorCache()
+      this.vectorCacheDirty = false
+      this.processedSinceCacheLoad = 0
       this.needsRebuildFlag = this.store.needsRebuild({
         embeddingModel: this.embeddingModel,
         dims: this.dims
@@ -269,7 +283,23 @@ export class KbIndexCoordinator {
     this.embedder = embedder
     if (embedder) {
       this.embeddingModel = embedder.modelId
-      this.dims = embedder.dims
+      if (embedder.dims > 0) {
+        this.dims = embedder.dims
+      } else if (this.started) {
+        const meta = this.store.getMeta()
+        const metaDims = Number(meta.dims)
+        if (meta.embeddingModel === embedder.modelId && Number.isFinite(metaDims) && metaDims > 0) {
+          this.dims = metaDims
+          embedder.syncDims?.(metaDims)
+        } else {
+          this.dims = 0
+        }
+      } else {
+        this.dims = 0
+      }
+    } else {
+      this.embeddingModel = BGE_MODEL_ID
+      this.dims = BGE_DIMS
     }
 
     if (this.started && embedder) {
@@ -287,6 +317,11 @@ export class KbIndexCoordinator {
     }
 
     this.emitProgress()
+  }
+
+  /** List indexed documents whose `ai_status` is `'pending'`. */
+  public listPendingDocuments(limit = 500): KbDocumentRecord[] {
+    return this.started ? this.store.listPendingDocuments(limit) : []
   }
 
   /** Return the current indexing status and SQLite stats snapshot. */
@@ -545,6 +580,11 @@ export class KbIndexCoordinator {
 
   /** Run hybrid (vector + FTS5) or FTS-only search, degrading gracefully if query embedding fails. */
   public async search(params: KbCoordinatorSearchParams): Promise<KbSearchResponse> {
+    if (this.vectorCacheDirty && this.started) {
+      this.vectorCache = this.store.loadVectorCache()
+      this.vectorCacheDirty = false
+      this.processedSinceCacheLoad = 0
+    }
     let queryVector: Float32Array | null = null
     if (this.embedder && params.query.trim()) {
       try {
@@ -739,6 +779,7 @@ export class KbIndexCoordinator {
   private async runPump(): Promise<void> {
     // Yield one microtask turn so callers like `await rebuildAll(); pause()` can pause deterministically
     await Promise.resolve()
+    this.hadNonFatalEmbedErrorInPump = false
 
     while (!this.stopped) {
       const task = this.popNextRunnableTask()
@@ -751,9 +792,34 @@ export class KbIndexCoordinator {
       }
 
       try {
-        await this.indexSingleFile(task.relPath, task.forceReembed)
+        const res = await this.indexSingleFile(task.relPath, task.forceReembed)
         this.processedCount += 1
-        this.lastError = undefined
+        if (res.embedError) {
+          this.lastError = res.embedError
+          this.hadNonFatalEmbedErrorInPump = true
+        } else if (res.embeddedOk) {
+          this.lastError = undefined
+          this.hadNonFatalEmbedErrorInPump = false
+        } else if (!this.hadNonFatalEmbedErrorInPump) {
+          this.lastError = undefined
+        }
+
+        if (res.vectorDirty) {
+          this.vectorCacheDirty = true
+          this.processedSinceCacheLoad += 1
+        }
+
+        const shouldRefreshCache =
+          (task.priority === 'ingest' && this.vectorCacheDirty) ||
+          res.dimsChanged ||
+          (this.vectorCacheDirty && (this.processedSinceCacheLoad >= 25 || !this.hasRunnableTasks()))
+
+        if (shouldRefreshCache && this.started) {
+          this.vectorCache = this.store.loadVectorCache()
+          this.vectorCacheDirty = false
+          this.processedSinceCacheLoad = 0
+        }
+
         for (const w of task.waiters) w.resolve()
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err)
@@ -776,15 +842,25 @@ export class KbIndexCoordinator {
         kbId: this.kbId
       })
       this.needsRebuildFlag = false
+    }
+
+    if (this.vectorCacheDirty && this.started) {
       this.vectorCache = this.store.loadVectorCache()
+      this.vectorCacheDirty = false
+      this.processedSinceCacheLoad = 0
     }
 
     this.state = this.paused ? 'paused' : 'idle'
     this.emitProgress()
   }
 
-  private async indexSingleFile(relPath: string, forceReembed: boolean): Promise<void> {
-    if (this.stopped || isIgnoredRelPath(relPath)) return
+  private async indexSingleFile(
+    relPath: string,
+    forceReembed: boolean
+  ): Promise<{ embedError?: string; embeddedOk: boolean; vectorDirty: boolean; dimsChanged: boolean }> {
+    if (this.stopped || isIgnoredRelPath(relPath)) {
+      return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+    }
 
     const absPath = path.join(this.rootDir, ...relPath.split('/'))
     let st
@@ -792,23 +868,19 @@ export class KbIndexCoordinator {
       st = await lstat(absPath)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        if (this.store.deleteDocument(relPath)) {
-          this.vectorCache = this.store.loadVectorCache()
-        }
-        return
+        const deleted = this.store.deleteDocument(relPath)
+        return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false }
       }
       throw err
     }
 
     if (st.isSymbolicLink() || !st.isFile()) {
-      if (this.store.deleteDocument(relPath)) {
-        this.vectorCache = this.store.loadVectorCache()
-      }
-      return
+      const deleted = this.store.deleteDocument(relPath)
+      return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false }
     }
 
     const markdown = await readFile(absPath, 'utf8')
-    if (this.stopped) return
+    if (this.stopped) return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
 
     const contentHash = sha256Hex(markdown)
     const mtime = Math.round(st.mtimeMs)
@@ -899,8 +971,13 @@ export class KbIndexCoordinator {
         : new Map<string, QuantizedVector>()
 
     const chunkVectors: Array<QuantizedVector | null> = new Array(chunks.length).fill(null)
+    let embedError: string | undefined
+    let embeddedOk = false
+    let dimsChanged = false
+    let prevDimsOnChange = 0
 
     if (activeEmbedder) {
+      const targetDims = activeEmbedder.dims > 0 ? activeEmbedder.dims : this.dims
       const missingIndices: number[] = []
       const missingTexts: string[] = []
       const seenMissingHash = new Map<string, number>()
@@ -908,7 +985,7 @@ export class KbIndexCoordinator {
       for (let i = 0; i < chunks.length; i += 1) {
         const chunk = chunks[i]
         const reused = reusableVectors.get(chunk.textHash)
-        if (reused && reused.data.length === activeEmbedder.dims) {
+        if (reused && targetDims > 0 && reused.data.length === targetDims) {
           chunkVectors[i] = reused
         } else if (!seenMissingHash.has(chunk.textHash)) {
           seenMissingHash.set(chunk.textHash, missingTexts.length)
@@ -920,7 +997,29 @@ export class KbIndexCoordinator {
       if (missingTexts.length > 0) {
         try {
           const rawVectors = await activeEmbedder.embedDocuments(missingTexts)
-          if (this.stopped) return
+          if (this.stopped) return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+
+          const actualDims = rawVectors[0]?.length ?? 0
+          if (actualDims > 0 && actualDims !== this.dims) {
+            prevDimsOnChange = this.dims
+            this.dims = actualDims
+            dimsChanged = true
+            this.store.updateEmbeddingMeta({
+              embeddingModel: this.embeddingModel,
+              dims: actualDims,
+              kbId: this.kbId
+            })
+            if (prevDimsOnChange > 0) {
+              this.store.clearVectors()
+              this.needsRebuildFlag = true
+              for (let i = 0; i < chunkVectors.length; i += 1) {
+                if (chunkVectors[i] && chunkVectors[i]!.data.length !== actualDims) {
+                  chunkVectors[i] = null
+                }
+              }
+            }
+          }
+
           const quantizedMissing = rawVectors.map((vec) => quantizeInt8(l2Normalize(vec)))
           for (let i = 0; i < chunks.length; i += 1) {
             if (chunkVectors[i] !== null) continue
@@ -929,16 +1028,17 @@ export class KbIndexCoordinator {
               chunkVectors[i] = quantizedMissing[slot]
             }
           }
-          // Ensure missingIndices unused warning doesn't happen
           void missingIndices
+          embeddedOk = true
         } catch (err) {
-          this.lastError = err instanceof Error ? err.message : String(err)
+          embedError = err instanceof Error ? err.message : String(err)
+          this.lastError = embedError
           // Graceful FTS-only fallback for failed chunks
         }
       }
     }
 
-    if (this.stopped) return
+    if (this.stopped) return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
 
     const upsertChunks: UpsertChunkInput[] = chunks.map((c, idx) => ({
       ord: c.ord,
@@ -949,6 +1049,7 @@ export class KbIndexCoordinator {
       vector: chunkVectors[idx]
     }))
 
+    const existedBefore = this.store.getDocumentByPath(relPath) !== null
     this.store.upsertDocument({
       path: relPath,
       contentHash,
@@ -971,6 +1072,18 @@ export class KbIndexCoordinator {
       chunks: upsertChunks
     })
 
-    this.vectorCache = this.store.loadVectorCache()
+    if (prevDimsOnChange > 0 && dimsChanged) {
+      for (const pendingRel of this.store.listDocumentsMissingVectors()) {
+        this.enqueueInternal(pendingRel, 'rebuild', false)
+      }
+    }
+
+    const vectorDirty = existedBefore || dimsChanged || chunkVectors.some((v) => v !== null)
+    return {
+      ...(embedError ? { embedError } : {}),
+      embeddedOk,
+      vectorDirty,
+      dimsChanged
+    }
   }
 }

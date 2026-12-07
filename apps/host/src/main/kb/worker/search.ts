@@ -96,8 +96,8 @@ function hasActiveFilters(filters?: KbSearchFilters): boolean {
       filters.categoryPrefix ||
       filters.type ||
       (filters.tags && filters.tags.length > 0) ||
-      filters.dateFrom ||
-      filters.dateTo ||
+      filters.dateFrom?.trim() ||
+      filters.dateTo?.trim() ||
       filters.sourceType ||
       filters.privacy ||
       filters.excludePrivate
@@ -105,15 +105,16 @@ function hasActiveFilters(filters?: KbSearchFilters): boolean {
 }
 
 function matchesDateBound(docDateIso: string, bound: string, kind: 'from' | 'to'): boolean {
-  if (!bound) return true
-  if (/^\d{4}-\d{2}-\d{2}$/.test(bound)) {
+  const trimmed = bound.trim()
+  if (!trimmed) return true
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     const day = docDateIso.slice(0, 10)
-    return kind === 'from' ? day >= bound : day <= bound
+    return kind === 'from' ? day >= trimmed : day <= trimmed
   }
   const docMs = Date.parse(docDateIso)
-  const boundMs = Date.parse(bound)
+  const boundMs = Date.parse(trimmed)
   if (Number.isNaN(docMs) || Number.isNaN(boundMs)) {
-    return kind === 'from' ? docDateIso >= bound : docDateIso <= bound
+    return kind === 'from' ? docDateIso >= trimmed : docDateIso <= trimmed
   }
   return kind === 'from' ? docMs >= boundMs : docMs <= boundMs
 }
@@ -137,8 +138,10 @@ function matchesFilters(doc: KbDocumentRecord, filters?: KbSearchFilters): boole
     }
   }
   const docTimestamp = doc.updatedAt || doc.capturedAt
-  if (filters.dateFrom && !matchesDateBound(docTimestamp, filters.dateFrom, 'from')) return false
-  if (filters.dateTo && !matchesDateBound(docTimestamp, filters.dateTo, 'to')) return false
+  const dateFrom = filters.dateFrom?.trim()
+  const dateTo = filters.dateTo?.trim()
+  if (dateFrom && !matchesDateBound(docTimestamp, dateFrom, 'from')) return false
+  if (dateTo && !matchesDateBound(docTimestamp, dateTo, 'to')) return false
   return true
 }
 
@@ -148,8 +151,9 @@ export function selectTopVectorCandidates(
   topK: number,
   allowedDocIds?: Set<number>
 ): VectorCandidate[] {
+  if (!Number.isFinite(topK) || topK <= 0) return []
   const { chunkIds, docIds, scales, matrix, dims, count } = cache
-  if (count === 0 || dims === 0) return []
+  if (count === 0 || dims === 0 || queryNorm.length !== dims) return []
 
   const { data: q, scale: qScale } = quantizeInt8(queryNorm)
   const limit = dims - 7
@@ -183,6 +187,7 @@ export function selectTopVectorCandidates(
       score = dot * scale * qScale
     }
     if (top.length < topK) {
+      if (!Number.isFinite(score)) continue
       top.push({ chunkId: chunkIds[i], docId, score })
       if (top.length === topK) {
         top.sort((a, b) => b.score - a.score)
@@ -191,7 +196,8 @@ export function selectTopVectorCandidates(
       continue
     }
 
-    if (score <= minTopScore) continue
+    if (!(score > minTopScore)) continue
+    if (!Number.isFinite(score)) continue
 
     // Insert into sorted descending top-K list and evict lowest entry.
     let insertAt = top.length - 1
@@ -220,7 +226,7 @@ export function hybridSearch(
   const filters = params.filters
 
   const canUseVector =
-    params.queryVector !== null &&
+    params.queryVector != null &&
     vectorCache.count > 0 &&
     vectorCache.dims > 0 &&
     params.queryVector.length === vectorCache.dims

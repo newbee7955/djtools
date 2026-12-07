@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { KbSearchResponse } from './worker/search.ts'
+import type { KbDocumentRecord } from './worker/store.ts'
 import type {
   KbCoordinatorSearchParams,
   KbIndexProgress,
@@ -36,6 +37,7 @@ export type KbWorkerMethod =
   | 'pause'
   | 'resume'
   | 'status'
+  | 'list-pending'
   | 'reload-model'
   | 'shutdown'
 
@@ -307,6 +309,18 @@ export class KbWorkerClientCore {
     }
   }
 
+  /** Query indexed documents with `ai_status === 'pending'`. */
+  public async listPendingDocuments(limit = 500): Promise<KbDocumentRecord[]> {
+    if (this.circuitBroken || !this.proc || this.stopping) {
+      return []
+    }
+    try {
+      return (await this.callRpc('list-pending', { limit })) as KbDocumentRecord[]
+    } catch {
+      return []
+    }
+  }
+
   /** Instruct the worker to reload its local or remote embedding configuration and backfill vectors. */
   public async reloadModel(params?: KbReloadModelParams): Promise<void> {
     if (this.initParams && params) {
@@ -363,31 +377,53 @@ export class KbWorkerClientCore {
     }
 
     const run = (async () => {
+      this.rejectAllPending(new Error('kb-worker restarting'))
       if (this.proc) {
+        const stale = this.proc
+        this.proc = null
         try {
-          this.proc.kill()
+          stale.kill()
         } catch {
           // Ignore stale kill error
         }
-        this.proc = null
       }
 
       const proc = this.forkProcess(this.workerEntryPath)
       this.proc = proc
       this.attachProcessListeners(proc)
 
-      const initResult = (await this.callRpcOn(proc, 'init', this.initParams, this.requestTimeoutMs)) as
-        | KbIndexProgress
-        | undefined
-      if (proc !== this.proc || this.stopping || this.circuitBroken) {
-        return
-      }
-      if (initResult && typeof initResult === 'object') {
-        this.lastProgress = { ...this.lastProgress, ...initResult }
-        this.emitProgress(this.lastProgress)
-      }
+      try {
+        const initResult = (await this.callRpcOn(proc, 'init', this.initParams, this.requestTimeoutMs)) as
+          | KbIndexProgress
+          | undefined
+        if (proc !== this.proc || this.stopping || this.circuitBroken) {
+          if (this.proc === proc) {
+            this.proc = null
+          }
+          try {
+            proc.kill()
+          } catch {
+            // Ignore kill error
+          }
+          return
+        }
+        if (initResult && typeof initResult === 'object') {
+          this.lastProgress = { ...this.lastProgress, ...initResult }
+          this.emitProgress(this.lastProgress)
+        }
 
-      await this.flushPendingEnqueues()
+        await this.flushPendingEnqueues()
+      } catch (err) {
+        if (this.proc === proc) {
+          this.proc = null
+        }
+        try {
+          proc.kill()
+        } catch {
+          // Ignore kill error
+        }
+        throw err
+      }
     })().finally(() => {
       if (this.spawnPromise === run) {
         this.spawnPromise = null

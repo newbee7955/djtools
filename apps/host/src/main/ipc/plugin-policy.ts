@@ -378,8 +378,9 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
           case 'dateTo':
             if (
               typeof value !== 'string' ||
+              value.trim().length === 0 ||
               value.length > 64 ||
-              (value.trim().length > 0 && Number.isNaN(Date.parse(value)))
+              Number.isNaN(Date.parse(value.trim()))
             )
               throw Error('筛选日期无效')
             break

@@ -246,10 +246,10 @@ test('KbIndexCoordinator reuses unchanged chunk vectors by textHash and only emb
     assert.match(reembeddedChunks[0], /增量重算策略/)
     assert.equal(reembeddedChunks[0].includes('第一段核心要点保持不变'), false)
 
-    // Search reflects new content and no longer matches removed phrase
+    // Search reflects new content and no longer matches uniquely removed tokens
     const newHits = await coordinator.search({ query: '增量重算策略' })
     assert.equal(newHits.hits.length, 1)
-    const oldHits = await coordinator.search({ query: '旧版详细内容将在下一步' })
+    const oldHits = await coordinator.search({ query: '旧版 单独修改 下一步' })
     assert.equal(oldHits.hits.some((h) => h.ftsHit), false)
   } finally {
     await coordinator.stop()
@@ -397,11 +397,11 @@ test('KbIndexCoordinator fs.watch debounces edits and triggers incremental re-in
       'utf8'
     )
 
-    // Poll up to 1.5s for fs.watch + 60ms debounce
+    // Poll up to 1.5s for fs.watch + 60ms debounce using uniquely added tokens
     const deadline = Date.now() + 1500
     let found = false
     while (Date.now() < deadline) {
-      const res = await coordinator.search({ query: '最终稳定监听内容' })
+      const res = await coordinator.search({ query: '最终稳定' })
       if (res.hits.length === 1 && res.hits[0].ftsHit) {
         found = true
         break
@@ -585,12 +585,12 @@ test('KbWorkerRuntime and KbWorkerClientCore integrate over parentPort RPC with 
       makeMd({
         title: '第二篇',
         space: '开发',
-        sections: [{ heading: '内容', body: '远程向量桥接新增文档。' }]
+        sections: [{ heading: '内容', body: '离线增量同步桥接新增记录。' }]
       }),
       'utf8'
     )
     await client.enqueueFile('开发/second.md', 'ingest')
-    const secondRes = await client.search({ query: '远程向量桥接新增文档' })
+    const secondRes = await client.search({ query: '离线增量同步桥接' })
     assert.equal(secondRes.mode, 'hybrid')
     assert.equal(secondRes.hits[0]?.path, '开发/second.md')
 
@@ -603,6 +603,202 @@ test('KbWorkerRuntime and KbWorkerClientCore integrate over parentPort RPC with 
     assert.equal(resumedStatus.modelReady, true)
   } finally {
     await client.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbWorkerClientCore clears wedged proc on failed init and rejects pending RPCs before killing stale proc', async () => {
+  const processes = []
+  const client = new KbWorkerClientCore({
+    workerEntryPath: '/virtual/kbWorker.js',
+    forkProcess: () => {
+      const proc = createMockWorkerProcess()
+      processes.push(proc)
+      return proc
+    },
+    requestTimeoutMs: 250
+  })
+
+  try {
+    // 1. Failed init rejects, kills proc, and leaves worker retryable (not wedged!)
+    const firstStart = client.start({ rootDir: '/tmp/kb' })
+    const p0 = processes[0]
+    const init0 = p0.sentToWorker.find((m) => m.method === 'init')
+    p0.emit('message', { id: init0.id, ok: false, error: 'sqlite open failed' })
+    await assert.rejects(firstStart, /sqlite open failed/)
+    assert.equal(p0.isKilled(), true)
+
+    // Subsequent start() spawns a fresh process and succeeds cleanly
+    const secondStart = client.start({ rootDir: '/tmp/kb' })
+    assert.equal(processes.length, 2)
+    const p1 = processes[1]
+    const init1 = p1.sentToWorker.find((m) => m.method === 'init')
+    p1.emit('message', { id: init1.id, ok: true, result: { state: 'idle' } })
+    await secondStart
+
+    // Pending search RPC is rejected cleanly if start() kills stale proc
+    const pendingSearch = client.search({ query: 'test' })
+    await Promise.resolve()
+    assert.ok(p1.sentToWorker.some((m) => m.method === 'search'))
+    const retryStart = client.start({ rootDir: '/tmp/kb-2' })
+    await assert.rejects(pendingSearch, /restarting/)
+    assert.equal(p1.isKilled(), true)
+    const p2 = processes[2]
+    const init2 = p2.sentToWorker.find((m) => m.method === 'init')
+    p2.emit('message', { id: init2.id, ok: true, result: { state: 'idle' } })
+    await retryStart
+
+    // Init timeout also kills proc and clears this.proc so subsequent start() retries cleanly
+    const timeoutStart = client.start({ rootDir: '/tmp/kb-timeout' })
+    assert.equal(p2.isKilled(), true)
+    const p3 = processes[3]
+    await assert.rejects(timeoutStart, /timed out/)
+    assert.equal(p3.isKilled(), true)
+
+    const recoveredStart = client.start({ rootDir: '/tmp/kb-recovered' })
+    const p4 = processes[4]
+    const init4 = p4.sentToWorker.find((m) => m.method === 'init')
+    p4.emit('message', { id: init4.id, ok: true, result: { state: 'idle' } })
+    await recoveredStart
+  } finally {
+    await client.dispose()
+  }
+})
+
+test('KbWorkerRuntime dynamically adopts 1024-dim remote vectors and setEmbedder(null) resets metadata', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-remote-dims-'))
+  mkdirSync(join(rootDir, '开发'), { recursive: true })
+  writeFileSync(
+    join(rootDir, '开发', 'remote-1024.md'),
+    makeMd({
+      title: '远程动态维度',
+      space: '开发',
+      sections: [{ heading: '内容', body: '验证远程模型动态采用 1024 维向量并持久化到元数据。' }]
+    }),
+    'utf8'
+  )
+
+  const client = new KbWorkerClientCore({
+    workerEntryPath: '/virtual/kbWorker.js',
+    forkProcess: () => {
+      const proc = new EventEmitter()
+      const port = new EventEmitter()
+      let killed = false
+      port.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) proc.emit('message', msg)
+        })
+      }
+      proc.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) port.emit('message', { data: msg })
+        })
+      }
+      proc.kill = () => {
+        killed = true
+        return true
+      }
+      new KbWorkerRuntime(port)
+      return proc
+    },
+    remoteEmbed: async ({ texts }) => texts.map((txt) => makeDeterministicVector(txt, 1024)),
+    requestTimeoutMs: 2000
+  })
+
+  try {
+    // Omit dims so remote embedder must auto-detect 1024 from response
+    await client.start({
+      rootDir,
+      embeddingMode: 'remote',
+      embeddingModel: 'bge-m3-remote',
+      debounceMs: 50
+    })
+
+    const deadline = Date.now() + 2000
+    let searchRes = null
+    while (Date.now() < deadline) {
+      const res = await client.search({ query: '1024 维向量' })
+      if (res.mode === 'hybrid' && res.hits.length === 1) {
+        searchRes = res
+        break
+      }
+      await delay(30)
+    }
+    assert.ok(searchRes, 'expected hybrid search with dynamically detected 1024-dim vectors')
+    assert.equal(searchRes.hits[0].path, '开发/remote-1024.md')
+
+    // Reloading to 'none' resets modelReady cleanly
+    await client.reloadModel({ embeddingMode: 'none' })
+    const noneStatus = await client.getStatus()
+    assert.equal(noneStatus.modelReady, false)
+  } finally {
+    await client.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbIndexCoordinator preserves non-fatal embedding lastError and batches loadVectorCache during multi-file rebuilds', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-batch-cache-'))
+  const embedder = createTrackingEmbedder(16)
+  const coordinator = new KbIndexCoordinator({
+    rootDir,
+    embedder,
+    watchEnabled: false
+  })
+
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    for (let i = 0; i < 30; i += 1) {
+      writeFileSync(
+        join(rootDir, '开发', `note-${i}.md`),
+        makeMd({
+          title: `批量文档 ${i}`,
+          space: '开发',
+          sections: [{ heading: '内容', body: `第 ${i} 篇测试文档正文内容` }]
+        }),
+        'utf8'
+      )
+    }
+
+    const origLoadVectorCache = coordinator.getStore().loadVectorCache.bind(coordinator.getStore())
+    let loadCacheCalls = 0
+    coordinator.getStore().loadVectorCache = () => {
+      loadCacheCalls += 1
+      return origLoadVectorCache()
+    }
+
+    await coordinator.start()
+    // 1 initial load on open + batched at 25 docs + final drain (far less than 30!)
+    assert.ok(loadCacheCalls <= 4, `expected batched loadVectorCache <= 4 for 30 docs, got ${loadCacheCalls}`)
+
+    // Immediate ingest refreshes vectorCache right away
+    const beforeIngest = loadCacheCalls
+    writeFileSync(
+      join(rootDir, '开发', 'urgent-ingest.md'),
+      makeMd({ title: '紧急', space: '开发', sections: [{ heading: '内容', body: '立即刷新缓存' }] }),
+      'utf8'
+    )
+    await coordinator.enqueue('开发/urgent-ingest.md', 'ingest')
+    assert.equal(loadCacheCalls, beforeIngest + 1)
+
+    // Non-fatal embedding failure preserves lastError in status
+    const failingEmbedder = {
+      modelId: 'fail-embedder',
+      dims: 16,
+      async embedDocuments() {
+        throw new Error('remote 429 rate limited')
+      },
+      async embedQuery() {
+        throw new Error('remote 429 rate limited')
+      },
+      async dispose() {}
+    }
+    await coordinator.setEmbedder(failingEmbedder)
+    await coordinator.waitForIdle()
+    const st = coordinator.getStatus()
+    assert.match(st.error ?? '', /remote 429 rate limited/)
+  } finally {
+    await coordinator.stop()
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
 })

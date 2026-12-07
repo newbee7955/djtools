@@ -19,6 +19,7 @@ export default function App() {
   const [pendingEntries, setPendingEntries] = useState<KbPendingEntry[]>([])
   const [jobs, setJobs] = useState<KbJobRecord[]>([])
   const [busy, setBusy] = useState(false)
+  const [downloadingPending, setDownloadingPending] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null)
 
@@ -62,6 +63,9 @@ export default function App() {
         setStatus((prev) => (prev ? { ...prev, index: ev.status } : prev))
       } else if (ev.type === 'model') {
         setStatus((prev) => (prev ? { ...prev, model: ev.status } : prev))
+        if (ev.status.state === 'downloading') {
+          setDownloadingPending(false)
+        }
         if (ev.status.state === 'ready') {
           void refreshStatus().catch(() => {})
         }
@@ -190,16 +194,26 @@ export default function App() {
       setNoticeMsg('知识库配置已保存')
     })
 
-  const handleDownloadModel = () =>
-    runAction(async () => {
-      setNoticeMsg('已开始下载 bge-base-zh-v1.5 本地向量模型…')
+  const handleDownloadModel = async () => {
+    setErrorMsg(null)
+    setDownloadingPending(true)
+    setNoticeMsg('已开始下载 bge-base-zh-v1.5 本地向量模型…')
+    try {
       const nextModel = await api.downloadModel()
       setStatus((prev) => (prev ? { ...prev, model: nextModel } : prev))
       await refreshStatus()
       if (nextModel.state === 'ready') {
         setNoticeMsg('本地向量模型 bge-base-zh-v1.5 已就绪，正在后台补全向量索引')
       }
-    })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!msg.includes('已取消')) {
+        setErrorMsg(msg)
+      }
+    } finally {
+      setDownloadingPending(false)
+    }
+  }
 
   const handleCancelModelDownload = async () => {
     await api.cancelModelDownload().catch(() => {})
@@ -287,7 +301,11 @@ export default function App() {
         </button>
         <button className={`kb-tab ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
           设置
-          {status && !status.index.modelReady && <span className="kb-tab-badge">未下模型</span>}
+          {status && !status.index.modelReady && (
+            <span className="kb-tab-badge">
+              {status.embeddingMode === 'remote' ? '未就绪' : '未下模型'}
+            </span>
+          )}
         </button>
       </nav>
 
@@ -318,6 +336,7 @@ export default function App() {
         <SettingsTab
           status={status}
           busy={busy}
+          downloadingPending={downloadingPending}
           onSelectDirectory={handleSelectDirectory}
           onOpenExistingDirectory={handleOpenExistingDirectory}
           onUpdateConfig={handleUpdateConfig}
