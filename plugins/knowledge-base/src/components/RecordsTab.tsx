@@ -20,6 +20,10 @@ import {
   isJobUndoable
 } from '../utils/format'
 
+type SourceFilterStatus = 'all' | 'modified' | 'missing' | 'synced'
+
+const INITIAL_VISIBLE_SOURCES = 50
+
 interface RecordsTabProps {
   pendingEntries: KbPendingEntry[]
   jobs: KbJobRecord[]
@@ -35,6 +39,7 @@ interface RecordsTabProps {
   onRevealSourceFile: (relativePath: string) => Promise<void>
   onCaptureClipboard: () => Promise<void>
   onCaptureScreenshot: () => Promise<void>
+  onSelectDirectoryForIngest: () => Promise<void>
   onReprocessEntry: (relativePath: string) => Promise<void>
   onUndoJob: (jobId: string) => Promise<void>
   onOpenEntry: (relativePath: string, heading?: string) => Promise<void>
@@ -55,6 +60,7 @@ export function RecordsTab({
   onRevealSourceFile,
   onCaptureClipboard,
   onCaptureScreenshot,
+  onSelectDirectoryForIngest,
   onReprocessEntry,
   onUndoJob,
   onOpenEntry
@@ -62,12 +68,14 @@ export function RecordsTab({
   const [reprocessingPath, setReprocessingPath] = useState<string | null>(null)
   const [undoingJobId, setUndoingJobId] = useState<string | null>(null)
 
-  // Source sync UI state
+  // Source sync & directory list UI state
   const [checkingSources, setCheckingSources] = useState(false)
   const [reprocessAiOnSync, setReprocessAiOnSync] = useState(false)
   const [syncingSourcePath, setSyncingSourcePath] = useState<string | null>(null)
   const [batchSyncing, setBatchSyncing] = useState(false)
-  const [showSyncedSources, setShowSyncedSources] = useState(false)
+  const [sourceFilterText, setSourceFilterText] = useState('')
+  const [sourceStatusFilter, setSourceStatusFilter] = useState<SourceFilterStatus>('all')
+  const [showAllSources, setShowAllSources] = useState(false)
   const [syncNotice, setSyncNotice] = useState<{ type: 'success' | 'warn' | 'error'; text: string } | null>(null)
 
   // Broken source-link batch remap UI state
@@ -88,9 +96,32 @@ export function RecordsTab({
     () => sourceStatuses.filter((item) => item.state === 'synced'),
     [sourceStatuses]
   )
-  const actionableSources = useMemo(
-    () => [...modifiedSources, ...missingSources],
-    [modifiedSources, missingSources]
+
+  const orderedSources = useMemo(
+    () => [...modifiedSources, ...missingSources, ...syncedSources],
+    [modifiedSources, missingSources, syncedSources]
+  )
+
+  const filteredSources = useMemo(() => {
+    const query = sourceFilterText.trim().toLowerCase()
+    return orderedSources.filter((item) => {
+      if (sourceStatusFilter !== 'all' && item.state !== sourceStatusFilter) {
+        return false
+      }
+      if (!query) return true
+      return (
+        item.title.toLowerCase().includes(query) ||
+        item.sourcePath.toLowerCase().includes(query) ||
+        item.relativePath.toLowerCase().includes(query) ||
+        item.space.toLowerCase().includes(query) ||
+        (item.category ? item.category.toLowerCase().includes(query) : false)
+      )
+    })
+  }, [orderedSources, sourceStatusFilter, sourceFilterText])
+
+  const visibleSources = useMemo(
+    () => (showAllSources ? filteredSources : filteredSources.slice(0, INITIAL_VISIBLE_SOURCES)),
+    [filteredSources, showAllSources]
   )
 
   const selectedRemapMappings = useMemo<KbSourceRemapMapping[]>(() => {
@@ -292,6 +323,9 @@ export function RecordsTab({
             <button className="kb-btn" disabled={busy} onClick={() => void onCaptureScreenshot()}>
               ✂️ 截图收录
             </button>
+            <button className="kb-btn" disabled={busy} onClick={() => void onSelectDirectoryForIngest()}>
+              📁 导入文件夹
+            </button>
             <button className="kb-btn" disabled={busy} onClick={() => void onRefresh()}>
               刷新列表
             </button>
@@ -299,11 +333,12 @@ export function RecordsTab({
         </div>
       </div>
 
-      {/* 源文件变更与同步 */}
+      {/* 全部已收录文件位置与同步 */}
       <div className="kb-card">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="!mb-0">源文件变更与同步</h2>
+            <h2 className="!mb-0">全部已收录文件位置与同步</h2>
+            <span className="kb-badge kb-badge-info">共 {sourceStatuses.length} 个文件</span>
             <span className={`kb-badge ${modifiedSources.length > 0 ? 'kb-badge-warn' : 'kb-badge-ok'}`}>
               {modifiedSources.length} 个已更新
             </span>
@@ -314,6 +349,15 @@ export function RecordsTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm"
+              disabled={busy || batchSyncing || previewingRemap || applyingRemap}
+              onClick={() => void onSelectDirectoryForIngest()}
+            >
+              📁 导入文件夹
+            </button>
+
             <label
               className="flex cursor-pointer items-center gap-1.5 text-xs"
               style={{ color: 'var(--kb-text-secondary)' }}
@@ -513,152 +557,173 @@ export function RecordsTab({
           </div>
         )}
 
-        {actionableSources.length === 0 ? (
-          <div className="kb-empty !py-5">
-            {sourceStatuses.length === 0
-              ? '当前知识库中暂无关联本地源文件的文档条目。'
-              : '所有关联本地源文件的文档条目均处于最新同步状态。'}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2.5">
-            {actionableSources.map((item) => {
-              const stateMeta = SOURCE_SYNC_STATE_META[item.state] ?? {
-                label: item.state,
-                badgeClass: 'kb-badge-muted'
-              }
-              const isModified = item.state === 'modified'
-              const isMissing = item.state === 'missing'
-              const isSyncingThis = syncingSourcePath === item.relativePath
-              const scopeDisplay = item.category ? `${item.space} / ${item.category}` : item.space
+        {/* Compact search & status filter toolbar */}
+        {sourceStatuses.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <input
+              type="text"
+              className="kb-input min-w-[240px] flex-1"
+              placeholder="搜索标题、源文件原路径或知识库位置…"
+              value={sourceFilterText}
+              onChange={(e) => {
+                setSourceFilterText(e.target.value)
+                setShowAllSources(false)
+              }}
+            />
 
-              return (
-                <div key={item.relativePath} className="kb-row">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          className="text-left text-sm font-semibold hover:underline"
-                          style={{ color: 'var(--kb-text-heading)' }}
-                          onClick={() => void onOpenEntry(item.relativePath)}
-                        >
-                          {item.title}
-                        </button>
-                        <span className={`kb-badge ${stateMeta.badgeClass}`}>{stateMeta.label}</span>
-                        <span className="kb-badge kb-badge-muted">
-                          {item.sourceMode === 'link' ? '引用源文件' : '副本归档'}
-                        </span>
-                        {item.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
-                      </div>
-
-                      <div className="mt-1 font-mono text-xs break-all" style={{ color: 'var(--kb-text-body)' }}>
-                        {item.sourcePath}
-                      </div>
-
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
-                        <span>{scopeDisplay}</span>
-                        {item.currentSize !== undefined && <span>· 当前大小 {formatBytes(item.currentSize)}</span>}
-                        {item.currentMtime !== undefined && <span>· 修改于 {formatDateTime(item.currentMtime)}</span>}
-                        {isMissing && (
-                          <span style={{ color: 'var(--kb-red)' }}>· 原路径文件已移动、重命名或删除</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {isModified && (
-                        <>
-                          <button
-                            type="button"
-                            className="kb-btn kb-btn-sm kb-btn-warn"
-                            disabled={busy || batchSyncing || isSyncingThis}
-                            onClick={() => void handleSyncSingle(item)}
-                          >
-                            {isSyncingThis ? '同步中…' : '同步更新'}
-                          </button>
-                          <button
-                            type="button"
-                            className="kb-btn kb-btn-sm"
-                            onClick={() => void onOpenSourceFile(item.relativePath)}
-                          >
-                            打开源文件
-                          </button>
-                          <button
-                            type="button"
-                            className="kb-btn kb-btn-sm"
-                            onClick={() => void onRevealSourceFile(item.relativePath)}
-                          >
-                            定位
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        className="kb-btn kb-btn-sm"
-                        onClick={() => void onOpenEntry(item.relativePath)}
-                      >
-                        查看笔记
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )
-            })}
+            <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="源文件状态筛选">
+              {(
+                [
+                  { id: 'all' as SourceFilterStatus, label: `全部 (${sourceStatuses.length})` },
+                  { id: 'modified' as SourceFilterStatus, label: `已更新 (${modifiedSources.length})` },
+                  { id: 'missing' as SourceFilterStatus, label: `失效 (${missingSources.length})` },
+                  { id: 'synced' as SourceFilterStatus, label: `已同步 (${syncedSources.length})` }
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceStatusFilter === pill.id}
+                  className={`kb-filter-pill ${sourceStatusFilter === pill.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setSourceStatusFilter(pill.id)
+                    setShowAllSources(false)
+                  }}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        {/* Toggleable synced source files list */}
-        {syncedSources.length > 0 && (
-          <div className="mt-3 border-t pt-3" style={{ borderColor: 'var(--kb-border)' }}>
-            <button
-              type="button"
-              className="kb-btn kb-btn-sm"
-              onClick={() => setShowSyncedSources((prev) => !prev)}
-            >
-              {showSyncedSources
-                ? `收起已同步源文件（${syncedSources.length}）`
-                : `查看已同步源文件（${syncedSources.length}）`}
-            </button>
+        {sourceStatuses.length === 0 ? (
+          <div className="kb-empty !py-5">
+            当前知识库中暂无关联本地源文件的文档条目，可点击「📁 导入文件夹」批量收录本地资料。
+          </div>
+        ) : filteredSources.length === 0 ? (
+          <div className="kb-empty !py-5">
+            没有匹配当前筛选条件的文件记录。
+          </div>
+        ) : (
+          <>
+            <div className="flex max-h-[460px] flex-col gap-2.5 overflow-y-auto pr-1">
+              {visibleSources.map((item) => {
+                const stateMeta = SOURCE_SYNC_STATE_META[item.state] ?? {
+                  label: item.state,
+                  badgeClass: 'kb-badge-muted'
+                }
+                const isModified = item.state === 'modified'
+                const isMissing = item.state === 'missing'
+                const isSynced = item.state === 'synced'
+                const isSyncingThis = syncingSourcePath === item.relativePath
+                const scopeDisplay = item.category ? `${item.space} / ${item.category}` : item.space
+                const displaySize = item.currentSize ?? item.recordedSize
 
-            {showSyncedSources && (
-              <div className="mt-2.5 flex flex-col gap-2">
-                {syncedSources.map((item) => (
-                  <div key={item.relativePath} className="kb-row !py-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                return (
+                  <div key={item.relativePath} className="kb-row">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            className="truncate text-left text-xs font-semibold hover:underline"
+                            className="text-left text-sm font-semibold hover:underline"
                             style={{ color: 'var(--kb-text-heading)' }}
                             onClick={() => void onOpenEntry(item.relativePath)}
                           >
                             {item.title}
                           </button>
-                          <span className="kb-badge kb-badge-ok">已同步</span>
+                          <span className={`kb-badge ${stateMeta.badgeClass}`}>{stateMeta.label}</span>
                           <span className="kb-badge kb-badge-muted">
                             {item.sourceMode === 'link' ? '引用源文件' : '副本归档'}
                           </span>
+                          <span className="kb-badge kb-badge-info">{scopeDisplay}</span>
+                          {item.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
+                          <span className="text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                            {formatDateTime(item.updatedAt)}
+                            {displaySize !== undefined ? ` · ${formatBytes(displaySize)}` : ''}
+                          </span>
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
-                          {item.sourcePath}
+
+                        <div className="mt-1.5 flex flex-col gap-1">
+                          <div className="kb-path-line">
+                            <span className="kb-path-label">源文件：</span>
+                            <span
+                              className="min-w-0 flex-1 font-mono text-xs break-all select-text"
+                              style={{ color: 'var(--kb-text-body)' }}
+                              title={item.sourcePath}
+                            >
+                              {item.sourcePath}
+                            </span>
+                          </div>
+
+                          <div className="kb-path-line">
+                            <span className="kb-path-label">知识库：</span>
+                            <button
+                              type="button"
+                              className="min-w-0 text-left font-mono text-xs break-all hover:underline"
+                              style={{ color: 'var(--kb-sky)' }}
+                              title={`点击打开知识库笔记：${item.relativePath}`}
+                              onClick={() => void onOpenEntry(item.relativePath)}
+                            >
+                              {item.relativePath}
+                            </button>
+                          </div>
                         </div>
+
+                        {isMissing && (
+                          <div className="mt-1 text-[11px]" style={{ color: 'var(--kb-red)' }}>
+                            原路径文件已移动、重命名或删除，可使用上方批量修复
+                          </div>
+                        )}
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          className="kb-btn kb-btn-sm"
-                          onClick={() => void onOpenSourceFile(item.relativePath)}
-                        >
-                          打开源文件
-                        </button>
-                        <button
-                          type="button"
-                          className="kb-btn kb-btn-sm"
-                          onClick={() => void onRevealSourceFile(item.relativePath)}
-                        >
-                          定位
-                        </button>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isModified && (
+                          <>
+                            <button
+                              type="button"
+                              className="kb-btn kb-btn-sm kb-btn-warn"
+                              disabled={busy || batchSyncing || isSyncingThis}
+                              onClick={() => void handleSyncSingle(item)}
+                            >
+                              {isSyncingThis ? '同步中…' : '同步更新'}
+                            </button>
+                            <button
+                              type="button"
+                              className="kb-btn kb-btn-sm"
+                              onClick={() => void onOpenSourceFile(item.relativePath)}
+                            >
+                              打开源文件
+                            </button>
+                            <button
+                              type="button"
+                              className="kb-btn kb-btn-sm"
+                              onClick={() => void onRevealSourceFile(item.relativePath)}
+                            >
+                              定位
+                            </button>
+                          </>
+                        )}
+                        {isSynced && (
+                          <>
+                            <button
+                              type="button"
+                              className="kb-btn kb-btn-sm"
+                              onClick={() => void onOpenSourceFile(item.relativePath)}
+                            >
+                              打开源文件
+                            </button>
+                            <button
+                              type="button"
+                              className="kb-btn kb-btn-sm"
+                              onClick={() => void onRevealSourceFile(item.relativePath)}
+                            >
+                              定位
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           className="kb-btn kb-btn-sm"
@@ -669,10 +734,27 @@ export function RecordsTab({
                       </div>
                     </div>
                   </div>
-                ))}
+                )
+              })}
+            </div>
+
+            {filteredSources.length > INITIAL_VISIBLE_SOURCES && (
+              <div className="mt-3 flex items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--kb-border)' }}>
+                <span className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                  当前显示 {visibleSources.length} / {filteredSources.length} 个文件
+                </span>
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm"
+                  onClick={() => setShowAllSources((prev) => !prev)}
+                >
+                  {showAllSources
+                    ? `收起至前 ${INITIAL_VISIBLE_SOURCES} 条`
+                    : `显示全部（共 ${filteredSources.length} 条）`}
+                </button>
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
 

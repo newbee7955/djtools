@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getSDK,
   type KbAskRequest,
+  type KbBatchIngestProgress,
   type KbConfigPatch,
+  type KbDirectoryBatchIngestRequest,
+  type KbDirectoryBatchIngestResult,
+  type KbDirectoryScanResult,
   type KbJobRecord,
   type KbPendingEntry,
   type KbPromoteSummaryInput,
@@ -20,6 +24,7 @@ import { ChatTab } from './components/ChatTab'
 import { TimelineTab } from './components/TimelineTab'
 import { RecordsTab } from './components/RecordsTab'
 import { SettingsTab } from './components/SettingsTab'
+import { DirectoryIngestModal } from './components/DirectoryIngestModal'
 
 type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'settings'
 
@@ -38,6 +43,15 @@ export default function App() {
   const navSeqRef = useRef(0)
   const [targetChatSession, setTargetChatSession] = useState<{ id: string; seq: number } | null>(null)
   const [evolutionTarget, setEvolutionTarget] = useState<{ path: string; seq: number } | null>(null)
+
+  // Directory batch ingest modal state
+  const dirScanReqIdRef = useRef(0)
+  const [dirModalOpen, setDirModalOpen] = useState(false)
+  const [dirScanLoading, setDirScanLoading] = useState(false)
+  const [dirScan, setDirScan] = useState<KbDirectoryScanResult | null>(null)
+  const [dirScanError, setDirScanError] = useState<string | null>(null)
+  const [dirIngestProgress, setDirIngestProgress] = useState<KbBatchIngestProgress | null>(null)
+  const [dirIngestResult, setDirIngestResult] = useState<KbDirectoryBatchIngestResult | null>(null)
 
   // RAG streaming event listeners forwarded from single api.onProgress subscription
   const ragListenersRef = useRef<Set<(ev: KbRagStreamEvent) => void>>(new Set())
@@ -91,6 +105,108 @@ export default function App() {
     }
   }, [api, refreshStatus, refreshRecords])
 
+  const handleOpenDirectoryScanByPath = useCallback(
+    async (dirPath: string) => {
+      if (!api) return
+      const reqId = ++dirScanReqIdRef.current
+      setTab('records')
+      setDirModalOpen(true)
+      setDirScanLoading(true)
+      setDirScan(null)
+      setDirScanError(null)
+      setDirIngestProgress(null)
+      setDirIngestResult(null)
+      try {
+        const scan = await api.scanDirectoryForIngest(dirPath)
+        if (dirScanReqIdRef.current !== reqId) return
+        setDirScan(scan)
+      } catch (err) {
+        if (dirScanReqIdRef.current !== reqId) return
+        setDirScanError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (dirScanReqIdRef.current === reqId) {
+          setDirScanLoading(false)
+        }
+      }
+    },
+    [api]
+  )
+
+  const handleSelectDirectoryForIngest = useCallback(async () => {
+    if (!api) return
+    setErrorMsg(null)
+    try {
+      const res = await api.selectDirectoryForIngest()
+      if (res.canceled) return
+      if (res.scan) {
+        dirScanReqIdRef.current += 1
+        setDirScan(res.scan)
+        setDirScanLoading(false)
+        setDirScanError(null)
+        setDirIngestProgress(null)
+        setDirIngestResult(null)
+        setDirModalOpen(true)
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err))
+    }
+  }, [api])
+
+  const handleConfirmDirectoryIngest = useCallback(
+    async (req: KbDirectoryBatchIngestRequest) => {
+      if (!api) return
+      setDirScanError(null)
+      setDirIngestResult(null)
+      setDirIngestProgress({
+        batchId: '',
+        dirPath: req.dirPath,
+        processed: 0,
+        total: req.filePaths.length,
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        done: false
+      })
+      try {
+        const res = await api.ingestDirectoryBatch(req)
+        setDirIngestResult(res)
+        setDirIngestProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                batchId: res.batchId,
+                processed: res.total,
+                total: res.total,
+                succeeded: res.succeeded,
+                skipped: res.skipped,
+                failed: res.failed,
+                done: true
+              }
+            : null
+        )
+        await refreshAll()
+        setNoticeMsg(
+          `目录批量收录完成：成功 ${res.succeeded} 条 · 跳过 ${res.skipped} 条 · 失败 ${res.failed} 条`
+        )
+      } catch (err) {
+        setDirIngestProgress(null)
+        setDirScanError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [api, refreshAll]
+  )
+
+  const handleCloseDirectoryModal = useCallback(() => {
+    if (dirIngestProgress && !dirIngestProgress.done) return
+    dirScanReqIdRef.current += 1
+    setDirModalOpen(false)
+    setDirScanLoading(false)
+    setDirScan(null)
+    setDirScanError(null)
+    setDirIngestProgress(null)
+    setDirIngestResult(null)
+  }, [dirIngestProgress])
+
   useEffect(() => {
     if (!api) return
     void refreshAll()
@@ -114,6 +230,8 @@ export default function App() {
             // Isolate listener errors
           }
         }
+      } else if (ev.type === 'batch-ingest') {
+        setDirIngestProgress(ev.progress)
       }
     })
 
@@ -121,11 +239,18 @@ export default function App() {
       void refreshAll()
     })
 
+    const unsubIntent = sdk?.lifecycle.onIntent?.((intent) => {
+      if (intent.type === 'ingest-directory' && typeof intent.dirPath === 'string' && intent.dirPath.trim()) {
+        void handleOpenDirectoryScanByPath(intent.dirPath)
+      }
+    })
+
     return () => {
       unsubProgress()
       unsubShown?.()
+      unsubIntent?.()
     }
-  }, [api, sdk, refreshAll, refreshStatus])
+  }, [api, sdk, refreshAll, refreshStatus, handleOpenDirectoryScanByPath])
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true)
@@ -409,7 +534,7 @@ export default function App() {
         const brokenCount = res.brokenSourceCount ?? 0
         if (brokenCount > 0) {
           setNoticeMsg(
-            `已切换知识库目录至 ${res.rootDir}；检测到 ${brokenCount} 条失效的源文件引用，请前往「收录记录 → 源文件变更与同步」批量修复`
+            `已切换知识库目录至 ${res.rootDir}；检测到 ${brokenCount} 条失效的源文件引用，请前往「收录记录 → 全部已收录文件位置与同步」批量修复`
           )
         } else {
           setNoticeMsg(`已切换知识库目录至 ${res.rootDir}`)
@@ -429,7 +554,7 @@ export default function App() {
         const brokenCount = res.brokenSourceCount ?? 0
         if (brokenCount > 0) {
           setNoticeMsg(
-            `已打开知识库目录 ${res.rootDir}；检测到 ${brokenCount} 条失效的源文件引用，请前往「收录记录 → 源文件变更与同步」批量修复`
+            `已打开知识库目录 ${res.rootDir}；检测到 ${brokenCount} 条失效的源文件引用，请前往「收录记录 → 全部已收录文件位置与同步」批量修复`
           )
         } else {
           setNoticeMsg(`已打开知识库目录 ${res.rootDir}`)
@@ -519,7 +644,14 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className="kb-btn kb-btn-primary"
+            disabled={busy}
+            onClick={() => void handleSelectDirectoryForIngest()}
+          >
+            📁 导入文件夹
+          </button>
           <button className="kb-btn" disabled={busy} onClick={() => void refreshAll()}>
             刷新状态
           </button>
@@ -648,6 +780,7 @@ export default function App() {
           onRevealSourceFile={handleRevealSourceFile}
           onCaptureClipboard={handleCaptureClipboard}
           onCaptureScreenshot={handleCaptureScreenshot}
+          onSelectDirectoryForIngest={handleSelectDirectoryForIngest}
           onReprocessEntry={handleReprocessEntry}
           onUndoJob={handleUndoJob}
           onOpenEntry={handleOpenEntry}
@@ -670,6 +803,19 @@ export default function App() {
           onRebuildIndex={handleRebuildIndex}
         />
       )}
+      <DirectoryIngestModal
+        open={dirModalOpen}
+        loading={dirScanLoading}
+        scan={dirScan}
+        error={dirScanError}
+        spaces={status?.config.spaces ?? []}
+        defaultFileIngestMode={status?.config.fileIngestMode ?? 'link'}
+        progress={dirIngestProgress}
+        result={dirIngestResult}
+        onConfirm={handleConfirmDirectoryIngest}
+        onOpenEntry={handleOpenEntry}
+        onClose={handleCloseDirectoryModal}
+      />
     </div>
   )
 }

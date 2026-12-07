@@ -49,7 +49,7 @@ export const JOB_STATE_META: Record<KbJobState, { label: string; badgeClass: str
 export const SOURCE_SYNC_STATE_META: Record<KbSourceSyncState, { label: string; badgeClass: string }> = {
   synced: { label: '已同步', badgeClass: 'kb-badge-ok' },
   modified: { label: '已更新', badgeClass: 'kb-badge-warn' },
-  missing: { label: '文件失效', badgeClass: 'kb-badge-danger' }
+  missing: { label: '源文件失效', badgeClass: 'kb-badge-danger' }
 }
 
 export const TIMELINE_KIND_META: Record<KbTimelineEventKind, { label: string; badgeClass: string }> = {

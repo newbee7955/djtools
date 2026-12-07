@@ -200,6 +200,35 @@ export function SettingsTab({
         </div>
       )}
 
+      {/* 知识库迁移指南 */}
+      <div className="kb-card">
+        <h2>知识库迁移指南</h2>
+        <ol className="kb-guide-steps">
+          <li className="kb-guide-step">
+            <span className="kb-guide-step-num">1</span>
+            <div className="min-w-0 flex-1 text-xs leading-relaxed" style={{ color: 'var(--kb-text-secondary)' }}>
+              <strong style={{ color: 'var(--kb-text-heading)' }}>导出设置与 AI Key：</strong>
+              在豆角主界面左侧进入「应用设置 → 全局配置备份与迁移」，勾选「📚 知识库设置」与「🤖 AI 服务配置」导出加密备份文件。
+            </div>
+          </li>
+          <li className="kb-guide-step">
+            <span className="kb-guide-step-num">2</span>
+            <div className="min-w-0 flex-1 text-xs leading-relaxed" style={{ color: 'var(--kb-text-secondary)' }}>
+              <strong style={{ color: 'var(--kb-text-heading)' }}>复制知识库目录：</strong>
+              将上方整个知识库文件夹（含 Markdown 笔记、<code className="kb-md-inline-code">assets/</code> 附件和{' '}
+              <code className="kb-md-inline-code">.kb/</code> 索引）拷贝到新路径或新电脑。
+            </div>
+          </li>
+          <li className="kb-guide-step">
+            <span className="kb-guide-step-num">3</span>
+            <div className="min-w-0 flex-1 text-xs leading-relaxed" style={{ color: 'var(--kb-text-secondary)' }}>
+              <strong style={{ color: 'var(--kb-text-heading)' }}>新机恢复并复用索引：</strong>
+              在新机导入配置备份，再点击上方「打开已有知识库」选择拷贝的目录即可直接复用索引（无需重新向量化）；若引用源文件也更换了目录，到「收录记录 → 选择新根目录批量修复失效引用」按大小与 SHA-256 一键恢复。
+            </div>
+          </li>
+        </ol>
+      </div>
+
       {/* 2. 空间管理 */}
       <div className="kb-card">
         <h2>空间管理</h2>
