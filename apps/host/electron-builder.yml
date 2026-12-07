@@ -11,6 +11,12 @@ files:
   - build/icon.ico
   - build/icon.png
   - package.json
+  # Exclude non-Windows/ARM64 ONNX native binaries and unused onnxruntime-web bundles (Node uses onnxruntime-node).
+  - "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**"
+  - "!node_modules/onnxruntime-node/bin/napi-v6/linux/**"
+  - "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
+  - "!node_modules/onnxruntime-web/**"
+  - "!node_modules/@huggingface/transformers/node_modules/onnxruntime-web/**"
 asarUnpack:
   # Tesseract Node 7 runtime closure (built-in fetch and zlib).
   # The unpacked entry/worker cannot resolve siblings inside app.asar.
@@ -20,11 +26,15 @@ asarUnpack:
   - node_modules/is-url/**
   - node_modules/bmp-js/**
   - node_modules/wasm-feature-detect/**
-  # Knowledge base local embedding runtime (ONNX native/WASM binaries cannot load from inside app.asar).
+  # Knowledge base local embedding runtime (ONNX + sharp native DLLs/.node addons cannot load from inside app.asar).
   - node_modules/@huggingface/transformers/**
   - node_modules/onnxruntime-common/**
   - node_modules/onnxruntime-node/**
-  - node_modules/onnxruntime-web/**
+  - node_modules/sharp/**
+  - node_modules/@img/sharp-win32-x64/**
+  - node_modules/@img/colour/**
+  - node_modules/detect-libc/**
+  - node_modules/semver/**
 extraResources:
   - from: release/album-assets
     to: album-assets

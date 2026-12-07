@@ -53,8 +53,32 @@ function defaultAssetUrls(relPath: string): string[] {
   return [`${HF_MIRROR_BASE}/${relPath}`, `${HF_OFFICIAL_BASE}/${relPath}`]
 }
 
+// Verified against Xenova/bge-base-zh-v1.5 (main):
+// - onnx/model_quantized.onnx: Git LFS pointer sha256 + exact byte length
+// - JSON metadata files: downloaded bytes verified against HuggingFace git blob SHA-1 OIDs + SHA-256 hashed
+const BGE_MODEL_METADATA: Record<(typeof BGE_MODEL_FILES)[number], { expectedBytes: number; sha256: string }> = {
+  'onnx/model_quantized.onnx': {
+    expectedBytes: 102_868_746,
+    sha256: 'b665f3bba56c3119bc76ba131ebcc544d720a7408cb11581bdf354aaa0198d43'
+  },
+  'tokenizer.json': {
+    expectedBytes: 439_124,
+    sha256: '7dfbf1966ebf99d471c3796e9b457329d2b2182b817e144f1e904b957745c839'
+  },
+  'tokenizer_config.json': {
+    expectedBytes: 366,
+    sha256: '9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3'
+  },
+  'config.json': {
+    expectedBytes: 938,
+    sha256: '855206771223efad2dfb8e212a716b20c4c71c8094309ca2da79d31bacb03276'
+  }
+}
+
 export const DEFAULT_BGE_ASSETS: EmbeddingModelAsset[] = BGE_MODEL_FILES.map((relPath) => ({
   relPath,
+  expectedBytes: BGE_MODEL_METADATA[relPath].expectedBytes,
+  sha256: BGE_MODEL_METADATA[relPath].sha256,
   urls: defaultAssetUrls(relPath)
 }))
 

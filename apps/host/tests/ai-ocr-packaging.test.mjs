@@ -1,28 +1,55 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { cp, mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
 import { load as loadYaml } from 'js-yaml'
 
-const require=createRequire(import.meta.url),run=promisify(execFile)
+const run=promisify(execFile)
 const hostRoot=fileURLToPath(new URL('..',import.meta.url))
 const root=await mkdtemp(join(tmpdir(),'doujiao-ocr-packaged-'))
 const modules=join(root,'resources','app.asar.unpacked','node_modules')
 await mkdir(modules,{recursive:true})
 const config=loadYaml(await readFile(join(hostRoot,'electron-builder.yml'),'utf8'))
+function resolvePackageDir(name){
+ let dir=resolve(hostRoot)
+ while(true){
+  const candidate=join(dir,'node_modules',...name.split('/'))
+  if(existsSync(join(candidate,'package.json')))return candidate
+  const parent=dirname(dir)
+  if(parent===dir)throw new Error(`Package not found in node_modules: ${name}`)
+  dir=parent
+ }
+}
+const excludedPrefixes=(config.files??[])
+ .filter(entry=>typeof entry==='string'&&entry.startsWith('!node_modules/'))
+ .map(entry=>entry.slice(1).replace(/\/\*\*$/,''))
+function isExcluded(relPath){
+ return excludedPrefixes.some(prefix=>relPath===prefix||relPath.startsWith(`${prefix}/`))
+}
 // Stage only actual builder-selected packages outside the repository ancestor chain.
 // No NODE_PATH fallback or access to app.asar's dependency tree is available.
-for(const pattern of config.asarUnpack){
- const match=/^node_modules\/([^/]+)\/\*\*$/.exec(pattern)
+await Promise.all((config.asarUnpack??[]).map(async pattern=>{
+ const match=/^node_modules\/((?:@[^/]+\/)?[^/]+)\/\*\*$/.exec(pattern)
  assert.ok(match,`Unsupported unpack pattern: ${pattern}`)
- const name=match[1],source=dirname(require.resolve(`${name}/package.json`))
- await cp(source,join(modules,name),{recursive:true})
-}
+ const name=match[1]
+ if(isExcluded(`node_modules/${name}`))return
+ const source=resolvePackageDir(name)
+ const dest=join(modules,...name.split('/'))
+ await mkdir(dirname(dest),{recursive:true})
+ await cp(source,dest,{
+  recursive:true,
+  filter:srcPath=>{
+   const rel=relative(source,srcPath).replace(/\\/g,'/')
+   const normalized=rel?`node_modules/${name}/${rel}`:`node_modules/${name}`
+   return !isExcluded(normalized)
+  }
+ })
+}))
 test.after(()=>rm(root,{recursive:true,force:true}))
 async function isolated(script){return run(process.execPath,['-e',script,modules],{cwd:root,env:{...process.env,NODE_PATH:''},timeout:10000})}
 
