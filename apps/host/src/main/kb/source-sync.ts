@@ -1,0 +1,477 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { lstat, readdir, readFile } from 'node:fs/promises'
+import path from 'node:path'
+import {
+  DEFAULT_KB_SPACES,
+  MAX_PARSE_FILE_BYTES,
+  type KbFileIngestMode,
+  type KbFrontMatter,
+  type KbSourceEntryStatus,
+  type KbSourceSyncOptions,
+  type KbSourceSyncResult,
+  type KbSourceSyncState
+} from '../../shared/kb.ts'
+import type { KbConfigStore } from './kb-config.ts'
+import type { KbPipelineAiAdapter } from './kb-ingest-pipeline.ts'
+import { classifyWithFallback } from './classify.ts'
+import {
+  normalizeParsedFrontMatter,
+  parseEntryMarkdown,
+  renderEntryMarkdown,
+  replaceRawContentSection,
+  scanKbContext,
+  serializeEntryMarkdown,
+  updateEntryFrontMatterAtomic,
+  validateEditableEntryPath
+} from './entry-writer.ts'
+import { prepareImageForVision, type ImageResizer } from './image-prep.ts'
+import { parseFileForKb } from './parsers/index.ts'
+import { detectSensitiveContent } from './sensitive.ts'
+
+const MAX_ENTRY_SCAN_BYTES = 10 * 1024 * 1024
+
+const SYNC_STATE_PRIORITY: Record<KbSourceSyncState, number> = {
+  modified: 0,
+  missing: 1,
+  synced: 2
+}
+
+const STANDARD_TEMPLATE_HEADINGS = new Set([
+  '现象',
+  '环境',
+  '原因',
+  '解决方案',
+  '参考',
+  '要点',
+  '详细内容',
+  '适用场景',
+  '日期',
+  '事项',
+  '结论或感想',
+  '待跟进',
+  '内容',
+  '下一步',
+  '原文',
+  '原始内容'
+])
+
+export interface KbSourceSyncDeps {
+  configStore?: Pick<KbConfigStore, 'getConfig'>
+  ai?: KbPipelineAiAdapter
+  resizeImage?: ImageResizer
+  onEntryUpdated?: (relativePath: string) => void | Promise<void>
+}
+
+async function computeFileSha256Stream(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', reject)
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+function extractExistingRawText(body: string, isImage: boolean): string {
+  const match = body.match(/(?:^|\r?\n)## (?:原文|原始内容)[ \t]*\r?\n([\s\S]*)$/)
+  let section = (match ? match[1] : body).trim()
+  if (isImage) {
+    section = section.replace(/^!\[[^\]]*\]\((?:<[^>]+>|[^)]+)\)\s*/, '').trim()
+  }
+  return section === '（无正文）' ? '' : section
+}
+
+function detectRawHeading(body: string): '## 原始内容' | '## 原文' {
+  const match = body.match(/(?:^|\r?\n)(## (?:原始内容|原文))[ \t]*(?:\r?\n|$)/)
+  return match && match[1] === '## 原始内容' ? '## 原始内容' : '## 原文'
+}
+
+function extractCustomSectionsBeforeRaw(body: string): string[] {
+  const rawMatch = body.match(/(^|\r?\n)## (?:原始内容|原文)[ \t]*(?:\r?\n|$)/)
+  const prefix = rawMatch && rawMatch.index !== undefined ? body.slice(0, rawMatch.index) : body
+  const lines = prefix.split(/\r?\n/)
+
+  const customSections: string[] = []
+  let inFence = false
+  let currentHeading: string | null = null
+  let currentLines: string[] = []
+
+  const flush = (): void => {
+    if (currentHeading !== null && !STANDARD_TEMPLATE_HEADINGS.has(currentHeading)) {
+      const text = currentLines.join('\n').trim()
+      if (text) customSections.push(text)
+    }
+    currentHeading = null
+    currentLines = []
+  }
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence
+    }
+    if (!inFence) {
+      const headingMatch = line.match(/^##\s+(.+?)\s*$/)
+      if (headingMatch) {
+        flush()
+        currentHeading = headingMatch[1].trim()
+        currentLines = [line]
+        continue
+      }
+    }
+    if (currentHeading !== null) {
+      currentLines.push(line)
+    }
+  }
+  flush()
+  return customSections
+}
+
+function spliceCustomSectionsBeforeRaw(
+  body: string,
+  customSections: string[],
+  rawHeading: '## 原始内容' | '## 原文'
+): string {
+  let nextBody = body
+  const rawMatch = nextBody.match(/(^|\r?\n)(## (?:原始内容|原文))([ \t]*(?:\r?\n|$))/)
+  if (!rawMatch || rawMatch.index === undefined) {
+    if (customSections.length === 0) return nextBody
+    const trimmed = nextBody.replace(/\s+$/, '')
+    return `${trimmed}\n\n${customSections.join('\n\n')}\n`
+  }
+
+  const before = nextBody.slice(0, rawMatch.index + rawMatch[1].length)
+  const after = nextBody.slice(rawMatch.index + rawMatch[1].length + rawMatch[2].length)
+  const customBlock = customSections.length > 0 ? `${customSections.join('\n\n')}\n\n` : ''
+  nextBody = `${before}${customBlock}${rawHeading}${after}`
+  return nextBody
+}
+
+function resolveSourceMode(fm: KbFrontMatter): KbFileIngestMode {
+  if (fm.source.mode === 'copy' || fm.source.mode === 'link') {
+    return fm.source.mode
+  }
+  return fm.attachment ? 'copy' : 'link'
+}
+
+/**
+ * Recursively scan KB entries under `rootDir` (excluding `.kb/`, `assets/`, and hidden dirs)
+ * and detect sync state (`synced`, `modified`, `missing`) for all entries backed by local files.
+ */
+export async function scanSourceSyncStatuses(rootDir: string): Promise<KbSourceEntryStatus[]> {
+  const results: KbSourceEntryStatus[] = []
+
+  const walk = async (absDir: string, relDir: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(absDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue
+      if (ent.isDirectory()) {
+        if (!relDir && /^(?:\.kb|assets)$/i.test(ent.name)) continue
+        const nextRel = relDir ? `${relDir}/${ent.name}` : ent.name
+        await walk(path.join(absDir, ent.name), nextRel)
+        continue
+      }
+      if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.md')) continue
+
+      const absFile = path.join(absDir, ent.name)
+      const relPath = relDir ? `${relDir}/${ent.name}` : ent.name
+      try {
+        const fileStat = await lstat(absFile)
+        if (!fileStat.isFile() || fileStat.size > MAX_ENTRY_SCAN_BYTES) continue
+        const md = await readFile(absFile, 'utf8')
+        const { frontMatter: rawFm } = parseEntryMarkdown(md)
+        const fm = normalizeParsedFrontMatter(rawFm)
+        if (fm.source.type !== 'file') continue
+        const sourcePath = typeof fm.source.path === 'string' ? fm.source.path.trim() : ''
+        if (!sourcePath) continue
+
+        const recordedMtime = fm.source.mtime
+        const recordedSize = fm.source.size
+        const recordedSha256 = fm.source.sha256
+
+        let state: KbSourceSyncState = 'missing'
+        let currentMtime: number | undefined
+        let currentSize: number | undefined
+
+        try {
+          const srcStat = await lstat(sourcePath)
+          if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
+            currentMtime = Math.round(srcStat.mtimeMs)
+            currentSize = srcStat.size
+            if (
+              recordedMtime !== undefined &&
+              currentMtime === recordedMtime &&
+              recordedSize !== undefined &&
+              currentSize === recordedSize
+            ) {
+              state = 'synced'
+            } else {
+              const actualSha256 = await computeFileSha256Stream(sourcePath)
+              state = recordedSha256 && actualSha256 === recordedSha256 ? 'synced' : 'modified'
+            }
+          }
+        } catch {
+          state = 'missing'
+        }
+
+        results.push({
+          relativePath: relPath,
+          title: fm.title.trim() || path.basename(relPath, '.md'),
+          space: fm.space,
+          category: fm.category,
+          sourcePath,
+          sourceName: fm.source.name?.trim() || path.basename(sourcePath),
+          sourceMode: resolveSourceMode(fm),
+          state,
+          ...(recordedMtime !== undefined ? { recordedMtime } : {}),
+          ...(currentMtime !== undefined ? { currentMtime } : {}),
+          ...(recordedSize !== undefined ? { recordedSize } : {}),
+          ...(currentSize !== undefined ? { currentSize } : {}),
+          privacy: fm.privacy,
+          updatedAt: fm.updatedAt || fm.capturedAt
+        })
+      } catch {
+        // Skip unreadable markdown entry
+      }
+    }
+  }
+
+  await walk(rootDir, '')
+
+  results.sort((a, b) => {
+    const prioDiff = SYNC_STATE_PRIORITY[a.state] - SYNC_STATE_PRIORITY[b.state]
+    if (prioDiff !== 0) return prioDiff
+    const timeDiff = b.updatedAt.localeCompare(a.updatedAt)
+    if (timeDiff !== 0) return timeDiff
+    return a.relativePath.localeCompare(b.relativePath)
+  })
+
+  return results
+}
+
+/**
+ * Re-parse a file-backed KB entry from its original source file, updating raw content and source metadata
+ * atomically while preserving user-edited sections and optionally re-running AI classification.
+ */
+export async function syncSourceEntry(
+  rootDir: string,
+  relativePath: string,
+  deps: KbSourceSyncDeps,
+  options?: KbSourceSyncOptions
+): Promise<KbSourceSyncResult> {
+  const { normalizedRel, absPath } = validateEditableEntryPath(rootDir, relativePath)
+  const existingMd = await readFile(absPath, 'utf8')
+  const { frontMatter: rawFm, body: existingBody } = parseEntryMarkdown(existingMd)
+  const fm = normalizeParsedFrontMatter(rawFm)
+
+  if (fm.source.type !== 'file' || !fm.source.path?.trim()) {
+    return {
+      relativePath: normalizedRel,
+      updated: false,
+      state: 'missing',
+      error: '该条目未关联本地源文件'
+    }
+  }
+
+  const sourcePath = fm.source.path.trim()
+  let srcStat
+  try {
+    srcStat = await lstat(sourcePath)
+  } catch {
+    return {
+      relativePath: normalizedRel,
+      updated: false,
+      state: 'missing',
+      error: '源文件不存在或无法访问'
+    }
+  }
+
+  if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+    return {
+      relativePath: normalizedRel,
+      updated: false,
+      state: 'missing',
+      error: '源文件不存在或无法访问'
+    }
+  }
+
+  if (srcStat.size > MAX_PARSE_FILE_BYTES) {
+    return {
+      relativePath: normalizedRel,
+      updated: false,
+      state: 'modified',
+      error: '文件大小超过 100MB 解析上限'
+    }
+  }
+
+  const newMtime = Math.round(srcStat.mtimeMs)
+  const streamSha256 = await computeFileSha256Stream(sourcePath)
+  const parsed = await parseFileForKb(sourcePath)
+  const newSha256 = parsed.sha256 || streamSha256
+  const newSize = parsed.size
+
+  const cfg = deps.configStore?.getConfig()
+  const aiAllowedByConfig = cfg ? cfg.aiEnabled : true
+  const wantsAi = Boolean(options?.reprocessAi)
+  const canConsiderAi = wantsAi && fm.privacy !== 'private' && Boolean(deps.ai) && aiAllowedByConfig
+
+  let nextRawContent = ''
+  let aiReprocessed = false
+  let reprocessClassification: Awaited<ReturnType<typeof classifyWithFallback>> | null = null
+
+  if (parsed.kind === 'image') {
+    const existingText = extractExistingRawText(existingBody, true)
+    nextRawContent = existingText
+
+    if (canConsiderAi && deps.ai && deps.ai.hasVisionProvider()) {
+      const consented = await deps.ai.ensureCloudConsent({ isImage: true })
+      if (consented) {
+        const prepped = await prepareImageForVision(parsed.bytes, deps.resizeImage)
+        const spaceNames = (cfg?.spaces ?? DEFAULT_KB_SPACES).map((s) => s.name)
+        const ctx = await scanKbContext(rootDir, spaceNames)
+        const classification = await classifyWithFallback(deps.ai, {
+          spaces: spaceNames,
+          categoryTree: ctx.categoryTree,
+          topTags: ctx.topTags,
+          sourceType: 'file',
+          sourceName: parsed.fileName,
+          imageDataUrl: prepped.dataUrl,
+          isImage: true
+        })
+        if (classification.ai.status === 'done') {
+          reprocessClassification = classification
+          nextRawContent = classification.content ?? existingText
+          aiReprocessed = true
+        }
+      }
+    }
+  } else {
+    nextRawContent = parsed.text
+    if (canConsiderAi && deps.ai) {
+      const sensitive = detectSensitiveContent(parsed.text)
+      if (!sensitive.sensitive) {
+        const consented = await deps.ai.ensureCloudConsent({ isImage: false })
+        if (consented) {
+          const spaceNames = (cfg?.spaces ?? DEFAULT_KB_SPACES).map((s) => s.name)
+          const ctx = await scanKbContext(rootDir, spaceNames)
+          const classification = await classifyWithFallback(deps.ai, {
+            spaces: spaceNames,
+            categoryTree: ctx.categoryTree,
+            topTags: ctx.topTags,
+            sourceType: 'file',
+            sourceName: parsed.fileName,
+            text: parsed.text,
+            isImage: false
+          })
+          if (classification.ai.status === 'done') {
+            reprocessClassification = classification
+            aiReprocessed = true
+          }
+        }
+      }
+    }
+  }
+
+  const nextContentHash = createHash('sha256')
+    .update(nextRawContent || '')
+    .update('\0')
+    .update(newSha256)
+    .digest('hex')
+  const nowIso = new Date().toISOString()
+  const imageRelPath = parsed.kind === 'image' ? fm.attachment : undefined
+
+  await updateEntryFrontMatterAtomic(rootDir, normalizedRel, (currentFm, currentBody) => {
+    const nextFm: KbFrontMatter = {
+      ...currentFm,
+      source: {
+        ...currentFm.source,
+        type: 'file',
+        name: currentFm.source.name ?? parsed.fileName,
+        path: sourcePath,
+        size: newSize,
+        mtime: newMtime,
+        mode: resolveSourceMode(currentFm),
+        sha256: newSha256
+      },
+      updatedAt: nowIso,
+      contentHash: nextContentHash
+    }
+
+    if (aiReprocessed && reprocessClassification) {
+      nextFm.type = reprocessClassification.type
+      if (reprocessClassification.tags.length > 0) {
+        nextFm.tags = reprocessClassification.tags.slice(0, 5)
+      }
+      nextFm.ai = reprocessClassification.ai
+
+      const customSections = extractCustomSectionsBeforeRaw(currentBody)
+      const rawHeading = detectRawHeading(currentBody)
+      const rendered = renderEntryMarkdown(nextFm, {
+        summary: reprocessClassification.summary,
+        fields: reprocessClassification.fields,
+        rawContent: nextRawContent,
+        imageRelPath
+      })
+      const { body: renderedBody } = parseEntryMarkdown(rendered)
+      const nextBody = spliceCustomSectionsBeforeRaw(renderedBody, customSections, rawHeading)
+      return { frontMatter: nextFm, body: nextBody }
+    }
+
+    const withUpdatedFm = serializeEntryMarkdown(nextFm, currentBody)
+    const replacedMd = replaceRawContentSection(withUpdatedFm, nextRawContent, {
+      imageRelPath,
+      title: nextFm.title
+    })
+    const { body: nextBody } = parseEntryMarkdown(replacedMd)
+    return { frontMatter: nextFm, body: nextBody }
+  })
+
+  await deps.onEntryUpdated?.(normalizedRel)
+  return {
+    relativePath: normalizedRel,
+    updated: true,
+    state: 'synced',
+    aiReprocessed
+  }
+}
+
+/**
+ * Deduplicate `relativePaths` and run `syncSourceEntry` sequentially,
+ * catching per-item errors so one failing entry never aborts remaining items.
+ */
+export async function syncSourceEntriesBatch(
+  rootDir: string,
+  relativePaths: string[],
+  deps: KbSourceSyncDeps,
+  options?: KbSourceSyncOptions
+): Promise<KbSourceSyncResult[]> {
+  const seen = new Set<string>()
+  const uniquePaths: string[] = []
+  for (const raw of relativePaths) {
+    const normalized = String(raw ?? '').replace(/\\/g, '/').trim()
+    if (!normalized || seen.has(normalized)) continue
+    seen.add(normalized)
+    uniquePaths.push(normalized)
+  }
+
+  const results: KbSourceSyncResult[] = []
+  for (const relPath of uniquePaths) {
+    try {
+      const res = await syncSourceEntry(rootDir, relPath, deps, options)
+      results.push(res)
+    } catch (err: unknown) {
+      results.push({
+        relativePath: relPath,
+        updated: false,
+        state: 'missing',
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+  return results
+}

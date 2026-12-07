@@ -3,16 +3,22 @@ import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_CLIPBOARD_SHORTCUT,
+  DEFAULT_FILE_INGEST_MODE,
   DEFAULT_KB_SPACES,
   DEFAULT_MAX_ATTACHMENT_BYTES,
   DEFAULT_SCREENSHOT_SHORTCUT,
   KB_RESERVED_INBOX_SPACE,
   type KbConfig,
+  type KbFileIngestMode,
   type KbMetaFile,
   type KbSpaceConfig
 } from '../../shared/kb.ts'
 
 const INVALID_SPACE_RE = /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
+function normalizeFileIngestMode(value: unknown): KbFileIngestMode {
+  return value === 'copy' ? 'copy' : DEFAULT_FILE_INGEST_MODE
+}
 
 /** Validate and normalize user-defined knowledge base spaces, rejecting reserved names and invalid path segments. */
 export function validateSpaces(spaces: KbSpaceConfig[]): KbSpaceConfig[] {
@@ -131,6 +137,7 @@ export class KbConfigStore {
       clipboardShortcut: DEFAULT_CLIPBOARD_SHORTCUT,
       screenshotShortcut: DEFAULT_SCREENSHOT_SHORTCUT,
       maxAttachmentBytes: DEFAULT_MAX_ATTACHMENT_BYTES,
+      fileIngestMode: DEFAULT_FILE_INGEST_MODE,
       aiEnabled: true,
       contextMenuEnabled: false,
       consentedCloudModels: []
@@ -174,6 +181,9 @@ export class KbConfigStore {
               candidate.maxAttachmentBytes >= 0
             ) {
               next.maxAttachmentBytes = Math.round(candidate.maxAttachmentBytes)
+            }
+            if (candidate.fileIngestMode !== undefined) {
+              next.fileIngestMode = normalizeFileIngestMode(candidate.fileIngestMode)
             }
             if (typeof candidate.aiEnabled === 'boolean') {
               next.aiEnabled = candidate.aiEnabled
@@ -238,6 +248,9 @@ export class KbConfigStore {
         throw new Error('大文件阈值无效')
       }
       next.maxAttachmentBytes = Math.round(definedPatch.maxAttachmentBytes)
+    }
+    if (definedPatch.fileIngestMode !== undefined) {
+      next.fileIngestMode = normalizeFileIngestMode(definedPatch.fileIngestMode)
     }
     if (definedPatch.consentedCloudModels !== undefined) {
       next.consentedCloudModels = Array.from(

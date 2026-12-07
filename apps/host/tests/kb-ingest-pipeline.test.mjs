@@ -159,11 +159,24 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     assert.match(parsedImg.body, /图中有保存按钮和标题栏文字/)
     assert.match(parsedImg.body, /!\[界面截图笔记\]\(.*assets\//)
 
-    // 5. File ingest for normal .txt copies attachment; >20MB .txt omits attachment from assets/ and front-matter
+    // 5. File ingest defaults to link mode (no copy to assets/); copy mode copies <=20MB and omits >20MB from assets/
+    const linkedTxtPath = join(dir, 'linked-note.txt')
+    writeFileSync(linkedTxtPath, 'Linked txt content for Node debugging\nLine 2', 'utf8')
+    const linkedFileJob = await pipeline.ingestFile(linkedTxtPath)
+    assert.equal(linkedFileJob.state, 'written')
+    assert.equal(linkedFileJob.attachmentPath, undefined)
+    assert.equal(linkedFileJob.fileIngestMode, 'link')
+    const parsedLinked = parseEntryMarkdown(readFileSync(join(root, linkedFileJob.writtenPath), 'utf8'))
+    assert.equal(parsedLinked.frontMatter.attachment, undefined)
+    assert.equal(parsedLinked.frontMatter.source.mode, 'link')
+    assert.equal(typeof parsedLinked.frontMatter.source.mtime, 'number')
+
+    await cfg.updateConfig({ fileIngestMode: 'copy' })
     const smallTxtPath = join(dir, 'small-note.txt')
     writeFileSync(smallTxtPath, 'Small txt content for Node debugging\nLine 2', 'utf8')
     const smallFileJob = await pipeline.ingestFile(smallTxtPath)
     assert.equal(smallFileJob.state, 'written')
+    assert.equal(smallFileJob.fileIngestMode, 'copy')
     assert.ok(smallFileJob.attachmentPath?.startsWith('assets/'))
     assert.equal(existsSync(join(root, smallFileJob.attachmentPath)), true)
 
@@ -172,11 +185,14 @@ test('KbIngestPipeline runs text, image (vision), file (>20MB omission), sensiti
     writeFileSync(largeTxtPath, over20Mb)
     const largeFileJob = await pipeline.ingestFile(largeTxtPath)
     assert.equal(largeFileJob.state, 'written')
+    assert.equal(largeFileJob.fileIngestMode, 'copy')
     assert.equal(largeFileJob.attachmentPath, undefined)
     const parsedLarge = parseEntryMarkdown(readFileSync(join(root, largeFileJob.writtenPath), 'utf8'))
     assert.equal(parsedLarge.frontMatter.attachment, undefined)
+    assert.equal(parsedLarge.frontMatter.source.mode, 'copy')
     assert.equal(parsedLarge.frontMatter.source.size, over20Mb.byteLength)
     assert.equal(parsedLarge.frontMatter.source.path, largeTxtPath)
+    await cfg.updateConfig({ fileIngestMode: 'link' })
 
     // 6. Pending Inbox entry (both text and image) can be reprocessed when AI recovers
     aiAvailable = false

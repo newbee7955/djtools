@@ -4,12 +4,16 @@ import { mkdir, open, readdir, readFile, rename, stat, unlink } from 'node:fs/pr
 import path from 'node:path'
 import * as yaml from 'js-yaml'
 import { workspaceChild } from '../services/workspace-path.ts'
-import type {
-  KbAiMeta,
-  KbEntryType,
-  KbFrontMatter,
-  KbPrivacy,
-  KbSourceMeta
+import {
+  KB_ENTRY_TYPES,
+  type KbAiMeta,
+  type KbAiStatus,
+  type KbEntryStatus,
+  type KbEntryType,
+  type KbFrontMatter,
+  type KbPrivacy,
+  type KbSourceMeta,
+  type KbSourceType
 } from '../../shared/kb.ts'
 
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
@@ -63,6 +67,125 @@ function formatTextField(value: string | string[] | undefined, fallback = '无')
   return text || fallback
 }
 
+function cleanSourceMeta(source: KbSourceMeta): KbSourceMeta {
+  const cleaned: KbSourceMeta = {
+    type: source.type,
+    sha256: source.sha256
+  }
+  if (source.name !== undefined) cleaned.name = source.name
+  if (source.path !== undefined) cleaned.path = source.path
+  if (source.size !== undefined) cleaned.size = source.size
+  if (source.mtime !== undefined) cleaned.mtime = source.mtime
+  if (source.mode !== undefined) cleaned.mode = source.mode
+  return cleaned
+}
+
+function cleanAiMeta(ai: KbAiMeta): KbAiMeta {
+  const cleaned: KbAiMeta = {
+    status: ai.status
+  }
+  if (ai.model !== undefined) cleaned.model = ai.model
+  if (ai.reason !== undefined) cleaned.reason = ai.reason
+  return cleaned
+}
+
+function cleanFrontMatterForYaml(frontMatter: KbFrontMatter): KbFrontMatter {
+  const cleaned: KbFrontMatter = {
+    title: frontMatter.title,
+    space: frontMatter.space,
+    category: frontMatter.category,
+    type: frontMatter.type,
+    tags: Array.isArray(frontMatter.tags) ? frontMatter.tags : [],
+    privacy: frontMatter.privacy,
+    status: frontMatter.status,
+    supersedes: Array.isArray(frontMatter.supersedes) ? frontMatter.supersedes : [],
+    supersededBy: frontMatter.supersededBy ?? null,
+    related: Array.isArray(frontMatter.related) ? frontMatter.related : [],
+    source: cleanSourceMeta(frontMatter.source),
+    ...(frontMatter.attachment !== undefined ? { attachment: frontMatter.attachment } : {}),
+    capturedAt: frontMatter.capturedAt,
+    updatedAt: frontMatter.updatedAt,
+    ai: cleanAiMeta(frontMatter.ai),
+    contentHash: frontMatter.contentHash
+  }
+  return cleaned
+}
+
+/** Serialize typed YAML front-matter and Markdown body back to an entry string. */
+export function serializeEntryMarkdown(frontMatter: KbFrontMatter, body: string): string {
+  const cleaned = cleanFrontMatterForYaml(frontMatter)
+  const yamlBlock = yaml.dump(cleaned, { lineWidth: 120, noRefs: true }).trimEnd()
+  const normalizedBody = body.replace(/^\r?\n+/, '')
+  if (!normalizedBody) {
+    return `---\n${yamlBlock}\n---\n`
+  }
+  const trailing = normalizedBody.endsWith('\n') ? '' : '\n'
+  return `---\n${yamlBlock}\n---\n\n${normalizedBody}${trailing}`
+}
+
+/** Normalize a raw YAML front-matter dictionary into a typed `KbFrontMatter`. */
+export function normalizeParsedFrontMatter(raw: Record<string, unknown>): KbFrontMatter {
+  const toStrArray = (val: unknown): string[] =>
+    Array.isArray(val) ? val.map((item) => String(item).trim()).filter(Boolean) : []
+
+  const rawSource =
+    raw.source && typeof raw.source === 'object' && !Array.isArray(raw.source)
+      ? (raw.source as Record<string, unknown>)
+      : {}
+  const sourceType: KbSourceType =
+    rawSource.type === 'screenshot' ||
+    rawSource.type === 'clipboard' ||
+    rawSource.type === 'file' ||
+    rawSource.type === 'mcp'
+      ? rawSource.type
+      : 'file'
+  const source: KbSourceMeta = {
+    type: sourceType,
+    sha256: typeof rawSource.sha256 === 'string' ? rawSource.sha256 : ''
+  }
+  if (typeof rawSource.name === 'string') source.name = rawSource.name
+  if (typeof rawSource.path === 'string') source.path = rawSource.path
+  if (typeof rawSource.size === 'number' && Number.isFinite(rawSource.size)) source.size = rawSource.size
+  if (typeof rawSource.mtime === 'number' && Number.isFinite(rawSource.mtime)) source.mtime = Math.round(rawSource.mtime)
+  if (rawSource.mode === 'link' || rawSource.mode === 'copy') source.mode = rawSource.mode
+
+  const rawAi =
+    raw.ai && typeof raw.ai === 'object' && !Array.isArray(raw.ai)
+      ? (raw.ai as Record<string, unknown>)
+      : {}
+  const aiStatus: KbAiStatus =
+    rawAi.status === 'done' || rawAi.status === 'pending' || rawAi.status === 'skipped' ? rawAi.status : 'skipped'
+  const ai: KbAiMeta = { status: aiStatus }
+  if (typeof rawAi.model === 'string') ai.model = rawAi.model
+  if (typeof rawAi.reason === 'string') ai.reason = rawAi.reason
+
+  const rawType = raw.type as KbEntryType
+  const type: KbEntryType = KB_ENTRY_TYPES.includes(rawType) ? rawType : 'knowledge'
+  const privacy: KbPrivacy = raw.privacy === 'private' ? 'private' : 'normal'
+  const status: KbEntryStatus = raw.status === 'superseded' ? 'superseded' : 'active'
+  const capturedAt = typeof raw.capturedAt === 'string' ? raw.capturedAt : ''
+  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : capturedAt
+
+  return {
+    title: typeof raw.title === 'string' ? raw.title : '',
+    space: typeof raw.space === 'string' ? raw.space : '',
+    category: typeof raw.category === 'string' ? raw.category : '',
+    type,
+    tags: toStrArray(raw.tags),
+    privacy,
+    status,
+    supersedes: toStrArray(raw.supersedes),
+    supersededBy: typeof raw.supersededBy === 'string' && raw.supersededBy ? raw.supersededBy : null,
+    related: toStrArray(raw.related),
+    source,
+    ...(typeof raw.attachment === 'string' && raw.attachment ? { attachment: raw.attachment } : {}),
+    capturedAt,
+    updatedAt,
+    ai,
+    contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : ''
+  }
+}
+
 /** Render a knowledge base entry with YAML front-matter and type-specific Markdown sections. */
 export function renderEntryMarkdown(
   frontMatter: KbFrontMatter,
@@ -73,8 +196,7 @@ export function renderEntryMarkdown(
     imageRelPath?: string
   }
 ): string {
-  const cleanFm: Record<string, unknown> = { ...frontMatter }
-  if (cleanFm.attachment === undefined) delete cleanFm.attachment
+  const cleanFm = cleanFrontMatterForYaml(frontMatter)
   const yamlBlock = yaml.dump(cleanFm, { lineWidth: 120, noRefs: true }).trimEnd()
   const fields = body.fields ?? {}
   const sections: string[] = []
@@ -132,6 +254,54 @@ export function parseEntryMarkdown(markdown: string): { frontMatter: Record<stri
   return { frontMatter, body: match[2] }
 }
 
+/**
+ * Replace the raw content section (`## 原始内容` or `## 原文`) in an entry Markdown string
+ * while preserving YAML front-matter and all user-edited sections above it.
+ * If neither heading exists, appends a clean `## 原始内容` section.
+ */
+export function replaceRawContentSection(
+  markdown: string,
+  nextRawContent: string,
+  options?: { imageRelPath?: string; title?: string }
+): string {
+  const fmMatch = markdown.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/)
+  const fmPrefix = fmMatch ? fmMatch[1] : ''
+  const body = fmMatch ? fmMatch[2] : markdown
+
+  let altTitle = options?.title?.trim() || ''
+  if (!altTitle && options?.imageRelPath && fmMatch) {
+    const { frontMatter } = parseEntryMarkdown(markdown)
+    if (typeof frontMatter.title === 'string' && frontMatter.title.trim()) {
+      altTitle = frontMatter.title.trim()
+    }
+  }
+  if (!altTitle) altTitle = '图片'
+
+  const rawParts: string[] = []
+  if (options?.imageRelPath) {
+    const formattedPath = /[\s()]/.test(options.imageRelPath) ? `<${options.imageRelPath}>` : options.imageRelPath
+    rawParts.push(`![${altTitle}](${formattedPath})`)
+  }
+  if (nextRawContent.trim()) {
+    rawParts.push(nextRawContent.trim())
+  }
+  const rawPayload = rawParts.join('\n\n') || '（无正文）'
+
+  const sectionMatch = body.match(/(^|\r?\n)(## (?:原始内容|原文))[ \t]*(?:\r?\n|$)/)
+  if (sectionMatch && sectionMatch.index !== undefined) {
+    const heading = sectionMatch[2]
+    const before = body.slice(0, sectionMatch.index + sectionMatch[1].length)
+    return `${fmPrefix}${before}${heading}\n${rawPayload}\n`
+  }
+
+  const trimmedBody = body.replace(/\s+$/, '')
+  if (!trimmedBody) {
+    const sep = fmPrefix ? '\n' : ''
+    return `${fmPrefix}${sep}## 原始内容\n${rawPayload}\n`
+  }
+  return `${fmPrefix}${trimmedBody}\n\n## 原始内容\n${rawPayload}\n`
+}
+
 async function atomicWriteFile(absPath: string, data: Buffer | string): Promise<void> {
   await mkdir(path.dirname(absPath), { recursive: true })
   const tempPath = `${absPath}.${randomUUID()}.tmp`
@@ -145,6 +315,37 @@ async function atomicWriteFile(absPath: string, data: Buffer | string): Promise<
     await handle.close().catch(() => {})
     await unlink(tempPath).catch(() => {})
   }
+}
+
+/** Validate that a KB entry relative path resides inside rootDir and outside `.kb/` and `assets/`. */
+export function validateEditableEntryPath(rootDir: string, relativePath: string): { normalizedRel: string; absPath: string } {
+  const normalizedRel = String(relativePath ?? '').replace(/\\/g, '/').trim()
+  if (!normalizedRel) {
+    throw new Error('无效的工作区相对路径')
+  }
+  const absPath = workspaceChild(rootDir, normalizedRel, false)
+  if (/^(?:\.kb|assets)(?:\/|$)/i.test(normalizedRel)) {
+    throw new Error(`不允许修改受保护目录中的文件：${normalizedRel}`)
+  }
+  return { normalizedRel, absPath }
+}
+
+/** Atomically read, update YAML front-matter (and optionally body), and persist a KB entry. */
+export async function updateEntryFrontMatterAtomic(
+  rootDir: string,
+  relativePath: string,
+  updater: (fm: KbFrontMatter, body: string) => { frontMatter: KbFrontMatter; body?: string }
+): Promise<KbFrontMatter> {
+  const { absPath } = validateEditableEntryPath(rootDir, relativePath)
+  const rawMarkdown = await readFile(absPath, 'utf8')
+  const { frontMatter: rawFm, body } = parseEntryMarkdown(rawMarkdown)
+  const currentFm = normalizeParsedFrontMatter(rawFm)
+  const updated = updater(currentFm, body)
+  const cleanedFm = cleanFrontMatterForYaml(updated.frontMatter)
+  const nextBody = updated.body !== undefined ? updated.body : body
+  const nextMarkdown = serializeEntryMarkdown(cleanedFm, nextBody)
+  await atomicWriteFile(absPath, nextMarkdown)
+  return cleanedFm
 }
 
 /** Input payload for writing a knowledge base entry and optional attachment atomically. */
@@ -196,13 +397,15 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
   }
   const entryAbsPath = workspaceChild(rootDir, candidateRel, false)
 
-  // Copy attachment into assets/<YYYY>/<MM>/<sha8>-<safeName> when within threshold (or always for screenshots)
+  // Copy attachment into assets/<YYYY>/<MM>/<sha8>-<safeName> when within threshold (or always for screenshots / clipboard images)
   let attachmentRelPath: string | undefined
   let attachmentFromEntry: string | undefined
   const shouldCopyAttachment =
     params.attachmentBytes &&
     params.attachmentName &&
-    (params.source.type === 'screenshot' || params.attachmentBytes.byteLength <= params.maxAttachmentBytes)
+    (params.source.type === 'screenshot' ||
+      (params.source.type === 'clipboard' && Boolean(params.isImageAttachment)) ||
+      params.attachmentBytes.byteLength <= params.maxAttachmentBytes)
 
   if (shouldCopyAttachment && params.attachmentBytes && params.attachmentName) {
     const ext = sanitizeExtension(params.attachmentName)
@@ -236,11 +439,11 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
     supersedes: [],
     supersededBy: null,
     related: [],
-    source: params.source,
+    source: cleanSourceMeta(params.source),
     ...(attachmentFromEntry ? { attachment: attachmentFromEntry } : {}),
     capturedAt,
     updatedAt: capturedAt,
-    ai: params.ai,
+    ai: cleanAiMeta(params.ai),
     contentHash
   }
 

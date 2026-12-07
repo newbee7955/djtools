@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  DEFAULT_FILE_INGEST_MODE,
   KB_RESERVED_INBOX_SPACE,
   type KbCardDecision,
   type KbCardPayload,
   type KbClassifyResult,
   type KbEntryStatus,
+  type KbFileIngestMode,
   type KbFrontMatter,
   type KbJobRecord,
   type KbPrivacy,
@@ -68,7 +70,7 @@ async function atomicWriteUtf8(absPath: string, content: string): Promise<void> 
 }
 
 function extractRawContentSection(body: string, isImage: boolean): string {
-  const match = body.match(/(?:^|\r?\n)## 原文\r?\n([\s\S]*)$/)
+  const match = body.match(/(?:^|\r?\n)## (?:原文|原始内容)[ \t]*\r?\n([\s\S]*)$/)
   let section = (match ? match[1] : body).trim()
   if (isImage) {
     section = section.replace(/^!\[[^\]]*\]\((?:<[^>]+>|[^)]+)\)\s*/, '').trim()
@@ -136,6 +138,7 @@ export class KbIngestPipeline {
     sourceType: KbSourceType
     sourceName?: string
     sourcePath?: string
+    sourceMtime?: number
     privacy?: KbPrivacy
   }): Promise<KbJobRecord> {
     const cfg = this.deps.configStore.getConfig()
@@ -160,18 +163,22 @@ export class KbIngestPipeline {
       attachmentBytes: input.bytes,
       attachmentName: input.sourceName ?? `screenshot${ext}`,
       sourceSha256: prepped.sha256,
-      sourceSize: input.bytes.byteLength
+      sourceSize: input.bytes.byteLength,
+      sourceMtime: input.sourceMtime
     })
   }
 
   public async ingestFile(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
     const parsed = await parseFileForKb(filePath)
+    const st = await lstat(filePath)
+    const sourceMtime = Math.round(st.mtimeMs)
     if (parsed.kind === 'image') {
       return this.ingestImage({
         bytes: parsed.bytes,
         sourceType: 'file',
         sourceName: parsed.fileName,
         sourcePath: filePath,
+        sourceMtime,
         privacy
       })
     }
@@ -193,7 +200,8 @@ export class KbIngestPipeline {
       attachmentBytes: parsed.rawBytes,
       attachmentName: parsed.fileName,
       sourceSha256: parsed.sha256,
-      sourceSize: parsed.size
+      sourceSize: parsed.size,
+      sourceMtime
     })
   }
 
@@ -207,6 +215,7 @@ export class KbIngestPipeline {
       attachmentName?: string
       sourceSha256: string
       sourceSize: number
+      sourceMtime?: number
     }
   ): Promise<KbJobRecord> {
     try {
@@ -220,7 +229,8 @@ export class KbIngestPipeline {
         contentSha256: data.sourceSha256,
         extractedText: data.extractedText,
         duplicateOf: duplicateOf ?? undefined,
-        sensitiveReasons: sensitive.reasons
+        sensitiveReasons: sensitive.reasons,
+        ...(data.sourceMtime !== undefined ? { sourceMtime: data.sourceMtime } : {})
       })
 
       const ctx = await scanKbContext(cfg.rootDir, spaceNames)
@@ -274,6 +284,9 @@ export class KbIngestPipeline {
           ? 'private'
           : (classifiedSpaceCfg?.defaultPrivacy ?? job.privacy)
 
+      const defaultFileIngestMode: KbFileIngestMode | undefined =
+        job.sourceType === 'file' ? (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE) : undefined
+
       const decision = await this.deps.confirmCard({
         jobId: job.id,
         title: classification.title,
@@ -286,6 +299,9 @@ export class KbIngestPipeline {
         summaryFirstLine: classification.summary.split(/\r?\n/)[0] ?? '',
         spaces: spaceNames,
         categoryTree: flatTree,
+        sourceType: job.sourceType,
+        sourcePath: job.sourcePath,
+        fileIngestMode: defaultFileIngestMode,
         duplicateOf: duplicateOf ?? undefined,
         sensitiveWarning: sensitive.sensitive ? sensitive.reasons : undefined,
         aiStatus: classification.ai.status,
@@ -322,6 +338,13 @@ export class KbIngestPipeline {
           ? 'private'
           : (finalSpaceCfg?.defaultPrivacy ?? job.privacy)
       const finalPrivacy = decision.overrides?.privacy ?? defaultFinalPrivacy
+      const effectiveFileIngestMode: KbFileIngestMode | undefined =
+        job.sourceType === 'file'
+          ? decision.overrides?.fileIngestMode === 'copy' || decision.overrides?.fileIngestMode === 'link'
+            ? decision.overrides.fileIngestMode
+            : (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE)
+          : undefined
+      const shouldOmitFileAttachment = job.sourceType === 'file' && effectiveFileIngestMode === 'link'
 
       const written = await this.serializeWrite(async () => {
         const result = await writeKbEntryAtomic(cfg.rootDir, {
@@ -336,10 +359,12 @@ export class KbIngestPipeline {
             name: job.sourceName,
             path: job.sourcePath,
             size: data.sourceSize,
+            ...(data.sourceMtime !== undefined ? { mtime: data.sourceMtime } : {}),
+            ...(effectiveFileIngestMode !== undefined ? { mode: effectiveFileIngestMode } : {}),
             sha256: data.sourceSha256
           },
-          attachmentBytes: data.attachmentBytes,
-          attachmentName: data.attachmentName,
+          attachmentBytes: shouldOmitFileAttachment ? undefined : data.attachmentBytes,
+          attachmentName: shouldOmitFileAttachment ? undefined : data.attachmentName,
           isImageAttachment: data.isImage,
           maxAttachmentBytes: cfg.maxAttachmentBytes,
           summary: classification.summary,
@@ -363,6 +388,8 @@ export class KbIngestPipeline {
         privacy: finalPrivacy,
         writtenPath: written.relativePath,
         attachmentPath: written.attachmentRelPath,
+        ...(effectiveFileIngestMode !== undefined ? { fileIngestMode: effectiveFileIngestMode } : {}),
+        ...(data.sourceMtime !== undefined ? { sourceMtime: data.sourceMtime } : {}),
         writtenAt: Date.now()
       })
       await this.deps.onEntryWritten?.(written.relativePath)
@@ -512,6 +539,8 @@ export class KbIngestPipeline {
           ...(sourceName ? { name: sourceName } : {}),
           ...(typeof rawSource.path === 'string' ? { path: rawSource.path } : {}),
           ...(typeof rawSource.size === 'number' ? { size: rawSource.size } : {}),
+          ...(typeof rawSource.mtime === 'number' ? { mtime: rawSource.mtime } : {}),
+          ...(rawSource.mode === 'link' || rawSource.mode === 'copy' ? { mode: rawSource.mode } : {}),
           sha256: sourceSha256
         },
         ...(attachmentFromEntry ? { attachment: attachmentFromEntry } : {}),
