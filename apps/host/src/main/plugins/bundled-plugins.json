@@ -1,7 +1,7 @@
 [
   {
     "id": "clipboard-history",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "publisher": "doujiao-official",
     "name": "剪贴板历史记录",
     "description": "系统剪贴板实时监听、文本与图片历史记录持久化、一键回写复制、常用置顶与快捷检索",
@@ -9,14 +9,17 @@
     "permissions": [
       {
         "capability": "clipboard.history"
+      },
+      {
+        "capability": "knowledge.base.ingest"
       }
     ],
     "engines": {
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 55869,
-    "sha256": "0d56bb47fb7b267d8ef8af183e7206e030703ee92b434b3df7e93fa89da50675"
+    "size": 56374,
+    "sha256": "5f92fcbd17cd751193e4d1c697fb2d45fc6250c052f253ab8654dd7b4f001023"
   },
   {
     "id": "drop-shelf",
@@ -41,6 +44,25 @@
     "sha256": "880b4819c87af46fce45982210d57a66b93305a80b556a4cfe6a3ed7005352ac"
   },
   {
+    "id": "knowledge-base",
+    "version": "1.0.0",
+    "publisher": "doujiao-official",
+    "name": "知识库",
+    "description": "AI 个人知识库：支持多入口自动归类收录、本地 bge-base 向量与中文全文混合检索、条目管理与一键跳转编辑",
+    "icon": "📚",
+    "permissions": [
+      {
+        "capability": "knowledge.base"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.4.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 61897,
+    "sha256": "058d5f495134d7311cfd1673447102a5449efa374bb1240b1c4e205d9172a60d"
+  },
+  {
     "id": "lan-transfer",
     "version": "1.1.0",
     "publisher": "doujiao-official",
@@ -58,6 +80,26 @@
     },
     "size": 58365,
     "sha256": "76a19c58087ee775edba14d03fe7346977192222b27f8058840194b287a31504"
+  },
+  {
+    "id": "markdown-editor",
+    "version": "1.5.0",
+    "publisher": "doujiao-official",
+    "name": "Markdown 编辑器",
+    "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照",
+    "icon": "📝",
+    "changelog": "【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动",
+    "permissions": [
+      {
+        "capability": "workspace"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=0.2.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 6132378,
+    "sha256": "8ee3bc61c9a86cf132e449aaa67cddb4b676b3f0e1dccea483a22bfc8d48b99a"
   },
   {
     "id": "object-storage",
@@ -116,7 +158,7 @@
   },
   {
     "id": "screen-pin",
-    "version": "1.0.2",
+    "version": "1.1.0",
     "publisher": "doujiao-official",
     "name": "屏幕贴图标注",
     "description": "桌面置顶贴图神器，支持滚轮缩放、透明度调节、鼠标穿透临摹、就地高级涂鸦标注与色值吸取",
@@ -131,14 +173,17 @@
       },
       {
         "capability": "screen.capture"
+      },
+      {
+        "capability": "knowledge.base.ingest"
       }
     ],
     "engines": {
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 61018,
-    "sha256": "a80b5b038eb32657a0ded8677f7a5c7f1a2f1226201d6200013c5c4ec975590c"
+    "size": 61566,
+    "sha256": "58a9b13bb5c7c9ad57e0f8bdba233144445e6137ac41013f5000131131270624"
   },
   {
     "id": "time-album",

@@ -20,6 +20,11 @@ asarUnpack:
   - node_modules/is-url/**
   - node_modules/bmp-js/**
   - node_modules/wasm-feature-detect/**
+  # Knowledge base local embedding runtime (ONNX native/WASM binaries cannot load from inside app.asar).
+  - node_modules/@huggingface/transformers/**
+  - node_modules/onnxruntime-common/**
+  - node_modules/onnxruntime-node/**
+  - node_modules/onnxruntime-web/**
 extraResources:
   - from: release/album-assets
     to: album-assets

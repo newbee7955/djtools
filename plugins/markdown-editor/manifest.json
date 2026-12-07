@@ -3,7 +3,7 @@
   "id": "markdown-editor",
   "publisher": "doujiao-official",
   "name": "Markdown 编辑器",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照",
   "icon": "📝",
   "engines": {

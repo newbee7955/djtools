@@ -3,7 +3,7 @@
   "id": "screen-pin",
   "publisher": "doujiao-official",
   "name": "屏幕贴图标注",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "changelog": "声明工作台截图权限，支持受限的贴图浮窗。",
   "description": "桌面置顶贴图神器，支持滚轮缩放、透明度调节、鼠标穿透临摹、就地高级涂鸦标注与色值吸取",
   "icon": "📌",
