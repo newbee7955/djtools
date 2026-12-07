@@ -28,7 +28,7 @@ function formatError(err: unknown, fallback: string): string {
   return cleaned || fallback
 }
 
-export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.Element {
+export default function AiServicePanel({ theme, embedded = false }: { theme: ThemeConfig; embedded?: boolean }): JSX.Element {
   const api = window.hostAPI
   const [status, setStatus] = useState<AiServiceStatus | null>(null)
   const [loading, setLoading] = useState(Boolean(api?.aiServiceStatus))
@@ -188,7 +188,10 @@ export default function AiServicePanel({ theme }: { theme: ThemeConfig }): JSX.E
   const optionClass = `${theme.drawerBg} ${theme.textPrimary}`
 
   return (
-    <section aria-labelledby="ai-service-title" className={`p-5 rounded-xl border space-y-5 ${theme.cardBg} ${theme.border}`}>
+    <section
+      aria-labelledby="ai-service-title"
+      className={embedded ? 'space-y-5' : `p-5 rounded-xl border space-y-5 ${theme.cardBg} ${theme.border}`}
+    >
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 id="ai-service-title" className={`text-sm font-medium ${theme.textPrimary}`}>

@@ -3,6 +3,21 @@ import appIcon from './assets/app-icon.png'
 import AiServicePanel from './components/AiServicePanel'
 import AiToolsPanel from './components/AiToolsPanel'
 import AlbumModelPanel from './components/AlbumModelPanel'
+import CollapsibleSettingsCard from './components/CollapsibleSettingsCard'
+
+const SETTINGS_SECTION_IDS = [
+  'album-model',
+  'ai-service',
+  'ai-tools',
+  'theme',
+  'updates',
+  'proxy',
+  'ffmpeg',
+  'workspaces',
+  'douyin',
+  'backup',
+  'security'
+] as const
 
 interface PluginInfo {
   id: string
@@ -174,6 +189,25 @@ export default function App(): JSX.Element {
   const [ffmpegStatus, setFFmpegStatus] = useState<FFmpegStatus>({ installed: false })
   const [loadingMarket, setLoadingMarket] = useState(false)
   const [aiPanelRefreshKey, setAiPanelRefreshKey] = useState(0)
+  const [settingsOpen, setSettingsOpen] = useState<Record<string, boolean>>({})
+
+  const toggleSettingsSection = (id: string) => {
+    setSettingsOpen((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  const visibleSettingsIds = window.hostAPI?.albumModelStatus
+    ? SETTINGS_SECTION_IDS
+    : SETTINGS_SECTION_IDS.filter((id) => id !== 'album-model')
+  const allSettingsExpanded = visibleSettingsIds.every((id) => Boolean(settingsOpen[id]))
+  const toggleAllSettingsSections = () => {
+    if (allSettingsExpanded) {
+      setSettingsOpen({})
+    } else {
+      const next: Record<string, boolean> = {}
+      for (const id of visibleSettingsIds) next[id] = true
+      setSettingsOpen(next)
+    }
+  }
   const [installingPluginId, setInstallingPluginId] = useState<string | null>(null)
   const [isInstallingAll, setIsInstallingAll] = useState(false)
   const [installAllProgress, setInstallAllProgress] = useState<{ current: number; total: number; name: string } | null>(null)
@@ -2053,34 +2087,74 @@ export default function App(): JSX.Element {
           )}
 
           {activeTab === 'settings' && (
-            <div className="max-w-2xl mx-auto space-y-6">
-              <div>
-                <h1 className={`text-2xl font-bold ${currentTheme.textPrimary}`}>应用设置</h1>
-                <p className={`text-sm ${currentTheme.textMuted} mt-1`}>
-                  管理应用通用参数、多媒体组件与数据存储
-                </p>
+            <div className="max-w-2xl mx-auto space-y-4">
+              <div className="flex items-end justify-between gap-3">
+                <div>
+                  <h1 className={`text-2xl font-bold ${currentTheme.textPrimary}`}>应用设置</h1>
+                  <p className={`text-sm ${currentTheme.textMuted} mt-1`}>
+                    管理应用通用参数、多媒体组件与数据存储（点击各项展开配置）
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleAllSettingsSections}
+                  className={`px-3 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-colors shrink-0`}
+                >
+                  {allSettingsExpanded ? '全部折叠' : '全部展开'}
+                </button>
               </div>
 
-              <AlbumModelPanel theme={currentTheme} />
-              <AiServicePanel key={aiPanelRefreshKey} theme={currentTheme} />
-              <AiToolsPanel theme={currentTheme} />
+              <div className="space-y-3">
+                {Boolean(window.hostAPI?.albumModelStatus) && (
+                  <CollapsibleSettingsCard
+                    icon="🖼️"
+                    title="相册模型"
+                    description="本地相册识别与检索模型按需下载、校验及离线包导入"
+                    open={Boolean(settingsOpen['album-model'])}
+                    onToggle={() => toggleSettingsSection('album-model')}
+                    theme={currentTheme}
+                  >
+                    <AlbumModelPanel theme={currentTheme} embedded />
+                  </CollapsibleSettingsCard>
+                )}
 
-              <div className={`p-5 rounded-xl border space-y-5 ${currentTheme.cardBg} ${currentTheme.border}`}>
-                {/* 应用主体与界面风格 */}
-                <div className={`space-y-3 pb-5 border-b ${currentTheme.border}`}>
-                  <div>
-                    <div className={`text-sm font-medium ${currentTheme.textPrimary} flex items-center gap-2`}>
-                      <span>应用主体与界面风格</span>
-                      <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-emerald-500/10 text-emerald-500 border border-emerald-500/30">
-                        {currentTheme.name}
-                      </span>
-                    </div>
-                    <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
-                      选择您喜爱的应用主体外观，支持暗黑极客、明亮浅色与科技深蓝即时无缝切换，并自动记忆保存
-                    </div>
-                  </div>
+                <CollapsibleSettingsCard
+                  icon="🤖"
+                  title="AI 服务（大模型与向量配置）"
+                  description="统一管理 OpenAI 兼容接口（DeepSeek、OpenAI、Ollama）、API Key 加密存储与用量统计"
+                  open={Boolean(settingsOpen['ai-service'])}
+                  onToggle={() => toggleSettingsSection('ai-service')}
+                  theme={currentTheme}
+                >
+                  <AiServicePanel key={aiPanelRefreshKey} theme={currentTheme} embedded />
+                </CollapsibleSettingsCard>
 
-                  <div className="grid grid-cols-3 gap-3 pt-1">
+                <CollapsibleSettingsCard
+                  icon="🛠️"
+                  title="AI 工具与本地 MCP"
+                  description="管理本机 MCP 服务、凭据轮换、离线 OCR 模型及外部 AI 工具权限开关"
+                  open={Boolean(settingsOpen['ai-tools'])}
+                  onToggle={() => toggleSettingsSection('ai-tools')}
+                  theme={currentTheme}
+                >
+                  <AiToolsPanel theme={currentTheme} embedded />
+                </CollapsibleSettingsCard>
+
+                {/* 应用主题与界面风格 */}
+                <CollapsibleSettingsCard
+                  icon="🎨"
+                  title="应用主体与界面风格"
+                  description="选择您喜爱的应用主体外观，支持暗黑极客、明亮浅色与科技深蓝即时无缝切换"
+                  badge={
+                    <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-emerald-500/10 text-emerald-500 border border-emerald-500/30">
+                      {currentTheme.name}
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['theme'])}
+                  onToggle={() => toggleSettingsSection('theme')}
+                  theme={currentTheme}
+                >
+                  <div className="grid grid-cols-3 gap-3">
                     {(Object.values(THEMES) as ThemeConfig[]).map((t) => {
                       const isSelected = theme === t.id
                       return (
@@ -2107,336 +2181,360 @@ export default function App(): JSX.Element {
                       )
                     })}
                   </div>
-                </div>
+                </CollapsibleSettingsCard>
 
                 {/* 主程序版本与在线更新 */}
-                <div className={`space-y-3 pb-5 border-b ${currentTheme.border}`}>
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className={`text-sm font-medium ${currentTheme.textPrimary} flex items-center gap-2`}>
-                        <span>主程序版本与在线更新</span>
-                        <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-indigo-500/10 text-indigo-500 border border-indigo-500/30">
-                          v{hostVersion}
-                        </span>
-                      </div>
-                      <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
+                <CollapsibleSettingsCard
+                  icon="🔄"
+                  title="主程序版本与在线更新"
+                  description="一键检查最新版本、开机自启与自动检查更新设置"
+                  badge={
+                    <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-indigo-500/10 text-indigo-500 border border-indigo-500/30">
+                      v{hostVersion}
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['updates'])}
+                  onToggle={() => toggleSettingsSection('updates')}
+                  theme={currentTheme}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className={`text-xs ${currentTheme.textMuted}`}>
                         支持一键手动检查最新版本、静默断点续传下载与自动升级更新
                       </div>
+                      <button
+                        onClick={() => handleCheckHostUpdate(true)}
+                        disabled={checkingUpdate}
+                        className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5 shrink-0"
+                      >
+                        <span>{checkingUpdate ? '⏳ 正在检查...' : '⚡ 检查新版本'}</span>
+                      </button>
                     </div>
 
-                    <button
-                      onClick={() => handleCheckHostUpdate(true)}
-                      disabled={checkingUpdate}
-                      className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5"
-                    >
-                      <span>{checkingUpdate ? '⏳ 正在检查...' : '⚡ 检查新版本'}</span>
-                    </button>
+                    <div className={`flex items-center justify-between p-3 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border}`}>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          id="autoCheckHostUpdate"
+                          checked={autoCheckUpdate}
+                          onChange={(e) => handleToggleAutoCheck(e.target.checked)}
+                          className={`w-4 h-4 rounded text-indigo-600 focus:ring-0 ${theme === 'light' ? 'bg-white border-slate-300' : 'bg-slate-900 border-slate-700'} cursor-pointer`}
+                        />
+                        <label htmlFor="autoCheckHostUpdate" className="cursor-pointer">
+                          <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>启动时自动检查更新</div>
+                          <div className={`text-[10px] ${currentTheme.textMuted}`}>开启后每次启动应用静默检查是否有新版本，发现更新即时提醒</div>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className={`flex items-center justify-between p-3 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border}`}>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          id="autoStartApp"
+                          checked={autoStart}
+                          onChange={(e) => handleToggleAutoStart(e.target.checked)}
+                          className={`w-4 h-4 rounded text-indigo-600 focus:ring-0 ${theme === 'light' ? 'bg-white border-slate-300' : 'bg-slate-900 border-slate-700'} cursor-pointer`}
+                        />
+                        <label htmlFor="autoStartApp" className="cursor-pointer">
+                          <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>开机时自动启动应用</div>
+                          <div className={`text-[10px] ${currentTheme.textMuted}`}>开启后电脑开机自动静默启动并常驻系统托盘，随时响应远程协助、桌面贴图与全局快捷键</div>
+                        </label>
+                      </div>
+                    </div>
+
+                    {updateCardMsg && (
+                      <div
+                        className={`p-2.5 rounded-lg border text-xs flex items-center justify-between transition-all ${
+                          updateCardMsg.type === 'success'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <span>{updateCardMsg.text}</span>
+                        <button onClick={() => setUpdateCardMsg(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
+                      </div>
+                    )}
                   </div>
-
-                  <div className={`flex items-center justify-between p-3 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border}`}>
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        id="autoCheckHostUpdate"
-                        checked={autoCheckUpdate}
-                        onChange={(e) => handleToggleAutoCheck(e.target.checked)}
-                        className={`w-4 h-4 rounded text-indigo-600 focus:ring-0 ${theme === 'light' ? 'bg-white border-slate-300' : 'bg-slate-900 border-slate-700'} cursor-pointer`}
-                      />
-                      <label htmlFor="autoCheckHostUpdate" className="cursor-pointer">
-                        <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>启动时自动检查更新</div>
-                        <div className={`text-[10px] ${currentTheme.textMuted}`}>开启后每次启动应用静默检查是否有新版本，发现更新即时提醒</div>
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className={`flex items-center justify-between p-3 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border}`}>
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        id="autoStartApp"
-                        checked={autoStart}
-                        onChange={(e) => handleToggleAutoStart(e.target.checked)}
-                        className={`w-4 h-4 rounded text-indigo-600 focus:ring-0 ${theme === 'light' ? 'bg-white border-slate-300' : 'bg-slate-900 border-slate-700'} cursor-pointer`}
-                      />
-                      <label htmlFor="autoStartApp" className="cursor-pointer">
-                        <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>开机时自动启动应用</div>
-                        <div className={`text-[10px] ${currentTheme.textMuted}`}>开启后电脑开机自动静默启动并常驻系统托盘，随时响应远程协助、桌面贴图与全局快捷键</div>
-                      </label>
-                    </div>
-                  </div>
-
-                  {updateCardMsg && (
-                    <div
-                      className={`p-2.5 rounded-lg border text-xs flex items-center justify-between transition-all ${
-                        updateCardMsg.type === 'success'
-                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      <span>{updateCardMsg.text}</span>
-                      <button onClick={() => setUpdateCardMsg(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
-                    </div>
-                  )}
-                </div>
-
+                </CollapsibleSettingsCard>
 
                 {/* 网络代理与 GitHub 连通配置 */}
-                <div className={`space-y-3 pb-5 border-b ${currentTheme.border}`}>
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className={`text-sm font-medium ${currentTheme.textPrimary} flex items-center gap-2`}>
-                        <span>网络代理与 GitHub 连通配置</span>
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${
-                            proxyConfig.mode === 'direct'
-                              ? `${currentTheme.subcardBg} ${currentTheme.textMuted} border ${currentTheme.border}`
-                              : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/30'
-                          }`}
-                        >
-                          {proxyConfig.mode === 'system'
-                            ? '跟随系统代理 (默认)'
-                            : proxyConfig.mode === 'direct'
-                            ? '关闭代理 (纯直连)'
-                            : '自定义代理'}
-                        </span>
-                      </div>
-                      <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
-                        插件市场与发布包已全面直连 GitHub 官方源（无国内第三方镜像）。默认使用系统代理，可在不需要时一键关闭。
-                      </div>
-                      <div className={`text-[11px] ${currentTheme.textMuted} font-mono mt-1 flex items-center gap-2`}>
-                        <span>GitHub 有效链路:</span>
-                        <span className={`px-2 py-0.5 rounded border ${currentTheme.cardBg} ${currentTheme.border} ${currentTheme.textSecondary}`}>
-                          {proxyConfig.effectiveProxy || 'DIRECT'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={handleTestGitHub}
-                      disabled={testingProxy}
-                      className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5"
-                    >
-                      <span>{testingProxy ? '⏳ 检测中...' : '⚡ 测试 GitHub 连通性'}</span>
-                    </button>
-                  </div>
-
-                  {/* 模式单选控制 */}
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <label
-                      onClick={() => handleUpdateProxyMode('system')}
-                      className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
-                        proxyConfig.mode === 'system'
-                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
-                          : `${currentTheme.subcardBg} ${currentTheme.border} hover:border-emerald-500/30 ${currentTheme.textMuted}`
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="proxyMode"
-                        checked={proxyConfig.mode === 'system'}
-                        onChange={() => handleUpdateProxyMode('system')}
-                        className="text-emerald-500 focus:ring-0"
-                      />
-                      <div>
-                        <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>跟随系统代理 (默认)</div>
-                        <div className={`text-[10px] ${currentTheme.textMuted} mt-0.5`}>自动同步系统 Clash / VPN / 局域网代理</div>
-                      </div>
-                    </label>
-
-                    <label
-                      onClick={() => handleUpdateProxyMode('direct')}
-                      className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                <CollapsibleSettingsCard
+                  icon="🌐"
+                  title="网络代理与 GitHub 连通配置"
+                  description="配置系统代理、直连或自定义 HTTP/SOCKS5 代理并测试 GitHub 连通性"
+                  badge={
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${
                         proxyConfig.mode === 'direct'
-                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
-                          : `${currentTheme.subcardBg} ${currentTheme.border} hover:border-emerald-500/30 ${currentTheme.textMuted}`
+                          ? `${currentTheme.subcardBg} ${currentTheme.textMuted} border ${currentTheme.border}`
+                          : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/30'
                       }`}
                     >
-                      <input
-                        type="radio"
-                        name="proxyMode"
-                        checked={proxyConfig.mode === 'direct'}
-                        onChange={() => handleUpdateProxyMode('direct')}
-                        className="text-emerald-500 focus:ring-0"
-                      />
+                      {proxyConfig.mode === 'system'
+                        ? '跟随系统代理 (默认)'
+                        : proxyConfig.mode === 'direct'
+                        ? '关闭代理 (纯直连)'
+                        : '自定义代理'}
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['proxy'])}
+                  onToggle={() => toggleSettingsSection('proxy')}
+                  theme={currentTheme}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
                       <div>
-                        <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>关闭代理 (纯直连)</div>
-                        <div className={`text-[10px] ${currentTheme.textMuted} mt-0.5`}>禁用所有代理规则，直接请求 GitHub</div>
-                      </div>
-                    </label>
-
-                    <label
-                      onClick={() => handleUpdateProxyMode('custom')}
-                      className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
-                        proxyConfig.mode === 'custom'
-                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
-                          : `${currentTheme.subcardBg} ${currentTheme.border} hover:border-emerald-500/30 ${currentTheme.textMuted}`
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="proxyMode"
-                        checked={proxyConfig.mode === 'custom'}
-                        onChange={() => handleUpdateProxyMode('custom')}
-                        className="text-emerald-500 focus:ring-0"
-                      />
-                      <div>
-                        <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>自定义代理地址</div>
-                        <div className={`text-[10px] ${currentTheme.textMuted} mt-0.5`}>手动指定 HTTP / SOCKS5 代理端口</div>
-                      </div>
-                    </label>
-                  </div>
-
-                  {/* 自定义代理输入框（当选择自定义代理时显示） */}
-                  {proxyConfig.mode === 'custom' && (
-                    <div className={`p-3.5 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border} space-y-3`}>
-                      <div className="flex items-center gap-3">
-                        <div className="flex-1">
-                          <label className={`text-[11px] ${currentTheme.textMuted} block mb-1`}>代理服务器地址 (HTTP / SOCKS5)</label>
-                          <input
-                            type="text"
-                            value={proxyConfig.customProxyUrl}
-                            onChange={(e) => setProxyConfig({ ...proxyConfig, customProxyUrl: e.target.value })}
-                            placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
-                            className={`w-full px-3 py-1.5 ${theme === 'light' ? 'bg-white border-slate-200 text-slate-900 placeholder-slate-400' : 'bg-slate-900 border-slate-700 text-white placeholder-slate-600'} border rounded-lg text-xs focus:border-emerald-500 focus:outline-none font-mono`}
-                          />
+                        <div className={`text-xs ${currentTheme.textMuted}`}>
+                          插件市场与发布包已全面直连 GitHub 官方源（无国内第三方镜像）。默认使用系统代理，可在不需要时一键关闭。
                         </div>
-                        <button
-                          onClick={() => handleSaveProxyConfig()}
-                          disabled={savingProxy}
-                          className="mt-5 px-4 py-1.5 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium transition-colors"
-                        >
-                          {savingProxy ? '保存中...' : '保存代理'}
-                        </button>
+                        <div className={`text-[11px] ${currentTheme.textMuted} font-mono mt-1.5 flex items-center gap-2`}>
+                          <span>GitHub 有效链路:</span>
+                          <span className={`px-2 py-0.5 rounded border ${currentTheme.cardBg} ${currentTheme.border} ${currentTheme.textSecondary}`}>
+                            {proxyConfig.effectiveProxy || 'DIRECT'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  )}
 
-                  {/* 连通性测试结果提示 */}
-                  {testResult && (
-                    <div
-                      className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
-                        testResult.success
-                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span>{testResult.success ? '✓' : '✕'}</span>
-                        <span>
-                          {testResult.success
-                            ? `GitHub 官方源连通正常！响应延迟: ${testResult.latencyMs}ms (通过 ${testResult.effectiveProxy})`
-                            : `连接失败: ${testResult.error} (请检查系统代理或切换模式)`}
-                        </span>
-                      </div>
-                      <button onClick={() => setTestResult(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
+                      <button
+                        onClick={handleTestGitHub}
+                        disabled={testingProxy}
+                        className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5 shrink-0"
+                      >
+                        <span>{testingProxy ? '⏳ 检测中...' : '⚡ 测试 GitHub 连通性'}</span>
+                      </button>
                     </div>
-                  )}
-                </div>
+
+                    {/* 模式单选控制 */}
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <label
+                        onClick={() => handleUpdateProxyMode('system')}
+                        className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                          proxyConfig.mode === 'system'
+                            ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
+                            : `${currentTheme.subcardBg} ${currentTheme.border} hover:border-emerald-500/30 ${currentTheme.textMuted}`
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="proxyMode"
+                          checked={proxyConfig.mode === 'system'}
+                          onChange={() => handleUpdateProxyMode('system')}
+                          className="text-emerald-500 focus:ring-0"
+                        />
+                        <div>
+                          <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>跟随系统代理 (默认)</div>
+                          <div className={`text-[10px] ${currentTheme.textMuted} mt-0.5`}>自动同步系统 Clash / VPN / 局域网代理</div>
+                        </div>
+                      </label>
+
+                      <label
+                        onClick={() => handleUpdateProxyMode('direct')}
+                        className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                          proxyConfig.mode === 'direct'
+                            ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
+                            : `${currentTheme.subcardBg} ${currentTheme.border} hover:border-emerald-500/30 ${currentTheme.textMuted}`
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="proxyMode"
+                          checked={proxyConfig.mode === 'direct'}
+                          onChange={() => handleUpdateProxyMode('direct')}
+                          className="text-emerald-500 focus:ring-0"
+                        />
+                        <div>
+                          <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>关闭代理 (纯直连)</div>
+                          <div className={`text-[10px] ${currentTheme.textMuted} mt-0.5`}>禁用所有代理规则，直接请求 GitHub</div>
+                        </div>
+                      </label>
+
+                      <label
+                        onClick={() => handleUpdateProxyMode('custom')}
+                        className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
+                          proxyConfig.mode === 'custom'
+                            ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
+                            : `${currentTheme.subcardBg} ${currentTheme.border} hover:border-emerald-500/30 ${currentTheme.textMuted}`
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="proxyMode"
+                          checked={proxyConfig.mode === 'custom'}
+                          onChange={() => handleUpdateProxyMode('custom')}
+                          className="text-emerald-500 focus:ring-0"
+                        />
+                        <div>
+                          <div className={`text-xs font-semibold ${currentTheme.textPrimary}`}>自定义代理地址</div>
+                          <div className={`text-[10px] ${currentTheme.textMuted} mt-0.5`}>手动指定 HTTP / SOCKS5 代理端口</div>
+                        </div>
+                      </label>
+                    </div>
+
+                    {/* 自定义代理输入框（当选择自定义代理时显示） */}
+                    {proxyConfig.mode === 'custom' && (
+                      <div className={`p-3.5 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border} space-y-3`}>
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1">
+                            <label className={`text-[11px] ${currentTheme.textMuted} block mb-1`}>代理服务器地址 (HTTP / SOCKS5)</label>
+                            <input
+                              type="text"
+                              value={proxyConfig.customProxyUrl}
+                              onChange={(e) => setProxyConfig({ ...proxyConfig, customProxyUrl: e.target.value })}
+                              placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                              className={`w-full px-3 py-1.5 ${theme === 'light' ? 'bg-white border-slate-200 text-slate-900 placeholder-slate-400' : 'bg-slate-900 border-slate-700 text-white placeholder-slate-600'} border rounded-lg text-xs focus:border-emerald-500 focus:outline-none font-mono`}
+                            />
+                          </div>
+                          <button
+                            onClick={() => handleSaveProxyConfig()}
+                            disabled={savingProxy}
+                            className="mt-5 px-4 py-1.5 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium transition-colors"
+                          >
+                            {savingProxy ? '保存中...' : '保存代理'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 连通性测试结果提示 */}
+                    {testResult && (
+                      <div
+                        className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+                          testResult.success
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span>{testResult.success ? '✓' : '✕'}</span>
+                          <span>
+                            {testResult.success
+                              ? `GitHub 官方源连通正常！响应延迟: ${testResult.latencyMs}ms (通过 ${testResult.effectiveProxy})`
+                              : `连接失败: ${testResult.error} (请检查系统代理或切换模式)`}
+                          </span>
+                        </div>
+                        <button onClick={() => setTestResult(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
+                      </div>
+                    )}
+                  </div>
+                </CollapsibleSettingsCard>
 
                 {/* FFmpeg 独立组件配置 */}
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className={`text-sm font-medium ${currentTheme.textPrimary} flex items-center gap-2`}>
-                        <span>FFmpeg 多媒体独立扩展组件</span>
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                            ffmpegStatus.installed
-                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/10 text-amber-600 dark:text-amber-500 border border-amber-500/30'
-                          }`}
-                        >
-                          {ffmpegStatus.installed ? `已就绪 (${ffmpegStatus.source})` : '未安装'}
-                        </span>
-                      </div>
-                      {ffmpegStatus.installed && ffmpegStatus.path && (
-                        <div className={`text-[11px] ${currentTheme.textMuted} font-mono mt-1 truncate max-w-md`}>
-                          路径: {ffmpegStatus.path} {ffmpegStatus.version ? `(v${ffmpegStatus.version})` : ''}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      {ffmpegStatus.installed && (
-                        <button
-                          onClick={handleOpenFFmpegDir}
-                          className={`px-3 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-colors`}
-                          title="在文件资源管理器中定位组件"
-                        >
-                          📂 打开目录
-                        </button>
-                      )}
-                      <button
-                        onClick={handleSelectFFmpegFile}
-                        className={`px-3 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-colors`}
-                      >
-                        手动导入
-                      </button>
-                      <button
-                        onClick={handleInstallFFmpeg}
-                        disabled={ffmpegLoading}
-                        className="px-3.5 py-1.5 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium shadow-md shadow-emerald-600/20 transition-colors disabled:opacity-50"
-                      >
-                        {ffmpegLoading ? '正在下载解压...' : ffmpegStatus.installed ? '重新检测' : '在线安装'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 实时安装进度条 */}
-                  {ffmpegLoading && ffmpegProgress && (
-                    <div className={`p-3 rounded-lg ${currentTheme.subcardBg} border ${currentTheme.border} space-y-2`}>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className={`font-medium ${currentTheme.textPrimary}`}>
-                          {ffmpegProgress.text || '正在极速下载并解压组件...'}
-                        </span>
-                        <span className="text-emerald-500 font-mono font-semibold">
-                          {ffmpegProgress.percent}%
-                        </span>
-                      </div>
-                      <div className={`w-full h-2 ${theme === 'light' ? 'bg-slate-200' : 'bg-slate-800'} rounded-full overflow-hidden`}>
-                        <div
-                          className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200 rounded-full"
-                          style={{ width: `${Math.max(6, ffmpegProgress.percent)}%` }}
-                        />
-                      </div>
-                      {ffmpegProgress.speed && (
-                        <div className={`text-[11px] ${currentTheme.textMuted} flex justify-between`}>
-                          <span>实时传输速率</span>
-                          <span className="font-mono">{ffmpegProgress.speed}</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 卡片就地消息提示 */}
-                  {ffmpegCardMsg && (
-                    <div
-                      className={`p-2.5 rounded-lg border text-xs flex items-center justify-between transition-all ${
-                        ffmpegCardMsg.type === 'success'
-                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                <CollapsibleSettingsCard
+                  icon="🎬"
+                  title="FFmpeg 多媒体独立扩展组件"
+                  description="用于音视频下载合并、格式转换与录屏处理，支持在线安装或手动导入"
+                  badge={
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                        ffmpegStatus.installed
+                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-600 dark:text-amber-500 border border-amber-500/30'
                       }`}
                     >
-                      <span>{ffmpegCardMsg.text}</span>
-                      <button onClick={() => setFFmpegCardMsg(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
+                      {ffmpegStatus.installed ? `已就绪 (${ffmpegStatus.source})` : '未安装'}
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['ffmpeg'])}
+                  onToggle={() => toggleSettingsSection('ffmpeg')}
+                  theme={currentTheme}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        {ffmpegStatus.installed && ffmpegStatus.path ? (
+                          <div className={`text-[11px] ${currentTheme.textMuted} font-mono truncate max-w-md`} title={ffmpegStatus.path}>
+                            路径: {ffmpegStatus.path} {ffmpegStatus.version ? `(v${ffmpegStatus.version})` : ''}
+                          </div>
+                        ) : (
+                          <div className={`text-xs ${currentTheme.textMuted}`}>
+                            尚未检测到可用的 FFmpeg 可执行文件，可点击右侧在线安装或手动导入。
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        {ffmpegStatus.installed && (
+                          <button
+                            onClick={handleOpenFFmpegDir}
+                            className={`px-3 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-colors`}
+                            title="在文件资源管理器中定位组件"
+                          >
+                            📂 打开目录
+                          </button>
+                        )}
+                        <button
+                          onClick={handleSelectFFmpegFile}
+                          className={`px-3 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-colors`}
+                        >
+                          手动导入
+                        </button>
+                        <button
+                          onClick={handleInstallFFmpeg}
+                          disabled={ffmpegLoading}
+                          className="px-3.5 py-1.5 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium shadow-md shadow-emerald-600/20 transition-colors disabled:opacity-50"
+                        >
+                          {ffmpegLoading ? '正在下载解压...' : ffmpegStatus.installed ? '重新检测' : '在线安装'}
+                        </button>
+                      </div>
                     </div>
-                  )}
-                </div>
+
+                    {/* 实时安装进度条 */}
+                    {ffmpegLoading && ffmpegProgress && (
+                      <div className={`p-3 rounded-lg ${currentTheme.subcardBg} border ${currentTheme.border} space-y-2`}>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className={`font-medium ${currentTheme.textPrimary}`}>
+                            {ffmpegProgress.text || '正在极速下载并解压组件...'}
+                          </span>
+                          <span className="text-emerald-500 font-mono font-semibold">
+                            {ffmpegProgress.percent}%
+                          </span>
+                        </div>
+                        <div className={`w-full h-2 ${theme === 'light' ? 'bg-slate-200' : 'bg-slate-800'} rounded-full overflow-hidden`}>
+                          <div
+                            className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200 rounded-full"
+                            style={{ width: `${Math.max(6, ffmpegProgress.percent)}%` }}
+                          />
+                        </div>
+                        {ffmpegProgress.speed && (
+                          <div className={`text-[11px] ${currentTheme.textMuted} flex justify-between`}>
+                            <span>实时传输速率</span>
+                            <span className="font-mono">{ffmpegProgress.speed}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 卡片就地消息提示 */}
+                    {ffmpegCardMsg && (
+                      <div
+                        className={`p-2.5 rounded-lg border text-xs flex items-center justify-between transition-all ${
+                          ffmpegCardMsg.type === 'success'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <span>{ffmpegCardMsg.text}</span>
+                        <button onClick={() => setFFmpegCardMsg(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
+                      </div>
+                    )}
+                  </div>
+                </CollapsibleSettingsCard>
 
                 {/* 统一文件存储与工作目录管理 */}
-                <div className={`border-t ${currentTheme.border} pt-4 space-y-3`}>
-                  <div>
-                    <div className={`text-sm font-medium ${currentTheme.textPrimary} flex items-center gap-2`}>
-                      <span>文件存储与工作目录管理</span>
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${currentTheme.subcardBg} ${currentTheme.textMuted} border ${currentTheme.border}`}>
-                        安全独立存储
-                      </span>
-                    </div>
-                    <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
-                      自定义文件下载、记事本与 Markdown 默认保存路径，应用卸载或升级不会删除您的工作文件
-                    </div>
-                  </div>
-
+                <CollapsibleSettingsCard
+                  icon="📁"
+                  title="文件存储与工作目录管理"
+                  description="自定义文件下载、记事本与 Markdown 默认保存路径，应用卸载或升级不会删除工作文件"
+                  badge={
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${currentTheme.subcardBg} ${currentTheme.textMuted} border ${currentTheme.border}`}>
+                      安全独立存储
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['workspaces'])}
+                  onToggle={() => toggleSettingsSection('workspaces')}
+                  theme={currentTheme}
+                >
                   <div className="space-y-2.5">
                     {/* 通用文件下载 */}
                     <div className={`p-3 rounded-xl ${currentTheme.subcardBg} border ${currentTheme.border} space-y-2`}>
@@ -2540,85 +2638,116 @@ export default function App(): JSX.Element {
                       </div>
                     </div>
                   </div>
-                </div>
+                </CollapsibleSettingsCard>
 
                 {/* 抖音凭证 */}
-                <div className={`border-t ${currentTheme.border} pt-4 flex items-center justify-between`}>
-                  <div>
-                    <div className={`text-sm font-medium ${currentTheme.textPrimary}`}>抖音网页端隔离会话</div>
-                    <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
+                <CollapsibleSettingsCard
+                  icon="🎵"
+                  title="抖音网页端隔离会话"
+                  description="隔离保存网页端登录凭据，用于高清视频与合集解析下载"
+                  badge={
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${
+                        douyinLoggedIn
+                          ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-500 border border-amber-500/30'
+                      }`}
+                    >
+                      {douyinLoggedIn ? '已登录' : '未登录'}
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['douyin'])}
+                  onToggle={() => toggleSettingsSection('douyin')}
+                  theme={currentTheme}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className={`text-xs ${currentTheme.textMuted}`}>
                       {douyinLoggedIn ? (
                         <span className="text-emerald-500">✓ 已捕获有效凭证（自动附加安全凭据，保护账户隐私）</span>
                       ) : (
                         <span className="text-amber-500">未检测到登录凭证，部分高清视频与合集可能受限</span>
                       )}
                     </div>
+                    <button
+                      onClick={handleDouyinLogin}
+                      className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-md shadow-indigo-600/20 transition-colors shrink-0"
+                    >
+                      {douyinLoggedIn ? '重新登录' : '扫码登录'}
+                    </button>
                   </div>
-                  <button
-                    onClick={handleDouyinLogin}
-                    className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-md shadow-indigo-600/20 transition-colors"
-                  >
-                    {douyinLoggedIn ? '重新登录' : '扫码登录'}
-                  </button>
-                </div>
+                </CollapsibleSettingsCard>
 
                 {/* 全局配置备份与迁移 (导出 / 导入) */}
-                <div className={`border-t ${currentTheme.border} pt-4 space-y-3`}>
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className={`text-sm font-medium ${currentTheme.textPrimary} flex items-center gap-2`}>
-                        <span>全局配置备份与迁移 (导出 / 导入)</span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-indigo-500/10 text-indigo-500 border border-indigo-500/30">
-                          AES-256-GCM 强加密
-                        </span>
-                      </div>
-                      <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
+                <CollapsibleSettingsCard
+                  icon="📦"
+                  title="全局配置备份与迁移 (导出 / 导入)"
+                  description="一键加密导出/导入 Samba、对象存储、代理、工作目录、知识库设置、AI 服务配置与偏好"
+                  badge={
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-indigo-500/10 text-indigo-500 border border-indigo-500/30">
+                      AES-256-GCM 强加密
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['backup'])}
+                  onToggle={() => toggleSettingsSection('backup')}
+                  theme={currentTheme}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className={`text-xs ${currentTheme.textMuted} leading-relaxed`}>
                         一键导出/导入 Samba 连接、对象存储、网络代理、工作目录、知识库设置、AI 服务模型配置及通用偏好。密码与 API Key 绝不以明文存储，保障换机迁移与灾备安全。
                       </div>
+
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <button
+                          onClick={handleStartExport}
+                          className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5"
+                        >
+                          <span>📤 导出配置</span>
+                        </button>
+                        <button
+                          onClick={handleStartImport}
+                          className={`px-3.5 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-all flex items-center gap-1.5`}
+                        >
+                          <span>📥 导入配置</span>
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <button
-                        onClick={handleStartExport}
-                        className="px-3.5 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium shadow-md shadow-indigo-600/20 transition-all flex items-center gap-1.5"
+                    {backupMsg && (
+                      <div
+                        className={`p-2.5 rounded-lg border text-xs flex items-center justify-between transition-all ${
+                          backupMsg.type === 'success'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                        }`}
                       >
-                        <span>📤 导出配置</span>
-                      </button>
-                      <button
-                        onClick={handleStartImport}
-                        className={`px-3.5 py-1.5 text-xs rounded-lg ${currentTheme.btnGhost} transition-all flex items-center gap-1.5`}
-                      >
-                        <span>📥 导入配置</span>
-                      </button>
-                    </div>
+                        <span>{backupMsg.text}</span>
+                        <button onClick={() => setBackupMsg(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
+                      </div>
+                    )}
                   </div>
-
-                  {backupMsg && (
-                    <div
-                      className={`p-2.5 rounded-lg border text-xs flex items-center justify-between transition-all ${
-                        backupMsg.type === 'success'
-                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      <span>{backupMsg.text}</span>
-                      <button onClick={() => setBackupMsg(null)} className={`${currentTheme.textMuted} ${currentTheme.hoverText}`}>✕</button>
-                    </div>
-                  )}
-                </div>
+                </CollapsibleSettingsCard>
 
                 {/* 安全防护 */}
-                <div className={`border-t ${currentTheme.border} pt-4 flex items-center justify-between`}>
-                  <div>
-                    <div className={`text-sm font-medium ${currentTheme.textPrimary}`}>应用运行与安全防护</div>
-                    <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
-                      独立进程运行、网络安全防护、防篡改数字签名与独立数据存储
-                    </div>
+                <CollapsibleSettingsCard
+                  icon="🛡️"
+                  title="应用运行与安全防护"
+                  description="独立进程运行、网络安全防护、防篡改数字签名与独立数据存储"
+                  badge={
+                    <span className="text-xs font-mono text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                      安全保护已开启
+                    </span>
+                  }
+                  open={Boolean(settingsOpen['security'])}
+                  onToggle={() => toggleSettingsSection('security')}
+                  theme={currentTheme}
+                >
+                  <div className={`text-xs ${currentTheme.textMuted} leading-relaxed space-y-1.5`}>
+                    <p>• 插件运行于独立隔离进程与沙箱环境，按声明能力最小化授权访问宿主接口。</p>
+                    <p>• 敏感凭据（Samba、对象存储、AI 服务 API Key）统一通过操作系统安全存储加密落盘，绝不暴露给插件。</p>
+                    <p>• 内置与市场插件均校验数字签名与完整性哈希，防止安装包篡改。</p>
                   </div>
-                  <span className="text-xs font-mono text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                    安全保护已开启
-                  </span>
-                </div>
+                </CollapsibleSettingsCard>
               </div>
             </div>
           )}

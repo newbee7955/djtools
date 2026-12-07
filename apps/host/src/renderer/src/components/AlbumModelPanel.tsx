@@ -4,7 +4,7 @@ import type { AlbumGroup, AlbumModelStatus } from '../../../shared/album-models'
 
 const size = (n: number) => (n / 1048576).toFixed(1) + ' MB'
 
-export default function AlbumModelPanel({ theme }: { theme: ThemeConfig }) {
+export default function AlbumModelPanel({ theme, embedded = false }: { theme: ThemeConfig; embedded?: boolean }) {
   const api = window.hostAPI
   const [rows, setRows] = useState<AlbumModelStatus[]>([])
   const [message, setMessage] = useState('')
@@ -42,7 +42,13 @@ export default function AlbumModelPanel({ theme }: { theme: ThemeConfig }) {
     finally { setImporting(false); await refresh() }
   }
   return (
-    <section className={'rounded-xl border p-5 space-y-4 ' + theme.cardBg + ' ' + theme.border + ' ' + theme.textPrimary}>
+    <section
+      className={
+        embedded
+          ? 'space-y-4 ' + theme.textPrimary
+          : 'rounded-xl border p-5 space-y-4 ' + theme.cardBg + ' ' + theme.border + ' ' + theme.textPrimary
+      }
+    >
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <h2 className="text-base font-semibold">相册模型</h2>
         <button className={button} onClick={importPack} disabled={importing || rows.some(r => r.busy)}>

@@ -5,7 +5,7 @@ import type { AiToolsStatus } from '../../../shared/ai-tools-runtime'
 const callStates = { running: '执行中', succeeded: '成功', failed: '失败', denied: '已拒绝' }
 type Language = 'eng' | 'chi_sim' | 'eng+chi_sim'
 
-export default function AiToolsPanel({ theme }: { theme: ThemeConfig }): JSX.Element {
+export default function AiToolsPanel({ theme, embedded = false }: { theme: ThemeConfig; embedded?: boolean }): JSX.Element {
   const [status, setStatus] = useState<AiToolsStatus | null>(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -87,7 +87,10 @@ export default function AiToolsPanel({ theme }: { theme: ThemeConfig }): JSX.Ele
   }
 
   return (
-    <section aria-labelledby="ai-tools-title" className={`p-5 rounded-xl border space-y-5 ${theme.cardBg} ${theme.border} ${theme.textPrimary}`}>
+    <section
+      aria-labelledby="ai-tools-title"
+      className={embedded ? `space-y-5 ${theme.textPrimary}` : `p-5 rounded-xl border space-y-5 ${theme.cardBg} ${theme.border} ${theme.textPrimary}`}
+    >
       <div className="space-y-2">
         <div className="flex flex-wrap gap-3 items-center justify-between">
           <h2 id="ai-tools-title" className="text-base font-semibold">AI 工具与本地 MCP</h2>
