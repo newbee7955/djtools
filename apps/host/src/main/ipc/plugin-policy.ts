@@ -1,3 +1,5 @@
+import { KB_ENTRY_TYPES } from '../../shared/kb.ts'
+
 interface Frame {
   url: string
 }
@@ -85,7 +87,11 @@ register(
 )
 // knowledge.base is restricted to official knowledge-base; knowledge.base.ingest only exposes text/image ingest.
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
-register('kb', 'ingest-file', 'knowledge.base')
+register(
+  'kb',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model',
+  'knowledge.base',
+)
 export function requiredCapabilities(channel: string): readonly string[] {
   return capabilities.get(channel) ?? []
 }
@@ -234,7 +240,13 @@ shape('disk-cleaner', {
   'clean-items clean-elevated run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting': 'o',
 })
 shape('kb', {
-  'ingest-text ingest-image ingest-file': 'o',
+  'ingest-text ingest-image ingest-file search update-config': 'o',
+  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download':
+    '',
+  'list-jobs': 'n?',
+  'reprocess-entry undo-job': 's',
+  'open-entry': 's s?',
+  'import-model': 'o?',
 })
 export function validatePluginArguments(channel: string, args: unknown[]) {
   const signature = shapes.get(channel)
@@ -320,6 +332,148 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
       throw Error('收录文件路径无效')
     if (req.privacy !== undefined && req.privacy !== 'normal' && req.privacy !== 'private')
       throw Error('隐私级别无效')
+  }
+  if (channel === 'plugin:kb:search') {
+    const req = args[0] as Record<string, unknown>
+    for (const key of Object.keys(req)) {
+      if (key !== 'query' && key !== 'filters' && key !== 'limit') throw Error('检索参数无效')
+    }
+    if (typeof req.query !== 'string' || req.query.length > 2000) throw Error('检索关键词无效')
+    if (
+      req.limit !== undefined &&
+      (typeof req.limit !== 'number' || !Number.isInteger(req.limit) || req.limit < 1 || req.limit > 200)
+    )
+      throw Error('检索条数限制无效')
+    if (req.filters !== undefined) {
+      if (
+        req.filters === null ||
+        typeof req.filters !== 'object' ||
+        Array.isArray(req.filters) ||
+        ArrayBuffer.isView(req.filters)
+      )
+        throw Error('检索筛选条件无效')
+      const f = req.filters as Record<string, unknown>
+      for (const [key, value] of Object.entries(f)) {
+        if (value === undefined) continue
+        switch (key) {
+          case 'space':
+            if (typeof value !== 'string' || value.length > 100) throw Error('筛选空间无效')
+            break
+          case 'categoryPrefix':
+            if (typeof value !== 'string' || value.length > 300) throw Error('筛选分类无效')
+            break
+          case 'type':
+            if (typeof value !== 'string' || !(KB_ENTRY_TYPES as readonly string[]).includes(value))
+              throw Error('筛选类型无效')
+            break
+          case 'tags':
+            if (
+              !Array.isArray(value) ||
+              value.length > 50 ||
+              !value.every((t) => typeof t === 'string' && t.length <= 100)
+            )
+              throw Error('筛选标签无效')
+            break
+          case 'dateFrom':
+          case 'dateTo':
+            if (
+              typeof value !== 'string' ||
+              value.length > 64 ||
+              (value.trim().length > 0 && Number.isNaN(Date.parse(value)))
+            )
+              throw Error('筛选日期无效')
+            break
+          case 'sourceType':
+            if (
+              value !== 'screenshot' &&
+              value !== 'clipboard' &&
+              value !== 'file' &&
+              value !== 'mcp'
+            )
+              throw Error('筛选来源无效')
+            break
+          case 'privacy':
+            if (value !== 'normal' && value !== 'private') throw Error('筛选隐私级别无效')
+            break
+          case 'excludePrivate':
+            if (typeof value !== 'boolean') throw Error('筛选隐私开关无效')
+            break
+          default:
+            throw Error('检索筛选字段无效')
+        }
+      }
+    }
+  }
+  if (channel === 'plugin:kb:update-config') {
+    const patch = args[0] as Record<string, unknown>
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue
+      switch (key) {
+        case 'spaces':
+          if (
+            !Array.isArray(value) ||
+            value.length === 0 ||
+            value.length > 50 ||
+            !value.every(
+              (s) =>
+                s !== null &&
+                typeof s === 'object' &&
+                !Array.isArray(s) &&
+                typeof (s as Record<string, unknown>).name === 'string' &&
+                ((s as Record<string, unknown>).name as string).trim().length > 0 &&
+                ((s as Record<string, unknown>).name as string).length <= 40 &&
+                ((s as Record<string, unknown>).defaultPrivacy === 'normal' ||
+                  (s as Record<string, unknown>).defaultPrivacy === 'private')
+            )
+          )
+            throw Error('知识库空间配置无效')
+          break
+        case 'clipboardShortcut':
+        case 'screenshotShortcut':
+          if (typeof value !== 'string' || value.length > 100) throw Error('快捷键配置无效')
+          break
+        case 'maxAttachmentBytes':
+          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1024 * 1024 * 1024)
+            throw Error('大文件阈值无效')
+          break
+        case 'aiEnabled':
+        case 'contextMenuEnabled':
+          if (typeof value !== 'boolean') throw Error('知识库开关配置无效')
+          break
+        default:
+          throw Error('不支持修改该知识库配置项')
+      }
+    }
+  }
+  if (channel === 'plugin:kb:list-jobs' && args[0] !== undefined) {
+    const limit = args[0] as number
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Error('任务列表数量限制无效')
+  }
+  if (channel === 'plugin:kb:reprocess-entry' || channel === 'plugin:kb:open-entry') {
+    const relPath = args[0] as string
+    if (!relPath.trim() || relPath.length > 1024 || relPath.includes('\0')) throw Error('知识库条目路径无效')
+    if (channel === 'plugin:kb:open-entry' && args[1] !== undefined) {
+      const heading = args[1] as string
+      if (heading.length > 260 || heading.includes('\0')) throw Error('条目标题锚点无效')
+    }
+  }
+  if (channel === 'plugin:kb:undo-job') {
+    const jobId = args[0] as string
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(jobId)) throw Error('知识库任务 ID 无效')
+  }
+  if (channel === 'plugin:kb:import-model' && args[0] !== undefined) {
+    const opts = args[0] as Record<string, unknown>
+    for (const [key, value] of Object.entries(opts)) {
+      if (value === undefined) continue
+      if (key === 'mode') {
+        if (value !== 'zip' && value !== 'directory') throw Error('模型导入模式无效')
+      } else if (key === 'path') {
+        if (typeof value !== 'string' || !value.trim() || value.length > 4096 || value.includes('\0'))
+          throw Error('模型导入路径无效')
+      } else {
+        throw Error('模型导入参数无效')
+      }
+    }
   }
 }
 

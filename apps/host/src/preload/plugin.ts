@@ -14,7 +14,8 @@ import type {
   RemoteAssistPermission,
   RemoteAssistEvent,
   DiskScanProgressEvent,
-  DiskTaskProgressEvent
+  DiskTaskProgressEvent,
+  KbProgressEvent
 } from '@doujiao/plugin-sdk'
 
 let registeredLifecycle: PluginLifecycle | null = null
@@ -557,7 +558,38 @@ const sdk: DoujiaoSDK = {
   kb: {
     ingestText: (request) => ipcRenderer.invoke('plugin:kb:ingest-text', request),
     ingestImage: (request) => ipcRenderer.invoke('plugin:kb:ingest-image', request),
-    ingestFile: (request) => ipcRenderer.invoke('plugin:kb:ingest-file', request)
+    ingestFile: (request) => ipcRenderer.invoke('plugin:kb:ingest-file', request),
+    search: (request) => ipcRenderer.invoke('plugin:kb:search', request),
+    getStatus: () => ipcRenderer.invoke('plugin:kb:get-status'),
+    updateConfig: (patch) => ipcRenderer.invoke('plugin:kb:update-config', patch),
+    selectDirectory: () => ipcRenderer.invoke('plugin:kb:select-directory'),
+    openExistingDirectory: () => ipcRenderer.invoke('plugin:kb:open-existing-directory'),
+    listJobs: (limit) => ipcRenderer.invoke('plugin:kb:list-jobs', limit),
+    listPendingEntries: () => ipcRenderer.invoke('plugin:kb:list-pending-entries'),
+    reprocessEntry: (relativePath) => ipcRenderer.invoke('plugin:kb:reprocess-entry', relativePath),
+    undoJob: (jobId) => ipcRenderer.invoke('plugin:kb:undo-job', jobId),
+    openEntry: (relativePath, heading) => ipcRenderer.invoke('plugin:kb:open-entry', relativePath, heading),
+    captureClipboard: () => ipcRenderer.invoke('plugin:kb:capture-clipboard'),
+    captureScreenshot: () => ipcRenderer.invoke('plugin:kb:capture-screenshot'),
+    rebuildIndex: () => ipcRenderer.invoke('plugin:kb:rebuild-index'),
+    pauseIndex: () => ipcRenderer.invoke('plugin:kb:pause-index'),
+    resumeIndex: () => ipcRenderer.invoke('plugin:kb:resume-index'),
+    downloadModel: () => ipcRenderer.invoke('plugin:kb:download-model'),
+    cancelModelDownload: () => ipcRenderer.invoke('plugin:kb:cancel-model-download'),
+    importModel: (options) => ipcRenderer.invoke('plugin:kb:import-model', options),
+    onProgress: (callback: (event: KbProgressEvent) => void) => {
+      const handler = (_: any, event: KbProgressEvent) => {
+        try {
+          callback(event)
+        } catch (err) {
+          console.error('[DoujiaoSDK] 知识库进度回调异常:', err)
+        }
+      }
+      ipcRenderer.on('plugin:kb:progress', handler)
+      return () => {
+        ipcRenderer.removeListener('plugin:kb:progress', handler)
+      }
+    }
   },
 
   ui: {

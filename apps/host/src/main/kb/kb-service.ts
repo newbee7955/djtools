@@ -1,9 +1,32 @@
-import { app, BrowserWindow, dialog, globalShortcut, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, shell } from 'electron'
 import { execFile } from 'node:child_process'
-import { lstat } from 'node:fs/promises'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import type { KbConfig, KbJobRecord, KbPrivacy, KbSourceType } from '../../shared/kb.ts'
+import {
+  KB_ENTRY_TYPES,
+  KB_RESERVED_INBOX_SPACE,
+  type KbAiStatus,
+  type KbConfig,
+  type KbConfigPatch,
+  type KbDirectorySelectionResult,
+  type KbEntryType,
+  type KbIngestResult,
+  type KbJobRecord,
+  type KbMetaFile,
+  type KbModelImportOptions,
+  type KbModelImportResult,
+  type KbModelStatus,
+  type KbPendingEntry,
+  type KbPrivacy,
+  type KbProgressEvent,
+  type KbReprocessResult,
+  type KbSearchRequest,
+  type KbSearchResponse,
+  type KbSourceType,
+  type KbSpaceConfig,
+  type KbStatusResponse
+} from '../../shared/kb.ts'
 import { AiService } from '../ai/ai-service.ts'
 import type { AiServiceCore } from '../ai/ai-service-core.ts'
 import { PluginViewContainerManager } from '../container/plugin-view.ts'
@@ -13,11 +36,14 @@ import { workspaceChild } from '../services/workspace-path.ts'
 import { WorkspaceService } from '../services/workspace-service.ts'
 import { CardWindowManager } from './card-window.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from './capture-core.ts'
+import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from './embedding-models.ts'
+import { parseEntryMarkdown } from './entry-writer.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
 import { KbJobManager } from './jobs.ts'
-import { initKbDirectory, KbConfigStore } from './kb-config.ts'
+import { initKbDirectory, KbConfigStore, validateSpaces } from './kb-config.ts'
 import { KbIngestPipeline } from './kb-ingest-pipeline.ts'
 import { syncContextMenuRegistry } from './shell-menu-core.ts'
+import { KbWorkerClient, type KbReloadModelParams } from './worker-client.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_DATA_URL_LENGTH = 48 * 1024 * 1024
@@ -142,17 +168,65 @@ function decodeImageDataUrl(dataUrl: string): Buffer {
   return png
 }
 
+const MAX_PENDING_ENTRIES = 500
+const MAX_PENDING_FILE_BYTES = 2 * 1024 * 1024
+const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp'])
+const VALID_AI_STATUSES = new Set<KbAiStatus>(['done', 'pending', 'skipped'])
+
+function toIngestResult(job: KbJobRecord): KbIngestResult {
+  return {
+    jobId: job.id,
+    state: job.state,
+    ...(job.writtenPath ? { writtenPath: job.writtenPath } : {})
+  }
+}
+
+function buildPendingSnippet(body: string): string {
+  const withoutSummary = body.replace(/^>\s*\*\*摘要\*\*：.*$/gm, '')
+  const plain = withoutSummary
+    .replace(/^#{1,6}\s+.*$/gm, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.slice(0, 160)
+}
+
+async function readKbMetaFile(rootDir: string): Promise<KbMetaFile | null> {
+  try {
+    const raw = await readFile(join(rootDir, '.kb', 'kb.json'), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<KbMetaFile> | null
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.version === 1 &&
+      typeof parsed.kbId === 'string' &&
+      parsed.kbId.trim().length > 0
+    ) {
+      return parsed as KbMetaFile
+    }
+  } catch {
+    // Missing or corrupt kb.json
+  }
+  return null
+}
+
 /**
  * Host singleton orchestrating knowledge base initialization, global capture shortcuts,
- * Explorer context menu sync & `--kb-ingest` batching, cloud AI consent, and ingestion pipelines.
+ * Explorer context menu sync & `--kb-ingest` batching, cloud AI consent, indexing worker,
+ * embedding model management, and ingestion pipelines.
  */
 export class KbService {
   private static instance: KbService | null = null
   private readonly configStore: KbConfigStore
+  private readonly modelsBaseDir: string
+  private readonly modelManager: EmbeddingModelManager
   private readonly cardWindow = new CardWindowManager()
   private mainWindow: BrowserWindow | null = null
+  private aiCore: AiServiceCore | null = null
   private jobManager: KbJobManager | null = null
   private pipeline: KbIngestPipeline | null = null
+  private workerClient: KbWorkerClient | null = null
+  private unsubscribeWorkerProgress: (() => void) | null = null
   private argBatcher: IngestArgBatcher | null = null
   private initPromise: Promise<void> | null = null
   private initialized = false
@@ -162,12 +236,23 @@ export class KbService {
   private registeredScreenshotShortcut: string | null = null
   private shortcutStatus = { clipboardOk: false, screenshotOk: false }
   private consentLock: Promise<boolean> | null = null
+  private dirSwitchLock: Promise<unknown> = Promise.resolve()
   private recentConsentDeclines = new Map<string, number>()
+  private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
+  private activeEmbeddingKey: string | null = null
 
   private constructor() {
+    const userData = app.getPath('userData')
     this.configStore = new KbConfigStore({
-      configPath: join(app.getPath('userData'), 'kb-config.json'),
+      configPath: join(userData, 'kb-config.json'),
       defaultRootDir: getDefaultKbRootDir()
+    })
+    this.modelsBaseDir = join(userData, 'kb-embedding-models')
+    this.modelManager = new EmbeddingModelManager(this.modelsBaseDir, {
+      fetchImpl: (input, init) => net.fetch(input as any, init as any),
+      onProgress: (status) => {
+        this.emitProgress({ type: 'model', status })
+      }
     })
     WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
   }
@@ -177,6 +262,105 @@ export class KbService {
       KbService.instance = new KbService()
     }
     return KbService.instance
+  }
+
+  private emitProgress(event: KbProgressEvent): void {
+    for (const listener of this.progressListeners) {
+      try {
+        listener(event)
+      } catch {
+        // Isolate subscriber exceptions
+      }
+    }
+  }
+
+  public onProgress(listener: (event: KbProgressEvent) => void): () => void {
+    this.progressListeners.add(listener)
+    return () => {
+      this.progressListeners.delete(listener)
+    }
+  }
+
+  private ensureWorkerClient(): KbWorkerClient {
+    if (!this.workerClient) {
+      const client = new KbWorkerClient({
+        remoteEmbed: async ({ texts }) => {
+          const ai = await AiService.ready()
+          const result = await ai.embed(texts)
+          return result.vectors
+        }
+      })
+      this.unsubscribeWorkerProgress = client.onProgress((status) => {
+        this.emitProgress({ type: 'index', status })
+      })
+      this.workerClient = client
+    }
+    return this.workerClient
+  }
+
+  private async resolveWorkerEmbeddingConfig(): Promise<{
+    key: string
+    params: Required<Pick<KbReloadModelParams, 'modelsBaseDir' | 'embeddingMode' | 'embeddingModel' | 'dims'>>
+  }> {
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    const status = await aiCore.getStatus()
+    if (status.roles.embeddingMode === 'remote') {
+      const provider = aiCore.resolveRemoteEmbeddingProvider()
+      if (provider) {
+        return {
+          key: `remote:${provider.id}:${provider.model}`,
+          params: {
+            modelsBaseDir: this.modelsBaseDir,
+            embeddingMode: 'remote',
+            embeddingModel: provider.model,
+            dims: BGE_DIMS
+          }
+        }
+      }
+      return {
+        key: 'none:remote-unconfigured',
+        params: {
+          modelsBaseDir: this.modelsBaseDir,
+          embeddingMode: 'none',
+          embeddingModel: BGE_MODEL_ID,
+          dims: BGE_DIMS
+        }
+      }
+    }
+    return {
+      key: `local:${BGE_MODEL_ID}`,
+      params: {
+        modelsBaseDir: this.modelsBaseDir,
+        embeddingMode: 'local',
+        embeddingModel: BGE_MODEL_ID,
+        dims: BGE_DIMS
+      }
+    }
+  }
+
+  private async startWorker(): Promise<void> {
+    if (this.disposed) return
+    const cfg = this.configStore.getConfig()
+    const meta = await readKbMetaFile(cfg.rootDir)
+    const { key, params } = await this.resolveWorkerEmbeddingConfig()
+    this.activeEmbeddingKey = key
+    const client = this.ensureWorkerClient()
+    await client.start({
+      rootDir: cfg.rootDir,
+      kbId: meta?.kbId ?? '',
+      modelsBaseDir: params.modelsBaseDir,
+      embeddingMode: params.embeddingMode,
+      embeddingModel: params.embeddingModel,
+      dims: params.dims
+    })
+  }
+
+  private async syncWorkerEmbeddingModel(force = false): Promise<void> {
+    if (!this.workerClient || this.disposed) return
+    const { key, params } = await this.resolveWorkerEmbeddingConfig()
+    if (!force && key === this.activeEmbeddingKey) return
+    this.activeEmbeddingKey = key
+    await this.workerClient.reloadModel(params)
   }
 
   private buildPipeline(aiCore: AiServiceCore): KbIngestPipeline {
@@ -195,6 +379,9 @@ export class KbService {
         ensureCloudConsent: (opts) => this.ensureCloudConsent(aiCore, opts?.isImage === true)
       },
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
+      onEntryWritten: (relativePath) => {
+        void this.workerClient?.enqueueFile(relativePath, 'ingest')
+      },
       onOpenEntry: async (relativePath, heading) => {
         try {
           await this.openEntry(relativePath, heading)
@@ -307,8 +494,14 @@ export class KbService {
           console.warn('[KbService] 初始化知识库目录失败，将在收录时重试:', err)
         }
         const aiCore = await AiService.ready()
+        this.aiCore = aiCore
         this.pipeline = this.buildPipeline(aiCore)
         this.ensureBatcher()
+        try {
+          await this.startWorker()
+        } catch (err) {
+          console.warn('[KbService] 启动索引进程失败（将继续支持收录与配置）:', err)
+        }
         this.initialized = true
       })().finally(() => {
         this.initPromise = null
@@ -545,12 +738,373 @@ export class KbService {
     })
   }
 
+  public async search(request: KbSearchRequest): Promise<KbSearchResponse> {
+    await this.ensureInitialized()
+    await this.syncWorkerEmbeddingModel(false).catch(() => {})
+    return this.ensureWorkerClient().search({
+      query: request.query,
+      filters: request.filters,
+      limit: request.limit
+    })
+  }
+
+  public async getStatus(): Promise<KbStatusResponse> {
+    await this.ensureInitialized()
+    await this.syncWorkerEmbeddingModel(false).catch(() => {})
+    const config = this.configStore.getConfig()
+    const index = await this.ensureWorkerClient().getStatus()
+    const model = await this.modelManager.getStatus()
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    const aiStatus = await aiCore.getStatus()
+    return {
+      config,
+      index,
+      model,
+      embeddingMode: aiStatus.roles.embeddingMode,
+      remoteEmbeddingConfigured: aiCore.resolveRemoteEmbeddingProvider() !== null,
+      aiConfigured: aiCore.resolveChatProvider() !== null,
+      visionConfigured: aiCore.resolveVisionProvider() !== null,
+      shortcuts: this.getShortcutStatus()
+    }
+  }
+
+  public async updateConfig(patch: KbConfigPatch): Promise<KbStatusResponse> {
+    await this.ensureInitialized()
+    const cleanPatch: Partial<KbConfig> = {}
+    if (patch.spaces !== undefined) cleanPatch.spaces = patch.spaces
+    if (patch.clipboardShortcut !== undefined) cleanPatch.clipboardShortcut = patch.clipboardShortcut
+    if (patch.screenshotShortcut !== undefined) cleanPatch.screenshotShortcut = patch.screenshotShortcut
+    if (patch.maxAttachmentBytes !== undefined) cleanPatch.maxAttachmentBytes = patch.maxAttachmentBytes
+    if (patch.aiEnabled !== undefined) cleanPatch.aiEnabled = patch.aiEnabled
+    if (patch.contextMenuEnabled !== undefined) cleanPatch.contextMenuEnabled = patch.contextMenuEnabled
+
+    const updated = await this.configStore.updateConfig(cleanPatch)
+    if (cleanPatch.spaces !== undefined) {
+      await initKbDirectory(updated.rootDir, updated.spaces)
+    }
+    if (cleanPatch.clipboardShortcut !== undefined || cleanPatch.screenshotShortcut !== undefined) {
+      this.registerShortcuts()
+    }
+    if (cleanPatch.contextMenuEnabled !== undefined) {
+      await syncContextMenuRegistry(updated.contextMenuEnabled, app.getPath('exe')).catch((err) => {
+        console.warn('[KbService] 同步资源管理器右键菜单失败:', err)
+      })
+    }
+    return this.getStatus()
+  }
+
+  private runDirectorySwitch<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.dirSwitchLock.then(fn, fn)
+    this.dirSwitchLock = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  private async switchRootDirectory(rootDir: string, spacesOverride?: KbSpaceConfig[]): Promise<void> {
+    if (spacesOverride && spacesOverride.length > 0) {
+      await this.configStore.updateConfig({ spaces: spacesOverride })
+    }
+    await this.configStore.setRootDirectory(rootDir)
+    WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    this.aiCore = aiCore
+    this.pipeline = this.buildPipeline(aiCore)
+
+    if (this.workerClient) {
+      await this.workerClient.stop().catch(() => {})
+    }
+    await this.startWorker()
+  }
+
+  public async selectDirectory(): Promise<KbDirectorySelectionResult> {
+    await this.ensureInitialized()
+    return this.runDirectorySwitch(async () => {
+      const currentCfg = this.configStore.getConfig()
+      const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+      const options: Electron.OpenDialogOptions = {
+        title: '选择知识库存储目录',
+        defaultPath: currentCfg.rootDir,
+        properties: ['openDirectory', 'createDirectory']
+      }
+      const res = parentWin
+        ? await dialog.showOpenDialog(parentWin, options)
+        : await dialog.showOpenDialog(options)
+      if (res.canceled || !res.filePaths[0]) {
+        return { canceled: true }
+      }
+      const chosenDir = res.filePaths[0]
+      await this.switchRootDirectory(chosenDir)
+      return {
+        canceled: false,
+        rootDir: chosenDir,
+        status: await this.getStatus()
+      }
+    })
+  }
+
+  public async openExistingDirectory(): Promise<KbDirectorySelectionResult> {
+    await this.ensureInitialized()
+    return this.runDirectorySwitch(async () => {
+      const currentCfg = this.configStore.getConfig()
+      const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+      const options: Electron.OpenDialogOptions = {
+        title: '打开已有知识库目录',
+        defaultPath: currentCfg.rootDir,
+        properties: ['openDirectory']
+      }
+      const res = parentWin
+        ? await dialog.showOpenDialog(parentWin, options)
+        : await dialog.showOpenDialog(options)
+      if (res.canceled || !res.filePaths[0]) {
+        return { canceled: true }
+      }
+      const chosenDir = res.filePaths[0]
+      const meta = await readKbMetaFile(chosenDir)
+      if (!meta) {
+        throw new Error('所选目录不是有效的豆角知识库目录（缺少或损坏的 .kb/kb.json）')
+      }
+      let validMetaSpaces: KbSpaceConfig[] | undefined
+      if (Array.isArray(meta.spaces) && meta.spaces.length > 0) {
+        try {
+          validMetaSpaces = validateSpaces(meta.spaces)
+        } catch {
+          validMetaSpaces = undefined
+        }
+      }
+      await this.switchRootDirectory(chosenDir, validMetaSpaces)
+      return {
+        canceled: false,
+        rootDir: chosenDir,
+        status: await this.getStatus()
+      }
+    })
+  }
+
+  public async listJobs(limit = 100): Promise<KbJobRecord[]> {
+    await this.ensureInitialized()
+    return this.jobManager!.listJobs(limit)
+  }
+
+  public async listPendingEntries(): Promise<KbPendingEntry[]> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    const entries: Array<KbPendingEntry & { sortMs: number }> = []
+
+    const walk = async (absDir: string, relDir: string): Promise<void> => {
+      let dirEntries
+      try {
+        dirEntries = await readdir(absDir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const ent of dirEntries) {
+        if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue
+        if (relDir === '' && /^assets$/i.test(ent.name)) continue
+
+        const absPath = join(absDir, ent.name)
+        const relPath = relDir ? `${relDir}/${ent.name}` : ent.name
+
+        let st
+        try {
+          st = await lstat(absPath)
+        } catch {
+          continue
+        }
+        if (st.isSymbolicLink()) continue
+
+        if (st.isDirectory()) {
+          await walk(absPath, relPath)
+        } else if (st.isFile() && ent.name.toLowerCase().endsWith('.md') && st.size <= MAX_PENDING_FILE_BYTES) {
+          try {
+            const markdown = await readFile(absPath, 'utf8')
+            const { frontMatter, body } = parseEntryMarkdown(markdown)
+            const aiObj =
+              frontMatter.ai && typeof frontMatter.ai === 'object' && !Array.isArray(frontMatter.ai)
+                ? (frontMatter.ai as Record<string, unknown>)
+                : {}
+            const rawAiStatus = typeof aiObj.status === 'string' ? aiObj.status : ''
+            const aiStatus: KbAiStatus = VALID_AI_STATUSES.has(rawAiStatus as KbAiStatus)
+              ? (rawAiStatus as KbAiStatus)
+              : 'pending'
+            const inInbox = relPath.startsWith(`${KB_RESERVED_INBOX_SPACE}/`)
+            if (!inInbox && aiStatus !== 'pending') continue
+
+            const relParts = relPath.split('/')
+            const fileStem = ent.name.replace(/\.md$/i, '')
+            const title =
+              typeof frontMatter.title === 'string' && frontMatter.title.trim()
+                ? frontMatter.title.trim()
+                : fileStem
+            const space =
+              typeof frontMatter.space === 'string' && frontMatter.space.trim()
+                ? frontMatter.space.trim()
+                : relParts[0] || KB_RESERVED_INBOX_SPACE
+            const category =
+              typeof frontMatter.category === 'string'
+                ? frontMatter.category.trim()
+                : relParts.length > 2
+                  ? relParts.slice(1, -1).join('/')
+                  : ''
+            const rawType = typeof frontMatter.type === 'string' ? frontMatter.type : ''
+            const type: KbEntryType = (KB_ENTRY_TYPES as readonly string[]).includes(rawType)
+              ? (rawType as KbEntryType)
+              : 'knowledge'
+            const tags = Array.isArray(frontMatter.tags)
+              ? frontMatter.tags.map((t) => String(t).trim()).filter(Boolean)
+              : []
+            const privacy: KbPrivacy = frontMatter.privacy === 'private' ? 'private' : 'normal'
+            const sourceObj =
+              frontMatter.source && typeof frontMatter.source === 'object' && !Array.isArray(frontMatter.source)
+                ? (frontMatter.source as Record<string, unknown>)
+                : {}
+            const rawSourceType = typeof sourceObj.type === 'string' ? sourceObj.type : ''
+            const sourceType: KbSourceType = VALID_SOURCE_TYPES.has(rawSourceType as KbSourceType)
+              ? (rawSourceType as KbSourceType)
+              : 'file'
+            const aiReason = typeof aiObj.reason === 'string' && aiObj.reason.trim() ? aiObj.reason.trim() : undefined
+            const capturedAt =
+              typeof frontMatter.capturedAt === 'string' && frontMatter.capturedAt.trim()
+                ? frontMatter.capturedAt.trim()
+                : new Date(st.mtimeMs).toISOString()
+            const updatedAt =
+              typeof frontMatter.updatedAt === 'string' && frontMatter.updatedAt.trim()
+                ? frontMatter.updatedAt.trim()
+                : new Date(st.mtimeMs).toISOString()
+            const parsedTime = Date.parse(capturedAt)
+            const sortMs = Number.isNaN(parsedTime) ? st.mtimeMs : parsedTime
+            const snippet = buildPendingSnippet(body)
+
+            entries.push({
+              relativePath: relPath,
+              title,
+              space,
+              category,
+              type,
+              tags,
+              privacy,
+              sourceType,
+              aiStatus,
+              ...(aiReason ? { aiReason } : {}),
+              capturedAt,
+              updatedAt,
+              ...(snippet ? { snippet } : {}),
+              sortMs
+            })
+          } catch {
+            // Skip unreadable entry
+          }
+        }
+      }
+    }
+
+    await walk(cfg.rootDir, '')
+    entries.sort((a, b) => b.sortMs - a.sortMs)
+    return entries.slice(0, MAX_PENDING_ENTRIES).map(({ sortMs: _sortMs, ...rest }) => rest)
+  }
+
+  public async reprocessEntry(relativePath: string): Promise<KbReprocessResult> {
+    await this.ensureInitialized()
+    const result = await this.pipeline!.reprocessPendingEntry(relativePath)
+    if (result.updated && result.previousPath !== result.relativePath) {
+      void this.workerClient?.enqueueFile(result.previousPath, 'ingest')
+    }
+    return result
+  }
+
+  public async undoJob(jobId: string): Promise<KbJobRecord> {
+    await this.ensureInitialized()
+    const job = await this.pipeline!.undoJob(jobId)
+    if (job.state === 'reverted' && job.writtenPath) {
+      void this.workerClient?.enqueueFile(job.writtenPath, 'ingest')
+    }
+    return job
+  }
+
+  public async captureClipboardIngestResults(): Promise<KbIngestResult[]> {
+    const jobs = await this.captureClipboard()
+    return jobs.map(toIngestResult)
+  }
+
+  public async captureScreenshotIngestResult(): Promise<KbIngestResult | null> {
+    const job = await this.captureScreenshot()
+    return job ? toIngestResult(job) : null
+  }
+
+  public async rebuildIndex(): Promise<void> {
+    await this.ensureInitialized()
+    await this.syncWorkerEmbeddingModel(false).catch(() => {})
+    await this.ensureWorkerClient().rebuildAll()
+  }
+
+  public async pauseIndex(): Promise<void> {
+    await this.ensureInitialized()
+    await this.ensureWorkerClient().pause()
+  }
+
+  public async resumeIndex(): Promise<void> {
+    await this.ensureInitialized()
+    await this.ensureWorkerClient().resume()
+  }
+
+  public async downloadModel(): Promise<KbModelStatus> {
+    await this.ensureInitialized()
+    await this.modelManager.download()
+    await this.syncWorkerEmbeddingModel(true).catch((err) => {
+      console.warn('[KbService] 模型下载后重载索引模型失败:', err)
+    })
+    return this.modelManager.getStatus()
+  }
+
+  public cancelModelDownload(): void {
+    this.modelManager.cancel()
+  }
+
+  public async importModel(options?: KbModelImportOptions): Promise<KbModelImportResult> {
+    await this.ensureInitialized()
+    let sourcePath = typeof options?.path === 'string' ? options.path.trim() : ''
+    if (!sourcePath) {
+      const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+      const isDir = options?.mode === 'directory'
+      const dialogOpts: Electron.OpenDialogOptions = {
+        title: isDir ? '选择本地 Embedding 模型目录' : '选择本地 Embedding 模型压缩包 (.zip)',
+        properties: isDir ? ['openDirectory'] : ['openFile'],
+        ...(isDir ? {} : { filters: [{ name: '模型离线包 (ZIP)', extensions: ['zip'] }] })
+      }
+      const res = parentWin
+        ? await dialog.showOpenDialog(parentWin, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts)
+      if (res.canceled || !res.filePaths[0]) {
+        return { canceled: true }
+      }
+      sourcePath = res.filePaths[0]
+    }
+    await this.modelManager.importLocal(sourcePath)
+    await this.syncWorkerEmbeddingModel(true).catch((err) => {
+      console.warn('[KbService] 模型导入后重载索引模型失败:', err)
+    })
+    return {
+      canceled: false,
+      status: await this.modelManager.getStatus()
+    }
+  }
+
   public dispose(): void {
     this.disposed = true
     this.unregisterShortcuts()
     this.argBatcher?.dispose()
     this.argBatcher = null
     this.cardWindow.dispose()
+    this.modelManager.cancel()
+    this.unsubscribeWorkerProgress?.()
+    this.unsubscribeWorkerProgress = null
+    if (this.workerClient) {
+      const client = this.workerClient
+      this.workerClient = null
+      void client.dispose().catch(() => {})
+    }
     this.started = false
+    this.initialized = false
   }
 }

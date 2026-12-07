@@ -1044,8 +1044,19 @@ export function registerPluginIpcBridge(): void {
   })
 
   // ==========================================
-  // 12. 知识库受控收录能力 (需要 knowledge.base 或 knowledge.base.ingest 权限)
+  // 12. 知识库受控收录与检索管理能力 (需要 knowledge.base 或 knowledge.base.ingest 权限)
   // ==========================================
+  import('../kb/kb-service')
+    .then(({ KbService }) => {
+      KbService.getInstance().onProgress((kbEvent) => {
+        const wc = containerManager.getPluginContents('knowledge-base')
+        if (wc && canDeliver(wc, 'plugin:kb:get-status')) {
+          wc.send('plugin:kb:progress', kbEvent)
+        }
+      })
+    })
+    .catch(console.error)
+
   handle(
     'plugin:kb:ingest-text',
     async (event, request: { text: string; sourceName?: string; privacy?: 'normal' | 'private' }) => {
@@ -1086,6 +1097,103 @@ export function registerPluginIpcBridge(): void {
     const job = await KbService.getInstance().ingestFile(grantedPath, request.privacy)
     return { jobId: job.id, state: job.state, writtenPath: job.writtenPath }
   })
+
+  handle('plugin:kb:search', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().search(request)
+  })
+
+  handle('plugin:kb:get-status', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getStatus()
+  })
+
+  handle('plugin:kb:update-config', async (_event, patch) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().updateConfig(patch)
+  })
+
+  handle('plugin:kb:select-directory', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().selectDirectory()
+  })
+
+  handle('plugin:kb:open-existing-directory', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().openExistingDirectory()
+  })
+
+  handle('plugin:kb:list-jobs', async (_event, limit?: number) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listJobs(limit)
+  })
+
+  handle('plugin:kb:list-pending-entries', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listPendingEntries()
+  })
+
+  handle('plugin:kb:reprocess-entry', async (_event, relativePath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().reprocessEntry(relativePath)
+  })
+
+  handle('plugin:kb:undo-job', async (_event, jobId: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().undoJob(jobId)
+  })
+
+  handle('plugin:kb:open-entry', async (_event, relativePath: string, heading?: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    await KbService.getInstance().openEntry(relativePath, heading)
+  })
+
+  handle('plugin:kb:capture-clipboard', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().captureClipboardIngestResults()
+  })
+
+  handle('plugin:kb:capture-screenshot', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().captureScreenshotIngestResult()
+  })
+
+  handle('plugin:kb:rebuild-index', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    await KbService.getInstance().rebuildIndex()
+  })
+
+  handle('plugin:kb:pause-index', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    await KbService.getInstance().pauseIndex()
+  })
+
+  handle('plugin:kb:resume-index', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    await KbService.getInstance().resumeIndex()
+  })
+
+  handle('plugin:kb:download-model', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().downloadModel()
+  })
+
+  handle('plugin:kb:cancel-model-download', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    KbService.getInstance().cancelModelDownload()
+  })
+
+  handle(
+    'plugin:kb:import-model',
+    async (event, options?: { mode?: 'zip' | 'directory'; path?: string }) => {
+      const grantedPath = options?.path ? requireFile(event.sender, options.path) : undefined
+      const { KbService } = await import('../kb/kb-service')
+      return KbService.getInstance().importModel({
+        mode: options?.mode,
+        path: grantedPath
+      })
+    }
+  )
 
   registerDiskCleanerIpc()
 }

@@ -31,6 +31,13 @@ export function authorizePlugin(
   if (!id) throw Error('未登记插件窗口')
   if (channel.startsWith('plugin:remote-assist:') && id !== 'remote-assist') throw Error('远程协助仅供已登记的工作台使用')
   if (channel.startsWith('plugin:disk-cleaner:') && id !== 'disk-cleaner') throw Error('C 盘清理仅供官方插件使用')
+  if (
+    channel.startsWith('plugin:kb:') &&
+    channel !== 'plugin:kb:ingest-text' &&
+    channel !== 'plugin:kb:ingest-image' &&
+    id !== 'knowledge-base'
+  )
+    throw Error('知识库管理能力仅供官方知识库插件使用')
   const plugin = PluginManager.getInstance().getPlugin(id)
   if (!permitsPluginFrame(event, wc, plugin, channel, aux?.url)) throw Error('插件调用未获授权')
   if (aux) {

@@ -158,3 +158,153 @@ export const DEFAULT_KB_SPACES: KbSpaceConfig[] = [
   { name: '工作', defaultPrivacy: 'normal' },
   { name: '生活', defaultPrivacy: 'normal' }
 ]
+
+export interface KbSearchFilters {
+  space?: string
+  categoryPrefix?: string
+  type?: KbEntryType
+  tags?: string[]
+  dateFrom?: string
+  dateTo?: string
+  sourceType?: KbSourceType
+  privacy?: KbPrivacy
+  excludePrivate?: boolean
+}
+
+export interface KbSearchRequest {
+  query: string
+  filters?: KbSearchFilters
+  limit?: number
+}
+
+export interface KbSearchSnippet {
+  chunkId: number
+  ord: number
+  heading: string
+  text: string
+  score: number
+  vectorScore: number
+  ftsRank: number | null
+}
+
+export interface KbSearchHit {
+  docId: number
+  path: string
+  title: string
+  space: string
+  category: string
+  type: KbEntryType
+  tags: string[]
+  privacy: KbPrivacy
+  status: KbEntryStatus
+  supersededBy: string | null
+  sourceType: KbSourceType
+  capturedAt: string
+  updatedAt: string
+  score: number
+  maxVectorScore: number
+  ftsHit: boolean
+  snippets: KbSearchSnippet[]
+}
+
+export interface KbSearchResponse {
+  mode: 'hybrid' | 'fts-only'
+  hits: KbSearchHit[]
+  tookMs: number
+}
+
+export type KbIndexState = 'idle' | 'scanning' | 'indexing' | 'paused' | 'error'
+
+export interface KbIndexStatus {
+  state: KbIndexState
+  processed: number
+  total: number
+  queued: number
+  modelReady: boolean
+  needsRebuild: boolean
+  docCount: number
+  chunkCount: number
+  vectorCount: number
+  error?: string
+}
+
+export type KbModelState = 'idle' | 'downloading' | 'ready' | 'error'
+
+export interface KbModelStatus {
+  state: KbModelState
+  progress: number
+  downloadedBytes: number
+  totalBytes: number
+  currentFile?: string
+  error?: string
+}
+
+export interface KbPendingEntry {
+  relativePath: string
+  title: string
+  space: string
+  category: string
+  type: KbEntryType
+  tags: string[]
+  privacy: KbPrivacy
+  sourceType: KbSourceType
+  aiStatus: KbAiStatus
+  aiReason?: string
+  capturedAt: string
+  updatedAt: string
+  snippet?: string
+}
+
+export interface KbStatusResponse {
+  config: KbConfig
+  index: KbIndexStatus
+  model: KbModelStatus
+  embeddingMode: 'local' | 'remote'
+  remoteEmbeddingConfigured: boolean
+  aiConfigured: boolean
+  visionConfigured: boolean
+  shortcuts: {
+    clipboardOk: boolean
+    screenshotOk: boolean
+  }
+}
+
+export type KbProgressEvent =
+  | { type: 'index'; status: KbIndexStatus }
+  | { type: 'model'; status: KbModelStatus }
+
+export interface KbReprocessResult {
+  updated: boolean
+  relativePath: string
+  previousPath: string
+  classification: KbClassifyResult
+}
+
+export type KbConfigPatch = Partial<
+  Pick<
+    KbConfig,
+    'spaces' | 'clipboardShortcut' | 'screenshotShortcut' | 'maxAttachmentBytes' | 'aiEnabled' | 'contextMenuEnabled'
+  >
+>
+
+export interface KbDirectorySelectionResult {
+  canceled: boolean
+  rootDir?: string
+  status?: KbStatusResponse
+}
+
+export interface KbModelImportOptions {
+  mode?: 'zip' | 'directory'
+  path?: string
+}
+
+export interface KbModelImportResult {
+  canceled: boolean
+  status?: KbModelStatus
+}
+
+export interface KbIngestResult {
+  jobId: string
+  state: string
+  writtenPath?: string
+}
