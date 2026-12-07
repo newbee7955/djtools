@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.4.7/djtools-Setup-1.4.7.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.0/djtools-Setup-1.5.0.exe"
   ],
-  "version": "1.4.7",
-  "releaseDate": "2026-12-05",
+  "version": "1.5.0",
+  "releaseDate": "2026-12-07",
   "productName": "豆角工具箱",
-  "changelog": "时光相册升级至 v1.8.1：升级 InsightFace 512 维聚类时自动清理旧版分裂的自动分组（保留手动分组）、过滤街景远景极小模糊路人人脸、优化真实相册跨天跨角度聚类阈值、新增「清空旧归类并重扫」一键按钮，并按照片数量降序排列人物卡片。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.4.7/djtools-Setup-1.4.7.exe",
-  "size": 151249479,
-  "sha256": "51bf2a4ced2e31f1082221d9a81c414eb41dde16a154504438dace2dcac7a140",
-  "signature": "gPfeOR2zaZ06iMxNLziCZfOURUkbEvnLBmvwXbKlsyjZUkkH+456ucEIgvUHQZ0n+1KcN4y3HxEfKl38ZYw7CQ=="
+  "changelog": "1. 全新上线官方「AI 个人知识库」插件（v1.2.0）与宿主统一 AI 服务配置：支持截图、剪贴板、文件右键三入口自动归类收录，本地 bge-base-zh-v1.5 向量与中文全文混合检索，搜索页 AI 总结与多轮 RAG 问答（含引用定位与冲突标记），新旧知识关系识别与 24 小时撤销，时间线与主题演变，文件默认引用源文件并支持变更检测与一键/批量同步，以及失效引用 SHA-256 批量重映射与云盘目录风险提醒。\n2. 新增 3 个知识库 MCP 工具（kb_search / kb_read / kb_ingest_text），支持严格私密隔离与外部写入审批。\n3. 全局配置加密备份新增「知识库设置」与「AI 服务配置（含加密 API Key）」模块，支持跨机安全迁移。\n4. 应用设置页全部 11 项配置升级为默认折叠卡片，并支持一键全部展开/折叠；同步升级剪贴板历史、屏幕贴图与 Markdown 编辑器内置插件。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.0/djtools-Setup-1.5.0.exe",
+  "size": 206911825,
+  "sha256": "05b2f68b6309bf5387d836b7d9fbb616f801feb36d20adf595800a1f92a97b47",
+  "signature": "OF/3SIdThh+eyJqLxbIJ/WJewz7Z+cwmnWiV85sErmflHchp9WeCqfP5rTf3D1iSmU6+YmkkMaMUbj2miZzYDQ=="
 }
