@@ -3,7 +3,7 @@
   "id": "knowledge-base",
   "publisher": "doujiao-official",
   "name": "知识库",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步",
   "icon": "📚",
   "engines": {

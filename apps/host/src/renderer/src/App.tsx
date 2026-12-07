@@ -173,6 +173,7 @@ export default function App(): JSX.Element {
   const [installMsg, setInstallMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
   const [ffmpegStatus, setFFmpegStatus] = useState<FFmpegStatus>({ installed: false })
   const [loadingMarket, setLoadingMarket] = useState(false)
+  const [aiPanelRefreshKey, setAiPanelRefreshKey] = useState(0)
   const [installingPluginId, setInstallingPluginId] = useState<string | null>(null)
   const [isInstallingAll, setIsInstallingAll] = useState(false)
   const [installAllProgress, setInstallAllProgress] = useState<{ current: number; total: number; name: string } | null>(null)
@@ -1228,6 +1229,9 @@ export default function App(): JSX.Element {
             if (ws) setWorkspaces(ws)
           })
         }
+        if (res.importedModules?.includes('aiProviders')) {
+          setAiPanelRefreshKey((prev) => prev + 1)
+        }
         const moduleLabels: Record<string, string> = {
           samba: `Samba(${res.details?.sambaCount ?? 0})`,
           objectStorage: `对象存储(${res.details?.objectStorageCount ?? 0})`,
@@ -2058,7 +2062,7 @@ export default function App(): JSX.Element {
               </div>
 
               <AlbumModelPanel theme={currentTheme} />
-              <AiServicePanel theme={currentTheme} />
+              <AiServicePanel key={aiPanelRefreshKey} theme={currentTheme} />
               <AiToolsPanel theme={currentTheme} />
 
               <div className={`p-5 rounded-xl border space-y-5 ${currentTheme.cardBg} ${currentTheme.border}`}>

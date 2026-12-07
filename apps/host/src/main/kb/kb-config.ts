@@ -385,10 +385,16 @@ export class KbConfigStore {
         consentedCloudModels: [...current.consentedCloudModels]
       }
 
-      // rootDir: update only if provided as a non-empty absolute path (without crashing if dir doesn't exist yet)
+      // rootDir: update only if provided as a safe local absolute path (rejecting UNC, control chars, and drive-less Windows paths)
       if (typeof payload.rootDir === 'string') {
         const trimmedRoot = payload.rootDir.trim()
-        if (trimmedRoot.length > 0 && !trimmedRoot.includes('\0') && isAbsolute(trimmedRoot)) {
+        const isSafeRoot =
+          trimmedRoot.length > 0 &&
+          !/[\u0000-\u001f\u007f]/.test(trimmedRoot) &&
+          !/^(?:\\\\|\/\/)/.test(trimmedRoot) &&
+          isAbsolute(trimmedRoot) &&
+          (process.platform !== 'win32' || /^[a-zA-Z]:[\\/]/.test(trimmedRoot))
+        if (isSafeRoot) {
           next.rootDir = trimmedRoot
         }
       }

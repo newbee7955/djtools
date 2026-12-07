@@ -332,7 +332,7 @@ export function RecordsTab({
             <button
               type="button"
               className="kb-btn kb-btn-sm"
-              disabled={busy || checkingSources || batchSyncing}
+              disabled={busy || checkingSources || batchSyncing || previewingRemap || applyingRemap}
               onClick={() => void handleCheckSources()}
             >
               {checkingSources ? '检查中…' : '检查源文件更新'}

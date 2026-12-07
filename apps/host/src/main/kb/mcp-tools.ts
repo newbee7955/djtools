@@ -125,11 +125,33 @@ async function readParsedEntryFromDisk(
 }
 
 async function isPrivateLinkedEntryOnDisk(rootDir: string, relPath: string): Promise<boolean> {
+  let absPath: string
   try {
-    const parsed = await readParsedEntryFromDisk(rootDir, relPath)
-    return parsed.frontMatter.privacy === 'private'
+    absPath = resolveKbMcpEntryPath(rootDir, relPath).absPath
   } catch {
-    return false
+    // Invalid / protected link target — fail closed so it is stripped.
+    return true
+  }
+  let st
+  try {
+    st = await lstat(absPath)
+  } catch (err: unknown) {
+    // Genuine missing normal entry — keep reference intact.
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return false
+    }
+    return true
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_KB_MCP_READ_BYTES) {
+    return true
+  }
+  try {
+    const rawMarkdown = await readFile(absPath, 'utf8')
+    const { frontMatter: rawFm } = parseEntryMarkdown(rawMarkdown)
+    const frontMatter = normalizeParsedFrontMatter(rawFm)
+    return frontMatter.privacy === 'private'
+  } catch {
+    return true
   }
 }
 

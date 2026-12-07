@@ -430,6 +430,13 @@ test('Selective module export/import respects false flags and clamps oversized m
 
     // Invalid payload rejects cleanly
     await assert.rejects(kbStore.importFromBackup(null, 'overwrite'), /知识库备份数据无效/)
+
+    // UNC, control-char, and drive-less Windows rootDir values must be ignored (keep existing rootDir)
+    const safeRoot = kbStore.getConfig().rootDir
+    for (const badRoot of ['\\\\attacker\\share\\kb', '//attacker/share/kb', '\\drive-less\\kb', 'C:\\bad\npath']) {
+      const res = await kbStore.importFromBackup({ rootDir: badRoot }, 'overwrite')
+      assert.equal(res.rootDir, safeRoot, `Expected bad rootDir ${JSON.stringify(badRoot)} to be ignored`)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

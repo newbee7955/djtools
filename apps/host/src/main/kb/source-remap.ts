@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   KbFrontMatter,
@@ -388,6 +388,9 @@ export async function applySourceRemap(
       if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
         throw new Error('目标知识库条目不是有效的普通文件')
       }
+      if (entryStat.size > MAX_ENTRY_READ_BYTES) {
+        throw new Error('目标知识库条目文件过大，无法读取')
+      }
 
       const trimmedNewSource = mapping.newSourcePath.trim()
       if (!isSafeLocalPath(trimmedNewSource)) {
@@ -406,6 +409,10 @@ export async function applySourceRemap(
       }
       if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
         throw new Error('新源文件不支持符号链接或非普通文件')
+      }
+      const realNewSource = await realpath(resolvedNewSource)
+      if (UNC_PATH_RE.test(realNewSource)) {
+        throw new Error('仅支持本地绝对路径的源文件')
       }
 
       const existingMd = await readFile(absEntryPath, 'utf8')

@@ -110,16 +110,7 @@ export async function importKbAndAiModules(
   const importedModules: string[] = []
   const details: KbAiImportResult['details'] = {}
 
-  if (
-    options.modules.knowledgeBase !== false &&
-    isValidKbBackupPayload(payload.knowledgeBase) &&
-    deps.importKnowledgeBase
-  ) {
-    await deps.importKnowledgeBase(payload.knowledgeBase, options.mode)
-    details.knowledgeBaseApplied = true
-    importedModules.push('knowledgeBase')
-  }
-
+  // Apply aiProviders before knowledgeBase so a restarted kb-worker immediately sees the restored embeddingMode/roles.
   if (
     options.modules.aiProviders !== false &&
     isValidAiBackupPayload(payload.aiProviders) &&
@@ -135,6 +126,16 @@ export async function importKbAndAiModules(
     await deps.importAiProviders(normalizedPayload, options.mode)
     details.aiProviderCount = normalizedPayload.providers.length
     importedModules.push('aiProviders')
+  }
+
+  if (
+    options.modules.knowledgeBase !== false &&
+    isValidKbBackupPayload(payload.knowledgeBase) &&
+    deps.importKnowledgeBase
+  ) {
+    await deps.importKnowledgeBase(payload.knowledgeBase, options.mode)
+    details.knowledgeBaseApplied = true
+    importedModules.push('knowledgeBase')
   }
 
   return {

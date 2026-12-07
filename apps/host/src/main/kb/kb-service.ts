@@ -1400,15 +1400,17 @@ export class KbService {
           dirReady = false
         }
 
-        if (updated.rootDir !== prevRootDir && dirReady) {
+        if (updated.rootDir !== prevRootDir) {
           this.abortAllRagRequests()
           const aiCore = this.aiCore ?? (await AiService.ready())
           this.aiCore = aiCore
           this.pipeline = this.buildPipeline(aiCore)
           await this.disposeWorkerClient()
-          await this.startWorker().catch((err) => {
-            console.warn('[KbService] 导入备份后重启索引进程失败:', err)
-          })
+          if (dirReady) {
+            await this.startWorker().catch((err) => {
+              console.warn('[KbService] 导入备份后重启索引进程失败:', err)
+            })
+          }
         }
       }
 
