@@ -1,5 +1,5 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_CLIPBOARD_SHORTCUT,
@@ -15,9 +15,56 @@ import {
 } from '../../shared/kb.ts'
 
 const INVALID_SPACE_RE = /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const MAX_BACKUP_ATTACHMENT_BYTES = 1024 * 1024 * 1024
+const MAX_SHORTCUT_LENGTH = 100
+
+export interface KbBackupPayload {
+  rootDir?: string
+  spaces?: KbSpaceConfig[]
+  clipboardShortcut?: string
+  screenshotShortcut?: string
+  maxAttachmentBytes?: number
+  fileIngestMode?: KbFileIngestMode
+  aiEnabled?: boolean
+  contextMenuEnabled?: boolean
+  consentedCloudModels?: string[]
+}
 
 function normalizeFileIngestMode(value: unknown): KbFileIngestMode {
   return value === 'copy' ? 'copy' : DEFAULT_FILE_INGEST_MODE
+}
+
+function sanitizeConsentedCloudModels(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return Array.from(
+    new Set(
+      value
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0 && m.length <= 512)
+    )
+  )
+}
+
+function sanitizeBackupSpaces(rawSpaces: unknown): KbSpaceConfig[] {
+  if (!Array.isArray(rawSpaces)) return []
+  const seen = new Set<string>()
+  const valid: KbSpaceConfig[] = []
+  for (const item of rawSpaces) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as Partial<KbSpaceConfig>
+    const name = typeof candidate.name === 'string' ? candidate.name.trim() : ''
+    if (!name || name.length > 40 || INVALID_SPACE_RE.test(name)) continue
+    if (name === KB_RESERVED_INBOX_SPACE) continue
+    if (/^assets$/i.test(name)) continue
+    if (seen.has(name)) continue
+    seen.add(name)
+    valid.push({
+      name,
+      defaultPrivacy: candidate.defaultPrivacy === 'private' ? 'private' : 'normal'
+    })
+  }
+  return valid
 }
 
 /** Validate and normalize user-defined knowledge base spaces, rejecting reserved names and invalid path segments. */
@@ -307,6 +354,109 @@ export class KbConfigStore {
         consentedCloudModels: [...this.config.consentedCloudModels, trimmed]
       })
       await this.persistAndApply(next)
+    })
+  }
+
+  public exportForBackup(): KbBackupPayload {
+    const cfg = this.getConfig()
+    return {
+      rootDir: cfg.rootDir,
+      spaces: cfg.spaces.map((s) => ({ name: s.name, defaultPrivacy: s.defaultPrivacy })),
+      clipboardShortcut: cfg.clipboardShortcut,
+      screenshotShortcut: cfg.screenshotShortcut,
+      maxAttachmentBytes: cfg.maxAttachmentBytes,
+      fileIngestMode: cfg.fileIngestMode,
+      aiEnabled: cfg.aiEnabled,
+      contextMenuEnabled: cfg.contextMenuEnabled,
+      consentedCloudModels: [...cfg.consentedCloudModels]
+    }
+  }
+
+  public async importFromBackup(payload: KbBackupPayload, mode: 'merge' | 'overwrite'): Promise<KbConfig> {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('知识库备份数据无效')
+    }
+    return this.serializeWrite(async () => {
+      await this.init()
+      const current = this.getConfig()
+      const next: KbConfig = {
+        ...current,
+        spaces: current.spaces.map((s) => ({ ...s })),
+        consentedCloudModels: [...current.consentedCloudModels]
+      }
+
+      // rootDir: update only if provided as a non-empty absolute path (without crashing if dir doesn't exist yet)
+      if (typeof payload.rootDir === 'string') {
+        const trimmedRoot = payload.rootDir.trim()
+        if (trimmedRoot.length > 0 && !trimmedRoot.includes('\0') && isAbsolute(trimmedRoot)) {
+          next.rootDir = trimmedRoot
+        }
+      }
+
+      // spaces: sanitize incoming spaces, rejecting reserved/invalid names
+      const incomingSpaces = sanitizeBackupSpaces(payload.spaces)
+      if (incomingSpaces.length > 0) {
+        if (mode === 'overwrite') {
+          next.spaces = validateSpaces(incomingSpaces)
+        } else {
+          const existingNames = new Set(current.spaces.map((s) => s.name))
+          const mergedSpaces = [...current.spaces.map((s) => ({ ...s }))]
+          for (const sp of incomingSpaces) {
+            if (!existingNames.has(sp.name)) {
+              existingNames.add(sp.name)
+              mergedSpaces.push({ ...sp })
+            }
+          }
+          next.spaces = validateSpaces(mergedSpaces)
+        }
+      }
+
+      // shortcuts
+      if (typeof payload.clipboardShortcut === 'string' && payload.clipboardShortcut.length <= MAX_SHORTCUT_LENGTH) {
+        const trimmed = payload.clipboardShortcut.trim()
+        if (mode === 'overwrite' || trimmed.length > 0) {
+          next.clipboardShortcut = trimmed
+        }
+      }
+      if (typeof payload.screenshotShortcut === 'string' && payload.screenshotShortcut.length <= MAX_SHORTCUT_LENGTH) {
+        const trimmed = payload.screenshotShortcut.trim()
+        if (mode === 'overwrite' || trimmed.length > 0) {
+          next.screenshotShortcut = trimmed
+        }
+      }
+
+      // maxAttachmentBytes: clamp safely
+      if (typeof payload.maxAttachmentBytes === 'number' && Number.isFinite(payload.maxAttachmentBytes)) {
+        next.maxAttachmentBytes = Math.min(
+          MAX_BACKUP_ATTACHMENT_BYTES,
+          Math.max(0, Math.round(payload.maxAttachmentBytes))
+        )
+      }
+
+      // fileIngestMode: accept only explicit valid values
+      if (payload.fileIngestMode === 'link' || payload.fileIngestMode === 'copy') {
+        next.fileIngestMode = payload.fileIngestMode
+      }
+
+      // booleans
+      if (typeof payload.aiEnabled === 'boolean') {
+        next.aiEnabled = payload.aiEnabled
+      }
+      if (typeof payload.contextMenuEnabled === 'boolean') {
+        next.contextMenuEnabled = payload.contextMenuEnabled
+      }
+
+      // consentedCloudModels
+      if (Array.isArray(payload.consentedCloudModels)) {
+        const sanitizedModels = sanitizeConsentedCloudModels(payload.consentedCloudModels)
+        if (mode === 'overwrite') {
+          next.consentedCloudModels = sanitizedModels
+        } else {
+          next.consentedCloudModels = Array.from(new Set([...current.consentedCloudModels, ...sanitizedModels]))
+        }
+      }
+
+      return this.persistAndApply(next)
     })
   }
 }

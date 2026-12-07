@@ -58,7 +58,7 @@ import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from './embedding-model
 import { normalizeParsedFrontMatter, parseEntryMarkdown } from './entry-writer.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
 import { KbJobManager } from './jobs.ts'
-import { initKbDirectory, KbConfigStore, validateSpaces } from './kb-config.ts'
+import { initKbDirectory, KbConfigStore, validateSpaces, type KbBackupPayload } from './kb-config.ts'
 import { KbIngestPipeline } from './kb-ingest-pipeline.ts'
 import { collectPendingEntries } from './pending-entries.ts'
 import {
@@ -1316,6 +1316,63 @@ export class KbService {
       })
     }
     return this.getStatus()
+  }
+
+  public async exportConfigForBackup(): Promise<KbBackupPayload> {
+    await this.configStore.init()
+    return this.configStore.exportForBackup()
+  }
+
+  public async importConfigFromBackup(
+    payload: KbBackupPayload,
+    mode: 'merge' | 'overwrite'
+  ): Promise<KbConfig> {
+    return this.runDirectorySwitch(async () => {
+      await this.configStore.init()
+      const prevRootDir = this.configStore.getConfig().rootDir
+      const updated = await this.configStore.importFromBackup(payload, mode)
+
+      WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
+
+      if (this.started) {
+        try {
+          this.registerShortcuts()
+        } catch (err) {
+          console.warn('[KbService] 导入备份后重新注册快捷键失败:', err)
+        }
+      }
+
+      await syncContextMenuRegistry(updated.contextMenuEnabled, app.getPath('exe')).catch((err) => {
+        console.warn('[KbService] 导入备份后同步资源管理器右键菜单失败:', err)
+      })
+
+      if (this.initialized && !this.disposed) {
+        let dirReady = false
+        try {
+          const stat = await lstat(updated.rootDir)
+          if (!stat.isSymbolicLink() && stat.isDirectory()) {
+            await initKbDirectory(updated.rootDir, updated.spaces)
+            dirReady = true
+          }
+        } catch {
+          // On a new machine the backed-up rootDir may not exist yet; keep config without crashing.
+          dirReady = false
+        }
+
+        if (updated.rootDir !== prevRootDir && dirReady) {
+          this.abortAllRagRequests()
+          const aiCore = this.aiCore ?? (await AiService.ready())
+          this.aiCore = aiCore
+          this.pipeline = this.buildPipeline(aiCore)
+          await this.disposeWorkerClient()
+          await this.startWorker().catch((err) => {
+            console.warn('[KbService] 导入备份后重启索引进程失败:', err)
+          })
+        }
+      }
+
+      return updated
+    })
   }
 
   private runDirectorySwitch<T>(fn: () => Promise<T>): Promise<T> {

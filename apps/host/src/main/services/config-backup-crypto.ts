@@ -23,6 +23,8 @@ export interface BackupFileStructure {
     hasWorkspaces: boolean
     hasLanTransfer: boolean
     hasAppPrefs: boolean
+    hasKnowledgeBase?: boolean
+    aiProviderCount?: number
   }
   payload: string // hex ciphertext
 }

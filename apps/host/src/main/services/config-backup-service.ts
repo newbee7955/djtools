@@ -11,35 +11,18 @@ import { LanTransferService } from './lan-transfer-service.ts'
 import { AppTrayManager } from '../tray.ts'
 import { AppUpdateService } from './app-update-service.ts'
 import { ClipboardHistoryService } from './clipboard-service.ts'
-import { ConfigBackupCrypto } from './config-backup-crypto.ts'
+import { ConfigBackupCrypto, type BackupFileStructure, type CryptoMetadata } from './config-backup-crypto.ts'
+import {
+  exportKbAndAiModules,
+  importKbAndAiModules,
+  type AiServiceBackupPayload,
+  type KbBackupPayload
+} from './config-backup-kb-core.ts'
+import { AiService } from '../ai/ai-service.ts'
+import { KbService } from '../kb/kb-service.ts'
 import type { SambaProfile } from '@doujiao/plugin-sdk'
 
-export interface CryptoMetadata {
-  algorithm: 'AES-256-GCM'
-  kdf: 'PBKDF2'
-  iterations: number
-  salt: string
-  iv: string
-  tag: string
-}
-
-export interface BackupFileStructure {
-  magic: 'DOUJIAO_BACKUP'
-  version: number
-  exportedAt: string
-  appVersion: string
-  encrypted: boolean
-  crypto: CryptoMetadata
-  summary: {
-    sambaCount: number
-    objectStorageCount: number
-    hasProxy: boolean
-    hasWorkspaces: boolean
-    hasLanTransfer: boolean
-    hasAppPrefs: boolean
-  }
-  payload: string // hex ciphertext
-}
+export type { CryptoMetadata, BackupFileStructure, KbBackupPayload, AiServiceBackupPayload }
 
 export interface ExportModulesSelection {
   samba?: boolean
@@ -48,6 +31,8 @@ export interface ExportModulesSelection {
   workspaces?: boolean
   lanTransfer?: boolean
   appPrefs?: boolean
+  knowledgeBase?: boolean
+  aiProviders?: boolean
 }
 
 export interface AppPreferencesPayload {
@@ -75,6 +60,8 @@ export interface DecryptedBackupPayload {
     saveDirectory?: string
   }
   appPrefs?: AppPreferencesPayload
+  knowledgeBase?: KbBackupPayload
+  aiProviders?: AiServiceBackupPayload
 }
 
 export interface InspectBackupResult {
@@ -102,6 +89,8 @@ export interface ImportResult {
     workspacesApplied?: boolean
     lanTransferApplied?: boolean
     appPrefs?: AppPreferencesPayload
+    knowledgeBaseApplied?: boolean
+    aiProviderCount?: number
   }
   error?: string
 }
@@ -140,13 +129,15 @@ export class ConfigBackupService {
     rendererAppPrefs?: AppPreferencesPayload
   ): Promise<BackupFileStructure> {
     const payload: DecryptedBackupPayload = {}
-    const summary = {
+    const summary: BackupFileStructure['summary'] = {
       sambaCount: 0,
       objectStorageCount: 0,
       hasProxy: false,
       hasWorkspaces: false,
       hasLanTransfer: false,
-      hasAppPrefs: false
+      hasAppPrefs: false,
+      hasKnowledgeBase: false,
+      aiProviderCount: 0
     }
 
     // 1. Samba 配置 (包含主机、端口、用户名、密码)
@@ -209,6 +200,20 @@ export class ConfigBackupService {
       }
       summary.hasAppPrefs = true
     }
+
+    // 7 & 8. 知识库设置 + AI 服务配置
+    const kbAiExport = await exportKbAndAiModules(modules, {
+      exportKnowledgeBase: () => KbService.getInstance().exportConfigForBackup(),
+      exportAiProviders: async () => (await AiService.ready()).exportForBackup()
+    })
+    if (kbAiExport.knowledgeBase !== undefined) {
+      payload.knowledgeBase = kbAiExport.knowledgeBase
+    }
+    if (kbAiExport.aiProviders !== undefined) {
+      payload.aiProviders = kbAiExport.aiProviders
+    }
+    summary.hasKnowledgeBase = kbAiExport.summaryPatch.hasKnowledgeBase
+    summary.aiProviderCount = kbAiExport.summaryPatch.aiProviderCount
 
     // 执行强加密
     const encrypted = ConfigBackupService.encryptPayload(payload, password)
@@ -369,6 +374,19 @@ export class ConfigBackupService {
       details.appPrefs = data.appPrefs
       importedModules.push('appPrefs')
     }
+
+    // 7 & 8. 恢复知识库设置与 AI 服务配置
+    const kbAiImport = await importKbAndAiModules(data, options, {
+      importKnowledgeBase: (kbPayload, mode) => KbService.getInstance().importConfigFromBackup(kbPayload, mode),
+      importAiProviders: async (aiPayload, mode) => (await AiService.ready()).importFromBackup(aiPayload, mode)
+    })
+    if (kbAiImport.details.knowledgeBaseApplied !== undefined) {
+      details.knowledgeBaseApplied = kbAiImport.details.knowledgeBaseApplied
+    }
+    if (kbAiImport.details.aiProviderCount !== undefined) {
+      details.aiProviderCount = kbAiImport.details.aiProviderCount
+    }
+    importedModules.push(...kbAiImport.importedModules)
 
     return {
       success: true,

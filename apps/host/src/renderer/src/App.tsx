@@ -247,7 +247,9 @@ export default function App(): JSX.Element {
     proxy: true,
     workspaces: true,
     lanTransfer: true,
-    appPrefs: true
+    appPrefs: true,
+    knowledgeBase: true,
+    aiProviders: true
   })
   const [exportLoading, setExportLoading] = useState(false)
   const [backupMsg, setBackupMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null)
@@ -266,7 +268,9 @@ export default function App(): JSX.Element {
     proxy: true,
     workspaces: true,
     lanTransfer: true,
-    appPrefs: true
+    appPrefs: true,
+    knowledgeBase: true,
+    aiProviders: true
   })
 
   // 侧边栏折叠状态 (展开 240px，折叠 68px，持久化于 localStorage)
@@ -1076,7 +1080,9 @@ export default function App(): JSX.Element {
       proxy: true,
       workspaces: true,
       lanTransfer: true,
-      appPrefs: true
+      appPrefs: true,
+      knowledgeBase: true,
+      aiProviders: true
     })
     setBackupMsg(null)
     setShowExportModal(true)
@@ -1142,7 +1148,9 @@ export default function App(): JSX.Element {
         proxy: !!inspect.summary?.hasProxy,
         workspaces: !!inspect.summary?.hasWorkspaces,
         lanTransfer: !!inspect.summary?.hasLanTransfer,
-        appPrefs: !!inspect.summary?.hasAppPrefs
+        appPrefs: !!inspect.summary?.hasAppPrefs,
+        knowledgeBase: !!inspect.summary?.hasKnowledgeBase,
+        aiProviders: (inspect.summary?.aiProviderCount || 0) > 0
       })
       setImportStep('password')
       setShowImportModal(true)
@@ -1220,8 +1228,19 @@ export default function App(): JSX.Element {
             if (ws) setWorkspaces(ws)
           })
         }
+        const moduleLabels: Record<string, string> = {
+          samba: `Samba(${res.details?.sambaCount ?? 0})`,
+          objectStorage: `对象存储(${res.details?.objectStorageCount ?? 0})`,
+          proxy: '网络代理',
+          workspaces: '工作目录',
+          lanTransfer: '局域网互传',
+          appPrefs: '应用偏好',
+          knowledgeBase: '知识库设置',
+          aiProviders: `AI 服务(${res.details?.aiProviderCount ?? 0})`
+        }
+        const formattedModules = (res.importedModules || []).map((m: string) => moduleLabels[m] || m)
         setBackupMsg({
-          text: `✓ 配置恢复成功！已导入模块: ${res.importedModules.join(', ')}`,
+          text: `✓ 配置恢复成功！已导入模块: ${formattedModules.join('、')}`,
           type: 'success'
         })
       } else {
@@ -2550,7 +2569,7 @@ export default function App(): JSX.Element {
                         </span>
                       </div>
                       <div className={`text-xs ${currentTheme.textMuted} mt-0.5`}>
-                        一键导出/导入 Samba 连接、对象存储连接、网络代理、工作目录及通用偏好。密码与密钥绝不以明文存储，保障换机迁移与灾备安全。
+                        一键导出/导入 Samba 连接、对象存储、网络代理、工作目录、知识库设置、AI 服务模型配置及通用偏好。密码与 API Key 绝不以明文存储，保障换机迁移与灾备安全。
                       </div>
                     </div>
 
@@ -2953,6 +2972,24 @@ export default function App(): JSX.Element {
                   />
                   <span className={currentTheme.textPrimary}>🎨 应用偏好与主题</span>
                 </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={exportModules.knowledgeBase}
+                    onChange={(e) => setExportModules({ ...exportModules, knowledgeBase: e.target.checked })}
+                    className="text-indigo-600 rounded"
+                  />
+                  <span className={currentTheme.textPrimary}>📚 知识库设置（目录、空间、快捷键、收录模式）</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={exportModules.aiProviders}
+                    onChange={(e) => setExportModules({ ...exportModules, aiProviders: e.target.checked })}
+                    className="text-indigo-600 rounded"
+                  />
+                  <span className={currentTheme.textPrimary}>🤖 AI 服务配置（模型供应商与加密 API Key）</span>
+                </label>
               </div>
             </div>
 
@@ -2988,7 +3025,7 @@ export default function App(): JSX.Element {
 
               <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-[11px] text-indigo-400 flex items-start gap-2">
                 <span>🛡️</span>
-                <span>所有 Samba 登录密码与对象存储 SecretAccessKey 将采用 <strong>AES-256-GCM</strong> 工业级加密。导出的备份文件中绝无任何明文凭证，请妥善保管此密码。</span>
+                <span>所有 Samba 登录密码、对象存储 SecretAccessKey 与 AI 服务 API Key 将采用 <strong>AES-256-GCM</strong> 工业级加密。导出的备份文件中绝无任何明文凭证，请妥善保管此密码。</span>
               </div>
             </div>
 
@@ -3181,6 +3218,42 @@ export default function App(): JSX.Element {
                         <span className={currentTheme.textPrimary}>🎨 应用通用偏好</span>
                       </div>
                       <span className="text-[11px] text-emerald-500">包含</span>
+                    </label>
+
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={importModules.knowledgeBase}
+                          disabled={!importInspectData?.summary?.hasKnowledgeBase}
+                          onChange={(e) => setImportModules({ ...importModules, knowledgeBase: e.target.checked })}
+                          className="text-indigo-600 rounded disabled:opacity-40"
+                        />
+                        <span className={currentTheme.textPrimary}>📚 知识库设置</span>
+                      </div>
+                      <span
+                        className={`text-[11px] ${
+                          importInspectData?.summary?.hasKnowledgeBase ? 'text-emerald-500' : currentTheme.textMuted
+                        }`}
+                      >
+                        {importInspectData?.summary?.hasKnowledgeBase ? '包含' : '未包含'}
+                      </span>
+                    </label>
+
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={importModules.aiProviders}
+                          disabled={(importInspectData?.summary?.aiProviderCount || 0) === 0}
+                          onChange={(e) => setImportModules({ ...importModules, aiProviders: e.target.checked })}
+                          className="text-indigo-600 rounded disabled:opacity-40"
+                        />
+                        <span className={currentTheme.textPrimary}>🤖 AI 服务配置</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-indigo-400">
+                        {importInspectData?.summary?.aiProviderCount || 0} 个模型
+                      </span>
                     </label>
                   </div>
                 </div>
