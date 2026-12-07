@@ -1,9 +1,17 @@
-import React, { useState } from 'react'
-import type { KbJobRecord, KbPendingEntry } from '@doujiao/plugin-sdk'
+import React, { useMemo, useState } from 'react'
+import type {
+  KbJobRecord,
+  KbPendingEntry,
+  KbSourceEntryStatus,
+  KbSourceSyncOptions,
+  KbSourceSyncResult
+} from '@doujiao/plugin-sdk'
 import {
   ENTRY_TYPE_LABELS,
   JOB_STATE_META,
+  SOURCE_SYNC_STATE_META,
   SOURCE_TYPE_LABELS,
+  formatBytes,
   formatDateTime,
   isJobUndoable
 } from '../utils/format'
@@ -11,8 +19,14 @@ import {
 interface RecordsTabProps {
   pendingEntries: KbPendingEntry[]
   jobs: KbJobRecord[]
+  sourceStatuses: KbSourceEntryStatus[]
   busy: boolean
   onRefresh: () => Promise<void>
+  onRefreshSources: () => Promise<void>
+  onSyncSourceEntry: (relativePath: string, options?: KbSourceSyncOptions) => Promise<KbSourceSyncResult>
+  onSyncSourcesBatch: (relativePaths: string[], options?: KbSourceSyncOptions) => Promise<KbSourceSyncResult[]>
+  onOpenSourceFile: (relativePath: string) => Promise<void>
+  onRevealSourceFile: (relativePath: string) => Promise<void>
   onCaptureClipboard: () => Promise<void>
   onCaptureScreenshot: () => Promise<void>
   onReprocessEntry: (relativePath: string) => Promise<void>
@@ -23,8 +37,14 @@ interface RecordsTabProps {
 export function RecordsTab({
   pendingEntries,
   jobs,
+  sourceStatuses,
   busy,
   onRefresh,
+  onRefreshSources,
+  onSyncSourceEntry,
+  onSyncSourcesBatch,
+  onOpenSourceFile,
+  onRevealSourceFile,
   onCaptureClipboard,
   onCaptureScreenshot,
   onReprocessEntry,
@@ -33,6 +53,105 @@ export function RecordsTab({
 }: RecordsTabProps) {
   const [reprocessingPath, setReprocessingPath] = useState<string | null>(null)
   const [undoingJobId, setUndoingJobId] = useState<string | null>(null)
+
+  // Source sync UI state
+  const [checkingSources, setCheckingSources] = useState(false)
+  const [reprocessAiOnSync, setReprocessAiOnSync] = useState(false)
+  const [syncingSourcePath, setSyncingSourcePath] = useState<string | null>(null)
+  const [batchSyncing, setBatchSyncing] = useState(false)
+  const [showSyncedSources, setShowSyncedSources] = useState(false)
+  const [syncNotice, setSyncNotice] = useState<{ type: 'success' | 'warn' | 'error'; text: string } | null>(null)
+
+  const modifiedSources = useMemo(
+    () => sourceStatuses.filter((item) => item.state === 'modified'),
+    [sourceStatuses]
+  )
+  const missingSources = useMemo(
+    () => sourceStatuses.filter((item) => item.state === 'missing'),
+    [sourceStatuses]
+  )
+  const syncedSources = useMemo(
+    () => sourceStatuses.filter((item) => item.state === 'synced'),
+    [sourceStatuses]
+  )
+  const actionableSources = useMemo(
+    () => [...modifiedSources, ...missingSources],
+    [modifiedSources, missingSources]
+  )
+
+  const handleCheckSources = async () => {
+    setCheckingSources(true)
+    setSyncNotice(null)
+    try {
+      await onRefreshSources()
+    } catch (err) {
+      setSyncNotice({
+        type: 'error',
+        text: `检查源文件状态失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setCheckingSources(false)
+    }
+  }
+
+  const handleSyncSingle = async (item: KbSourceEntryStatus) => {
+    setSyncingSourcePath(item.relativePath)
+    setSyncNotice(null)
+    try {
+      const res = await onSyncSourceEntry(item.relativePath, { reprocessAi: reprocessAiOnSync })
+      if (res.error) {
+        setSyncNotice({ type: 'error', text: `《${item.title}》同步失败：${res.error}` })
+      } else if (res.updated) {
+        setSyncNotice({
+          type: 'success',
+          text: `已同步《${item.title}》${res.aiReprocessed ? '（已重跑 AI 摘要）' : ''}，索引将自动刷新`
+        })
+      } else {
+        setSyncNotice({
+          type: 'warn',
+          text: `《${item.title}》当前状态为「${SOURCE_SYNC_STATE_META[res.state]?.label ?? res.state}」，未修改正文`
+        })
+      }
+    } catch (err) {
+      setSyncNotice({
+        type: 'error',
+        text: `同步《${item.title}》失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setSyncingSourcePath(null)
+    }
+  }
+
+  const handleSyncBatch = async () => {
+    if (modifiedSources.length === 0) return
+    setBatchSyncing(true)
+    setSyncNotice(null)
+    try {
+      const paths = modifiedSources.map((s) => s.relativePath)
+      const results = await onSyncSourcesBatch(paths, { reprocessAi: reprocessAiOnSync })
+      const updatedCount = results.filter((r) => r.updated && !r.error).length
+      const errorCount = results.filter((r) => Boolean(r.error)).length
+      const aiCount = results.filter((r) => r.aiReprocessed).length
+      if (errorCount > 0) {
+        setSyncNotice({
+          type: 'warn',
+          text: `批量同步完成：成功更新 ${updatedCount} 条${aiCount > 0 ? `（含 AI 摘要 ${aiCount} 条）` : ''}，失败 ${errorCount} 条`
+        })
+      } else {
+        setSyncNotice({
+          type: 'success',
+          text: `批量同步完成：共更新 ${updatedCount} 条已变更源文件${aiCount > 0 ? `（重跑 AI 摘要 ${aiCount} 条）` : ''}`
+        })
+      }
+    } catch (err) {
+      setSyncNotice({
+        type: 'error',
+        text: `批量同步失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setBatchSyncing(false)
+    }
+  }
 
   const handleReprocess = async (relativePath: string) => {
     setReprocessingPath(relativePath)
@@ -75,6 +194,238 @@ export function RecordsTab({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* 源文件变更与同步 */}
+      <div className="kb-card">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="!mb-0">源文件变更与同步</h2>
+            <span className={`kb-badge ${modifiedSources.length > 0 ? 'kb-badge-warn' : 'kb-badge-ok'}`}>
+              {modifiedSources.length} 个已更新
+            </span>
+            {missingSources.length > 0 && (
+              <span className="kb-badge kb-badge-danger">{missingSources.length} 个失效</span>
+            )}
+            <span className="kb-badge kb-badge-muted">{syncedSources.length} 个已同步</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className="flex cursor-pointer items-center gap-1.5 text-xs"
+              style={{ color: 'var(--kb-text-secondary)' }}
+              title="默认关闭，仅重新解析文档正文并刷新索引（零模型消耗）；勾选后会对非私密条目重新生成 AI 摘要"
+            >
+              <input
+                type="checkbox"
+                checked={reprocessAiOnSync}
+                disabled={batchSyncing || Boolean(syncingSourcePath)}
+                onChange={(e) => setReprocessAiOnSync(e.target.checked)}
+                className="h-3.5 w-3.5 accent-sky-500"
+              />
+              <span>同步时同时重跑 AI 摘要</span>
+            </label>
+
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm"
+              disabled={busy || checkingSources || batchSyncing}
+              onClick={() => void handleCheckSources()}
+            >
+              {checkingSources ? '检查中…' : '检查源文件更新'}
+            </button>
+
+            {modifiedSources.length > 0 && (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-primary"
+                disabled={busy || batchSyncing || Boolean(syncingSourcePath)}
+                onClick={() => void handleSyncBatch()}
+              >
+                {batchSyncing ? '批量同步中…' : `批量同步全部已变更（${modifiedSources.length}）`}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {syncNotice && (
+          <div
+            className={`kb-banner !mb-3 ${
+              syncNotice.type === 'success'
+                ? 'kb-banner-success'
+                : syncNotice.type === 'warn'
+                  ? 'kb-banner-warn'
+                  : 'kb-banner-error'
+            }`}
+          >
+            <span>{syncNotice.text}</span>
+            <button type="button" className="kb-btn kb-btn-sm" onClick={() => setSyncNotice(null)}>
+              关闭
+            </button>
+          </div>
+        )}
+
+        {actionableSources.length === 0 ? (
+          <div className="kb-empty !py-5">
+            {sourceStatuses.length === 0
+              ? '当前知识库中暂无关联本地源文件的文档条目。'
+              : '所有关联本地源文件的文档条目均处于最新同步状态。'}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {actionableSources.map((item) => {
+              const stateMeta = SOURCE_SYNC_STATE_META[item.state] ?? {
+                label: item.state,
+                badgeClass: 'kb-badge-muted'
+              }
+              const isModified = item.state === 'modified'
+              const isMissing = item.state === 'missing'
+              const isSyncingThis = syncingSourcePath === item.relativePath
+              const scopeDisplay = item.category ? `${item.space} / ${item.category}` : item.space
+
+              return (
+                <div key={item.relativePath} className="kb-row">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          className="text-left text-sm font-semibold hover:underline"
+                          style={{ color: 'var(--kb-text-heading)' }}
+                          onClick={() => void onOpenEntry(item.relativePath)}
+                        >
+                          {item.title}
+                        </button>
+                        <span className={`kb-badge ${stateMeta.badgeClass}`}>{stateMeta.label}</span>
+                        <span className="kb-badge kb-badge-muted">
+                          {item.sourceMode === 'link' ? '引用源文件' : '副本归档'}
+                        </span>
+                        {item.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
+                      </div>
+
+                      <div className="mt-1 font-mono text-xs break-all" style={{ color: 'var(--kb-text-body)' }}>
+                        {item.sourcePath}
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                        <span>{scopeDisplay}</span>
+                        {item.currentSize !== undefined && <span>· 当前大小 {formatBytes(item.currentSize)}</span>}
+                        {item.currentMtime !== undefined && <span>· 修改于 {formatDateTime(item.currentMtime)}</span>}
+                        {isMissing && (
+                          <span style={{ color: 'var(--kb-red)' }}>· 原路径文件已移动、重命名或删除</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isModified && (
+                        <>
+                          <button
+                            type="button"
+                            className="kb-btn kb-btn-sm kb-btn-warn"
+                            disabled={busy || batchSyncing || isSyncingThis}
+                            onClick={() => void handleSyncSingle(item)}
+                          >
+                            {isSyncingThis ? '同步中…' : '同步更新'}
+                          </button>
+                          <button
+                            type="button"
+                            className="kb-btn kb-btn-sm"
+                            onClick={() => void onOpenSourceFile(item.relativePath)}
+                          >
+                            打开源文件
+                          </button>
+                          <button
+                            type="button"
+                            className="kb-btn kb-btn-sm"
+                            onClick={() => void onRevealSourceFile(item.relativePath)}
+                          >
+                            定位
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="kb-btn kb-btn-sm"
+                        onClick={() => void onOpenEntry(item.relativePath)}
+                      >
+                        查看笔记
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Toggleable synced source files list */}
+        {syncedSources.length > 0 && (
+          <div className="mt-3 border-t pt-3" style={{ borderColor: 'var(--kb-border)' }}>
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm"
+              onClick={() => setShowSyncedSources((prev) => !prev)}
+            >
+              {showSyncedSources
+                ? `收起已同步源文件（${syncedSources.length}）`
+                : `查看已同步源文件（${syncedSources.length}）`}
+            </button>
+
+            {showSyncedSources && (
+              <div className="mt-2.5 flex flex-col gap-2">
+                {syncedSources.map((item) => (
+                  <div key={item.relativePath} className="kb-row !py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            className="truncate text-left text-xs font-semibold hover:underline"
+                            style={{ color: 'var(--kb-text-heading)' }}
+                            onClick={() => void onOpenEntry(item.relativePath)}
+                          >
+                            {item.title}
+                          </button>
+                          <span className="kb-badge kb-badge-ok">已同步</span>
+                          <span className="kb-badge kb-badge-muted">
+                            {item.sourceMode === 'link' ? '引用源文件' : '副本归档'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                          {item.sourcePath}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="kb-btn kb-btn-sm"
+                          onClick={() => void onOpenSourceFile(item.relativePath)}
+                        >
+                          打开源文件
+                        </button>
+                        <button
+                          type="button"
+                          className="kb-btn kb-btn-sm"
+                          onClick={() => void onRevealSourceFile(item.relativePath)}
+                        >
+                          定位
+                        </button>
+                        <button
+                          type="button"
+                          className="kb-btn kb-btn-sm"
+                          onClick={() => void onOpenEntry(item.relativePath)}
+                        >
+                          查看笔记
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 待 AI 归类条目 (ai: pending / 收件箱) */}

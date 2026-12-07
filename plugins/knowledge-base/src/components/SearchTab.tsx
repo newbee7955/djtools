@@ -1,25 +1,48 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  KbCancelAskResult,
+  KbChatScope,
+  KbChatSession,
   KbEntryType,
   KbPrivacy,
+  KbPromoteSummaryInput,
+  KbRagStreamEvent,
   KbSearchFilters,
   KbSearchHit,
   KbSearchResponse,
-  KbStatusResponse
+  KbSourceSyncResult,
+  KbSourceType,
+  KbStatusResponse,
+  KbSummarizeSearchRequest,
+  KbSummarizeSearchResult,
+  KbSupersedeResult
 } from '@doujiao/plugin-sdk'
 import {
   ENTRY_TYPE_LABELS,
   SOURCE_TYPE_LABELS,
   extractEntryDisplayTitle,
   extractHighlightTerms,
-  formatShortDate
+  formatShortDate,
+  generateRequestId
 } from '../utils/format'
+import { SafeMarkdown } from '../utils/safe-markdown'
+import { RagMessageExtras } from './RagMessageExtras'
 
 interface SearchTabProps {
   status: KbStatusResponse | null
   onSearch: (query: string, filters?: KbSearchFilters) => Promise<KbSearchResponse>
   onOpenEntry: (relativePath: string, heading?: string) => Promise<void>
   onGoSettings: () => void
+  onViewEvolution: (relativePath: string) => void
+  onJumpToChat: (sessionId: string) => void
+  onSummarizeSearch: (req: KbSummarizeSearchRequest) => Promise<KbSummarizeSearchResult>
+  onCancelAsk: (requestId: string) => Promise<KbCancelAskResult>
+  onPromoteSummaryToChat: (input: KbPromoteSummaryInput) => Promise<KbChatSession>
+  onOpenSourceFile: (relativePath: string) => Promise<void>
+  onRevealSourceFile: (relativePath: string) => Promise<void>
+  onSyncSourceEntry: (relativePath: string) => Promise<KbSourceSyncResult>
+  onMarkSuperseded: (oldPath: string, newPath: string) => Promise<KbSupersedeResult>
+  subscribeRagEvent: (listener: (event: KbRagStreamEvent) => void) => () => void
 }
 
 type PrivacyFilterValue = '' | 'normal' | 'private' | 'excludePrivate'
@@ -47,11 +70,27 @@ function HighlightText({ text, terms }: { text: string; terms: string[] }) {
   )
 }
 
-export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: SearchTabProps) {
+export function SearchTab({
+  status,
+  onSearch,
+  onOpenEntry,
+  onGoSettings,
+  onViewEvolution,
+  onJumpToChat,
+  onSummarizeSearch,
+  onCancelAsk,
+  onPromoteSummaryToChat,
+  onOpenSourceFile,
+  onRevealSourceFile,
+  onSyncSourceEntry,
+  onMarkSuperseded,
+  subscribeRagEvent
+}: SearchTabProps) {
   const [query, setQuery] = useState('')
   const [space, setSpace] = useState('')
   const [categoryPrefix, setCategoryPrefix] = useState('')
   const [entryType, setEntryType] = useState<'' | KbEntryType>('')
+  const [sourceType, setSourceType] = useState<'' | KbSourceType>('')
   const [tagsInput, setTagsInput] = useState('')
   const [privacyMode, setPrivacyMode] = useState<PrivacyFilterValue>('')
   const [dateFrom, setDateFrom] = useState('')
@@ -60,9 +99,22 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
   const [response, setResponse] = useState<KbSearchResponse | null>(null)
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
+  const [syncingHitPath, setSyncingHitPath] = useState<string | null>(null)
+
+  // AI Summary state
+  const [summaryOpen, setSummaryOpen] = useState(false)
+  const [summaryCollapsed, setSummaryCollapsed] = useState(false)
+  const [summaryStreaming, setSummaryStreaming] = useState(false)
+  const [summaryRequestId, setSummaryRequestId] = useState<string | null>(null)
+  const [summaryQuery, setSummaryQuery] = useState('')
+  const [summaryStreamText, setSummaryStreamText] = useState('')
+  const [summaryResult, setSummaryResult] = useState<KbSummarizeSearchResult | null>(null)
+  const [summaryError, setSummaryError] = useState<string | null>(null)
+  const [promoting, setPromoting] = useState(false)
 
   const latestSeqRef = useRef(0)
   const debounceRef = useRef<number | null>(null)
+  const activeSummaryReqRef = useRef<string | null>(null)
 
   const clearDebounce = useCallback(() => {
     if (debounceRef.current !== null) {
@@ -71,11 +123,30 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
     }
   }, [])
 
+  // Subscribe to RAG stream events for search summary
+  useEffect(() => {
+    return subscribeRagEvent((ev) => {
+      if (!activeSummaryReqRef.current || ev.requestId !== activeSummaryReqRef.current) {
+        return
+      }
+      if (ev.kind === 'start') {
+        setSummaryStreamText('')
+      } else if (ev.kind === 'delta') {
+        setSummaryStreamText((prev) => prev + ev.delta)
+      } else if (ev.kind === 'error') {
+        if (!ev.aborted) {
+          setSummaryError(ev.error || 'AI 总结生成失败')
+        }
+      }
+    })
+  }, [subscribeRagEvent])
+
   const activeFilters = useMemo<KbSearchFilters | undefined>(() => {
     const filters: KbSearchFilters = {}
     if (space) filters.space = space
     if (categoryPrefix.trim()) filters.categoryPrefix = categoryPrefix.trim()
     if (entryType) filters.type = entryType
+    if (sourceType) filters.sourceType = sourceType
     const parsedTags = tagsInput
       .split(/[,，]/)
       .map((t) => t.trim())
@@ -89,7 +160,7 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
     if (dateFrom) filters.dateFrom = dateFrom
     if (dateTo) filters.dateTo = dateTo
     return Object.keys(filters).length > 0 ? filters : undefined
-  }, [space, categoryPrefix, entryType, tagsInput, privacyMode, dateFrom, dateTo])
+  }, [space, categoryPrefix, entryType, sourceType, tagsInput, privacyMode, dateFrom, dateTo])
 
   const executeSearch = useCallback(
     async (rawQuery: string, filters?: KbSearchFilters) => {
@@ -142,10 +213,133 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
     setSpace('')
     setCategoryPrefix('')
     setEntryType('')
+    setSourceType('')
     setTagsInput('')
     setPrivacyMode('')
     setDateFrom('')
     setDateTo('')
+  }
+
+  const nonPrivateHits = useMemo(() => {
+    if (!response) return []
+    return response.hits.filter((h) => h.privacy !== 'private')
+  }, [response])
+
+  const aiSummaryDisabledReason = useMemo(() => {
+    if (!status?.aiConfigured) return '请先在应用「设置 → AI 服务」中配置对话模型'
+    if (!status.config.aiEnabled) return '当前已在知识库设置中关闭 AI 处理'
+    if (!response || response.hits.length === 0) return '暂无搜索结果'
+    if (nonPrivateHits.length === 0) return '当前命中条目全部为私密内容，不发送给云端 AI'
+    return null
+  }, [status, response, nonPrivateHits.length])
+
+  const handleStartSummary = async () => {
+    if (!response || aiSummaryDisabledReason || summaryStreaming) return
+
+    if (activeSummaryReqRef.current) {
+      void onCancelAsk(activeSummaryReqRef.current).catch(() => {})
+    }
+
+    const reqId = generateRequestId('sum')
+    const trimmedQuery = query.trim()
+    activeSummaryReqRef.current = reqId
+    setSummaryRequestId(reqId)
+    setSummaryOpen(true)
+    setSummaryCollapsed(false)
+    setSummaryStreaming(true)
+    setSummaryQuery(trimmedQuery)
+    setSummaryStreamText('')
+    setSummaryResult(null)
+    setSummaryError(null)
+
+    try {
+      const res = await onSummarizeSearch({
+        requestId: reqId,
+        query: trimmedQuery,
+        hitPaths: nonPrivateHits.map((h) => h.path),
+        ...(activeFilters ? { filters: activeFilters } : {})
+      })
+      if (activeSummaryReqRef.current === reqId) {
+        setSummaryResult(res)
+      }
+    } catch (err) {
+      if (activeSummaryReqRef.current === reqId) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (!msg.includes('取消') && !msg.toLowerCase().includes('aborted')) {
+          setSummaryError(msg)
+        }
+      }
+    } finally {
+      if (activeSummaryReqRef.current === reqId) {
+        activeSummaryReqRef.current = null
+        setSummaryRequestId(null)
+        setSummaryStreaming(false)
+      }
+    }
+  }
+
+  const handleStopSummary = async () => {
+    const reqId = activeSummaryReqRef.current
+    if (!reqId) return
+    try {
+      await onCancelAsk(reqId)
+    } catch {
+      // Ignore cancel errors
+    }
+  }
+
+  const handleCloseSummary = () => {
+    if (activeSummaryReqRef.current) {
+      void onCancelAsk(activeSummaryReqRef.current).catch(() => {})
+      activeSummaryReqRef.current = null
+    }
+    setSummaryRequestId(null)
+    setSummaryStreaming(false)
+    setSummaryOpen(false)
+    setSummaryResult(null)
+    setSummaryStreamText('')
+    setSummaryError(null)
+  }
+
+  const handlePromoteToChat = async () => {
+    if (!summaryResult || promoting) return
+    setPromoting(true)
+    setSummaryError(null)
+    try {
+      const scope: KbChatScope | undefined =
+        space || categoryPrefix.trim()
+          ? {
+              ...(space ? { space } : {}),
+              ...(categoryPrefix.trim() ? { categoryPrefix: categoryPrefix.trim() } : {})
+            }
+          : undefined
+      const session = await onPromoteSummaryToChat({
+        query: summaryQuery || query.trim() || '搜索结果总结',
+        answer: summaryResult.answer,
+        citations: summaryResult.citations,
+        ...(summaryResult.conflictHints.length > 0 ? { conflictHints: summaryResult.conflictHints } : {}),
+        ...(summaryResult.usage ? { usage: summaryResult.usage } : {}),
+        ...(summaryResult.model ? { model: summaryResult.model } : {}),
+        ...(scope ? { scope } : {})
+      })
+      onJumpToChat(session.id)
+    } catch (err) {
+      setSummaryError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPromoting(false)
+    }
+  }
+
+  const handleInlineSyncSource = async (relativePath: string) => {
+    setSyncingHitPath(relativePath)
+    try {
+      await onSyncSourceEntry(relativePath)
+      if (query.trim()) {
+        await executeSearch(query, activeFilters)
+      }
+    } finally {
+      setSyncingHitPath(null)
+    }
   }
 
   const highlightTerms = useMemo(() => extractHighlightTerms(query), [query])
@@ -250,9 +444,22 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
             ))}
           </select>
 
+          <select
+            className="kb-select"
+            value={sourceType}
+            onChange={(e) => setSourceType(e.target.value as '' | KbSourceType)}
+          >
+            <option value="">全部来源</option>
+            {(Object.keys(SOURCE_TYPE_LABELS) as KbSourceType[]).map((st) => (
+              <option key={st} value={st}>
+                {SOURCE_TYPE_LABELS[st]}
+              </option>
+            ))}
+          </select>
+
           <input
             type="text"
-            className="kb-input w-40"
+            className="kb-input w-36"
             placeholder="标签（逗号分隔）"
             value={tagsInput}
             onChange={(e) => setTagsInput(e.target.value)}
@@ -302,16 +509,127 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
         </div>
       )}
 
-      {/* 结果统计栏 */}
+      {/* 结果统计栏 + AI 总结入口 */}
       {response && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span>共找到 {response.hits.length} 条匹配条目</span>
             <span className={`kb-badge ${response.mode === 'hybrid' ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
               {response.mode === 'hybrid' ? '混合语义检索' : '纯全文检索'}
             </span>
+            <span>耗时 {response.tookMs.toFixed(1)} ms</span>
           </div>
-          <span>耗时 {response.tookMs.toFixed(1)} ms</span>
+
+          {response.hits.length > 0 && (
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm kb-btn-primary"
+              disabled={Boolean(aiSummaryDisabledReason) || summaryStreaming}
+              title={
+                aiSummaryDisabledReason ??
+                `基于当前 ${nonPrivateHits.length} 条非私密命中结果流式生成带引用的 AI 总结`
+              }
+              onClick={() => void handleStartSummary()}
+            >
+              {summaryStreaming ? '✨ 正在总结…' : '✨ AI 总结当前结果'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 可折叠流式 AI 总结面板 */}
+      {summaryOpen && (
+        <div className="kb-card kb-summary-card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold" style={{ color: 'var(--kb-text-heading)' }}>
+                ✨ AI 总结当前结果
+              </span>
+              {summaryQuery && (
+                <span className="kb-badge kb-badge-muted">「{summaryQuery}」</span>
+              )}
+              {summaryStreaming ? (
+                <span className="kb-badge kb-badge-info">
+                  <span className="kb-pulse-dot" />
+                  生成中
+                </span>
+              ) : summaryResult ? (
+                <span className="kb-badge kb-badge-ok">已完成</span>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {summaryStreaming && (
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm kb-btn-danger"
+                  disabled={!summaryRequestId}
+                  onClick={() => void handleStopSummary()}
+                >
+                  停止生成
+                </button>
+              )}
+              {!summaryStreaming && summaryResult && summaryResult.answer && (
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm kb-btn-primary"
+                  disabled={promoting}
+                  onClick={() => void handlePromoteToChat()}
+                >
+                  {promoting ? '转入中…' : '继续追问（转入 AI 问答）→'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm"
+                onClick={() => setSummaryCollapsed((prev) => !prev)}
+              >
+                {summaryCollapsed ? '展开' : '收起'}
+              </button>
+              <button type="button" className="kb-btn kb-btn-sm" onClick={handleCloseSummary}>
+                关闭
+              </button>
+            </div>
+          </div>
+
+          {!summaryCollapsed && (
+            <div className="mt-3">
+              {summaryError && (
+                <div className="kb-banner kb-banner-error !mb-2">
+                  <span>{summaryError}</span>
+                </div>
+              )}
+
+              {summaryStreaming ? (
+                summaryStreamText ? (
+                  <SafeMarkdown content={summaryStreamText} />
+                ) : (
+                  <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                    正在汇总当前非私密搜索结果并生成带引用的精炼总结…
+                  </div>
+                )
+              ) : summaryResult ? (
+                <>
+                  <SafeMarkdown
+                    content={summaryResult.answer}
+                    citations={summaryResult.citations}
+                    onCitationClick={(cit) => void onOpenEntry(cit.path, cit.heading || undefined)}
+                  />
+                  <RagMessageExtras
+                    citations={summaryResult.citations}
+                    conflictHints={summaryResult.conflictHints}
+                    usage={summaryResult.usage}
+                    model={summaryResult.model}
+                    onOpenEntry={onOpenEntry}
+                    onMarkSuperseded={onMarkSuperseded}
+                    onViewEvolution={onViewEvolution}
+                  />
+                </>
+              ) : summaryStreamText ? (
+                <SafeMarkdown content={summaryStreamText} />
+              ) : null}
+            </div>
+          )}
         </div>
       )}
 
@@ -340,7 +658,12 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
               key={hit.docId}
               hit={hit}
               terms={highlightTerms}
+              syncing={syncingHitPath === hit.path}
               onOpenEntry={onOpenEntry}
+              onViewEvolution={onViewEvolution}
+              onOpenSourceFile={onOpenSourceFile}
+              onRevealSourceFile={onRevealSourceFile}
+              onSyncSource={() => void handleInlineSyncSource(hit.path)}
             />
           ))}
         </div>
@@ -352,16 +675,29 @@ export function SearchTab({ status, onSearch, onOpenEntry, onGoSettings }: Searc
 function SearchResultCard({
   hit,
   terms,
-  onOpenEntry
+  syncing,
+  onOpenEntry,
+  onViewEvolution,
+  onOpenSourceFile,
+  onRevealSourceFile,
+  onSyncSource
 }: {
   hit: KbSearchHit
   terms: string[]
+  syncing: boolean
   onOpenEntry: (relativePath: string, heading?: string) => Promise<void>
+  onViewEvolution: (relativePath: string) => void
+  onOpenSourceFile: (relativePath: string) => Promise<void>
+  onRevealSourceFile: (relativePath: string) => Promise<void>
+  onSyncSource: () => void
 }) {
   const pathDisplay = hit.category ? `${hit.space} / ${hit.category}` : hit.space
   const dateDisplay = formatShortDate(hit.updatedAt || hit.capturedAt)
   const supersededPath = hit.supersededBy
-  const supersededLabel = supersededPath ? extractEntryDisplayTitle(supersededPath) : ''
+  const supersededLabel = hit.supersededByTitle || (supersededPath ? extractEntryDisplayTitle(supersededPath) : '')
+  const hasLinkedSource = hit.sourceType === 'file' && Boolean(hit.sourcePath)
+  const isSourceMissing = hit.sourceSyncState === 'missing'
+  const isSourceModified = hit.sourceSyncState === 'modified'
 
   return (
     <div className="kb-row">
@@ -383,12 +719,30 @@ function SearchResultCard({
             {hit.status === 'superseded' && <span className="kb-badge kb-badge-warn">已过时</span>}
             {hit.status === 'superseded' && supersededPath && (
               <button
+                type="button"
                 className="kb-btn kb-btn-sm kb-btn-warn"
                 onClick={() => void onOpenEntry(supersededPath)}
                 title={`跳转至最新条目：${supersededPath}`}
               >
                 已被《{supersededLabel}》取代 →
               </button>
+            )}
+
+            {/* Source file sync state badge */}
+            {hasLinkedSource && isSourceModified && (
+              <span className="kb-badge kb-badge-warn" title={`源文件已变更：${hit.sourcePath}`}>
+                源文件已更新
+              </span>
+            )}
+            {hasLinkedSource && isSourceMissing && (
+              <span className="kb-badge kb-badge-danger" title={`源文件不存在或不可访问：${hit.sourcePath}`}>
+                源文件失效
+              </span>
+            )}
+            {hasLinkedSource && !isSourceModified && !isSourceMissing && hit.sourceMode === 'link' && (
+              <span className="kb-badge kb-badge-muted" title={`引用源文件：${hit.sourcePath}`}>
+                引用源文件
+              </span>
             )}
           </div>
 
@@ -403,9 +757,56 @@ function SearchResultCard({
           </div>
         </div>
 
-        <button className="kb-btn kb-btn-sm" onClick={() => void onOpenEntry(hit.path)}>
-          打开编辑
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {hasLinkedSource && isSourceModified && (
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm kb-btn-warn"
+              disabled={syncing}
+              onClick={onSyncSource}
+              title="重新解析源文件并刷新知识库内容与索引"
+            >
+              {syncing ? '同步中…' : '同步更新'}
+            </button>
+          )}
+          {hasLinkedSource && (
+            <>
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm"
+                disabled={isSourceMissing}
+                onClick={() => void onOpenSourceFile(hit.path)}
+                title={isSourceMissing ? '源文件已失效' : `使用系统默认程序打开：${hit.sourcePath}`}
+              >
+                打开源文件
+              </button>
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm"
+                disabled={isSourceMissing}
+                onClick={() => void onRevealSourceFile(hit.path)}
+                title={isSourceMissing ? '源文件已失效' : `在资源管理器中定位：${hit.sourcePath}`}
+              >
+                定位
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="kb-btn kb-btn-sm"
+            onClick={() => onViewEvolution(hit.path)}
+            title="查看该条目的主题演变脉络"
+          >
+            演变
+          </button>
+          <button
+            type="button"
+            className="kb-btn kb-btn-sm"
+            onClick={() => void onOpenEntry(hit.path)}
+          >
+            打开编辑
+          </button>
+        </div>
       </div>
 
       {hit.snippets.length > 0 && (

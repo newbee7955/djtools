@@ -1,4 +1,12 @@
-import type { KbEntryType, KbJobRecord, KbJobState, KbSourceType } from '@doujiao/plugin-sdk'
+import type {
+  KbChatTokenUsage,
+  KbEntryType,
+  KbJobRecord,
+  KbJobState,
+  KbSourceSyncState,
+  KbSourceType,
+  KbTimelineEventKind
+} from '@doujiao/plugin-sdk'
 
 export const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000
 
@@ -36,6 +44,45 @@ export const JOB_STATE_META: Record<KbJobState, { label: string; badgeClass: str
   failed: { label: '失败', badgeClass: 'kb-badge-danger' },
   canceled: { label: '已取消', badgeClass: 'kb-badge-muted' },
   reverted: { label: '已撤销', badgeClass: 'kb-badge-muted' }
+}
+
+export const SOURCE_SYNC_STATE_META: Record<KbSourceSyncState, { label: string; badgeClass: string }> = {
+  synced: { label: '已同步', badgeClass: 'kb-badge-ok' },
+  modified: { label: '已更新', badgeClass: 'kb-badge-warn' },
+  missing: { label: '文件失效', badgeClass: 'kb-badge-danger' }
+}
+
+export const TIMELINE_KIND_META: Record<KbTimelineEventKind, { label: string; badgeClass: string }> = {
+  captured: { label: '收录', badgeClass: 'kb-badge-info' },
+  updated: { label: '更新', badgeClass: 'kb-badge-ok' },
+  superseded: { label: '已过时', badgeClass: 'kb-badge-warn' }
+}
+
+export function formatTimeOnly(isoOrMs: string | number | undefined): string {
+  if (!isoOrMs) return ''
+  const d = typeof isoOrMs === 'number' ? new Date(isoOrMs) : new Date(isoOrMs)
+  if (Number.isNaN(d.getTime())) return ''
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
+export function formatTokenUsage(usage?: KbChatTokenUsage, model?: string): string {
+  const parts: string[] = []
+  if (model) {
+    parts.push(`模型 ${model}`)
+  }
+  if (usage) {
+    parts.push(
+      `Token ${usage.totalTokens.toLocaleString()} (入 ${usage.promptTokens.toLocaleString()} / 出 ${usage.completionTokens.toLocaleString()})`
+    )
+  }
+  return parts.join(' · ')
+}
+
+export function generateRequestId(prefix = 'rag'): string {
+  const rand = Math.random().toString(36).slice(2, 10)
+  return `kb_${prefix}_${Date.now()}_${rand}`
 }
 
 export function formatBytes(bytes: number): string {

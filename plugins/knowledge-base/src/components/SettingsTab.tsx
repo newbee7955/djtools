@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from 'react'
-import type { KbConfigPatch, KbPrivacy, KbSpaceConfig, KbStatusResponse } from '@doujiao/plugin-sdk'
+import type {
+  KbConfigPatch,
+  KbFileIngestMode,
+  KbPrivacy,
+  KbSpaceConfig,
+  KbStatusResponse
+} from '@doujiao/plugin-sdk'
 import { formatBytes } from '../utils/format'
 
 interface SettingsTabProps {
@@ -316,8 +322,60 @@ export function SettingsTab({
           </button>
         </div>
 
-        <div className="mt-4 flex flex-col gap-2.5 border-t pt-3.5" style={{ borderColor: 'var(--kb-border)' }}>
-          <label className="flex cursor-pointer items-center justify-between gap-3">
+        <div className="mt-4 flex flex-col gap-3 border-t pt-3.5" style={{ borderColor: 'var(--kb-border)' }}>
+          {/* 文件默认收录方式 */}
+          <div>
+            <div className="mb-1.5 text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+              文件默认收录方式
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {(
+                [
+                  {
+                    value: 'link' as KbFileIngestMode,
+                    title: '引用源文件（默认）',
+                    desc: '不复制文档进知识库，记录原路径与校验值，源文件修改后可检测并一键同步'
+                  },
+                  {
+                    value: 'copy' as KbFileIngestMode,
+                    title: '归档副本到知识库 assets/',
+                    desc: '≤ 附件阈值时复制副本进知识库目录，适合临时下载目录中的文件留档'
+                  }
+                ] as const
+              ).map((opt) => {
+                const selected = (config.fileIngestMode ?? 'link') === opt.value
+                return (
+                  <label
+                    key={opt.value}
+                    className={`kb-radio-card ${selected ? 'active' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="kb-file-ingest-mode"
+                      value={opt.value}
+                      checked={selected}
+                      disabled={busy}
+                      onChange={() => void onUpdateConfig({ fileIngestMode: opt.value })}
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-500"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                        {opt.title}
+                      </div>
+                      <div className="mt-0.5 text-[11px] leading-relaxed" style={{ color: 'var(--kb-text-muted)' }}>
+                        {opt.desc}
+                      </div>
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+            <div className="mt-1.5 text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+              说明：截图与剪贴板图片无持久源路径，始终自动归档原图到知识库 assets/ 目录；本地文件收录时也可在确认卡片中临时切换。
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 border-t pt-3" style={{ borderColor: 'var(--kb-border)' }}>
             <div>
               <div className="text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
                 启用 AI 自动归类与摘要

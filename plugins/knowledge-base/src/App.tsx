@@ -1,35 +1,60 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getSDK,
+  type KbAskRequest,
   type KbConfigPatch,
   type KbJobRecord,
   type KbPendingEntry,
+  type KbPromoteSummaryInput,
+  type KbRagStreamEvent,
   type KbSearchFilters,
-  type KbStatusResponse
+  type KbSourceEntryStatus,
+  type KbSourceSyncOptions,
+  type KbStatusResponse,
+  type KbSummarizeSearchRequest,
+  type KbTimelineRequest
 } from '@doujiao/plugin-sdk'
 import { SearchTab } from './components/SearchTab'
+import { ChatTab } from './components/ChatTab'
+import { TimelineTab } from './components/TimelineTab'
 import { RecordsTab } from './components/RecordsTab'
 import { SettingsTab } from './components/SettingsTab'
 
-type TabId = 'search' | 'records' | 'settings'
+type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'settings'
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('search')
   const [status, setStatus] = useState<KbStatusResponse | null>(null)
   const [pendingEntries, setPendingEntries] = useState<KbPendingEntry[]>([])
   const [jobs, setJobs] = useState<KbJobRecord[]>([])
+  const [sourceStatuses, setSourceStatuses] = useState<KbSourceEntryStatus[]>([])
   const [busy, setBusy] = useState(false)
   const [downloadingPending, setDownloadingPending] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null)
 
-  const sdk = (() => {
+  // Cross-tab navigation targets
+  const navSeqRef = useRef(0)
+  const [targetChatSession, setTargetChatSession] = useState<{ id: string; seq: number } | null>(null)
+  const [evolutionTarget, setEvolutionTarget] = useState<{ path: string; seq: number } | null>(null)
+
+  // RAG streaming event listeners forwarded from single api.onProgress subscription
+  const ragListenersRef = useRef<Set<(ev: KbRagStreamEvent) => void>>(new Set())
+
+  const subscribeRagEvent = useCallback((listener: (ev: KbRagStreamEvent) => void) => {
+    ragListenersRef.current.add(listener)
+    return () => {
+      ragListenersRef.current.delete(listener)
+    }
+  }, [])
+
+  const sdk = useMemo(() => {
     try {
       return getSDK()
     } catch {
       return null
     }
-  })()
+  }, [])
   const api = sdk?.kb ?? null
 
   const refreshStatus = useCallback(async () => {
@@ -38,11 +63,22 @@ export default function App() {
     setStatus(nextStatus)
   }, [api])
 
+  const refreshSources = useCallback(async () => {
+    if (!api) return
+    const nextSources = await api.listSourceStatuses()
+    setSourceStatuses(nextSources)
+  }, [api])
+
   const refreshRecords = useCallback(async () => {
     if (!api) return
-    const [nextPending, nextJobs] = await Promise.all([api.listPendingEntries(), api.listJobs(100)])
+    const [nextPending, nextJobs, nextSources] = await Promise.all([
+      api.listPendingEntries(),
+      api.listJobs(100),
+      api.listSourceStatuses()
+    ])
     setPendingEntries(nextPending)
     setJobs(nextJobs)
+    setSourceStatuses(nextSources)
   }, [api])
 
   const refreshAll = useCallback(async () => {
@@ -69,6 +105,14 @@ export default function App() {
         if (ev.status.state === 'ready') {
           void refreshStatus().catch(() => {})
         }
+      } else if (ev.type === 'rag') {
+        for (const listener of ragListenersRef.current) {
+          try {
+            listener(ev.event)
+          } catch {
+            // Isolate listener errors
+          }
+        }
       }
     })
 
@@ -94,6 +138,185 @@ export default function App() {
     }
   }
 
+  const handleJumpToChat = useCallback((sessionId: string) => {
+    navSeqRef.current += 1
+    setTargetChatSession({ id: sessionId, seq: navSeqRef.current })
+    setTab('chat')
+  }, [])
+
+  const handleViewEvolution = useCallback((relativePath: string) => {
+    navSeqRef.current += 1
+    setEvolutionTarget({ path: relativePath, seq: navSeqRef.current })
+    setTab('timeline')
+  }, [])
+
+  const handleSearch = useCallback(
+    async (query: string, filters?: KbSearchFilters) => {
+      if (!api) throw new Error('知识库接口不可用')
+      return api.search({ query, filters, limit: 20 })
+    },
+    [api]
+  )
+
+  const handleOpenEntry = useCallback(
+    async (relativePath: string, heading?: string) => {
+      if (!api) return
+      setErrorMsg(null)
+      try {
+        await api.openEntry(relativePath, heading)
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [api]
+  )
+
+  const handleOpenSourceFile = useCallback(
+    async (relativePath: string) => {
+      if (!api) return
+      setErrorMsg(null)
+      try {
+        await api.openSourceFile(relativePath)
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [api]
+  )
+
+  const handleRevealSourceFile = useCallback(
+    async (relativePath: string) => {
+      if (!api) return
+      setErrorMsg(null)
+      try {
+        await api.revealSourceFile(relativePath)
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [api]
+  )
+
+  const handleSyncSourceEntry = useCallback(
+    async (relativePath: string, options?: KbSourceSyncOptions) => {
+      if (!api) throw new Error('知识库接口不可用')
+      setErrorMsg(null)
+      const res = await api.syncSourceEntry(relativePath, options)
+      if (res.error) {
+        setErrorMsg(`源文件同步失败：${res.error}`)
+      } else if (res.updated) {
+        setNoticeMsg('源文件已同步更新，索引将自动刷新')
+      }
+      await Promise.all([refreshSources().catch(() => {}), refreshStatus().catch(() => {})])
+      return res
+    },
+    [api, refreshSources, refreshStatus]
+  )
+
+  const handleSyncSourcesBatch = useCallback(
+    async (relativePaths: string[], options?: KbSourceSyncOptions) => {
+      if (!api) throw new Error('知识库接口不可用')
+      setErrorMsg(null)
+      const results = await api.syncSourceEntriesBatch(relativePaths, options)
+      await Promise.all([refreshSources().catch(() => {}), refreshStatus().catch(() => {})])
+      return results
+    },
+    [api, refreshSources, refreshStatus]
+  )
+
+  const handleMarkSuperseded = useCallback(
+    async (oldPath: string, newPath: string) => {
+      if (!api) throw new Error('知识库接口不可用')
+      setErrorMsg(null)
+      const res = await api.markSuperseded(oldPath, newPath)
+      setNoticeMsg('已将旧条目标记为「已过时」并关联至新条目')
+      return res
+    },
+    [api]
+  )
+
+  const handleSummarizeSearch = useCallback(
+    async (req: KbSummarizeSearchRequest) => {
+      if (!api) throw new Error('知识库接口不可用')
+      return api.summarizeSearch(req)
+    },
+    [api]
+  )
+
+  const handleAsk = useCallback(
+    async (req: KbAskRequest) => {
+      if (!api) throw new Error('知识库接口不可用')
+      return api.ask(req)
+    },
+    [api]
+  )
+
+  const handleCancelAsk = useCallback(
+    async (requestId: string) => {
+      if (!api) return { canceled: false }
+      return api.cancelAsk(requestId)
+    },
+    [api]
+  )
+
+  const handlePromoteSummaryToChat = useCallback(
+    async (input: KbPromoteSummaryInput) => {
+      if (!api) throw new Error('知识库接口不可用')
+      return api.promoteSummaryToChat(input)
+    },
+    [api]
+  )
+
+  const handleListChats = useCallback(async () => {
+    if (!api) return []
+    return api.listChats()
+  }, [api])
+
+  const handleGetChat = useCallback(
+    async (sessionId: string) => {
+      if (!api) return null
+      return api.getChat(sessionId)
+    },
+    [api]
+  )
+
+  const handleRenameChat = useCallback(
+    async (sessionId: string, title: string) => {
+      if (!api) throw new Error('知识库接口不可用')
+      return api.renameChat(sessionId, title)
+    },
+    [api]
+  )
+
+  const handleDeleteChat = useCallback(
+    async (sessionId: string) => {
+      if (!api) return false
+      return api.deleteChat(sessionId)
+    },
+    [api]
+  )
+
+  const handleGetTimeline = useCallback(
+    async (req?: KbTimelineRequest) => {
+      if (!api) return { groups: [], total: 0, hasMore: false }
+      return api.getTimeline(req)
+    },
+    [api]
+  )
+
+  const handleGetTopicEvolution = useCallback(
+    async (relativePath: string) => {
+      if (!api) return { anchorPath: relativePath, nodes: [], edges: [] }
+      return api.getTopicEvolution(relativePath)
+    },
+    [api]
+  )
+
+  const sourceIssueCount = useMemo(
+    () => sourceStatuses.filter((s) => s.state === 'modified' || s.state === 'missing').length,
+    [sourceStatuses]
+  )
+
   if (!api) {
     return (
       <div className="kb-shell">
@@ -102,19 +325,6 @@ export default function App() {
         </div>
       </div>
     )
-  }
-
-  const handleSearch = async (query: string, filters?: KbSearchFilters) => {
-    return api.search({ query, filters, limit: 20 })
-  }
-
-  const handleOpenEntry = async (relativePath: string, heading?: string) => {
-    setErrorMsg(null)
-    try {
-      await api.openEntry(relativePath, heading)
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err))
-    }
   }
 
   const handleCaptureClipboard = () =>
@@ -249,6 +459,8 @@ export default function App() {
       setNoticeMsg('已触发全量重建索引')
     })
 
+  const recordsBadgeTotal = pendingEntries.length + sourceIssueCount
+
   return (
     <div className="kb-shell">
       <header className="kb-header">
@@ -295,9 +507,25 @@ export default function App() {
         <button className={`kb-tab ${tab === 'search' ? 'active' : ''}`} onClick={() => setTab('search')}>
           搜索
         </button>
+        <button className={`kb-tab ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
+          AI 问答
+        </button>
+        <button className={`kb-tab ${tab === 'timeline' ? 'active' : ''}`} onClick={() => setTab('timeline')}>
+          时间线
+        </button>
         <button className={`kb-tab ${tab === 'records' ? 'active' : ''}`} onClick={() => setTab('records')}>
           收录记录
-          {pendingEntries.length > 0 && <span className="kb-tab-badge">{pendingEntries.length} 待归类</span>}
+          {pendingEntries.length > 0 && (
+            <span className="kb-tab-badge">{pendingEntries.length} 待归类</span>
+          )}
+          {sourceIssueCount > 0 && (
+            <span className="kb-tab-badge kb-tab-badge-warn" title="检测到已修改或已失效的引用源文件">
+              {sourceIssueCount} 源文件
+            </span>
+          )}
+          {recordsBadgeTotal > 0 && pendingEntries.length === 0 && sourceIssueCount === 0 && (
+            <span className="kb-tab-badge">{recordsBadgeTotal}</span>
+          )}
         </button>
         <button className={`kb-tab ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
           设置
@@ -309,21 +537,68 @@ export default function App() {
         </button>
       </nav>
 
-      {tab === 'search' && (
+      {/* Keep SearchTab and ChatTab mounted to preserve search state & in-flight streams across tab switches */}
+      <div className={tab === 'search' ? '' : 'hidden'}>
         <SearchTab
           status={status}
           onSearch={handleSearch}
           onOpenEntry={handleOpenEntry}
           onGoSettings={() => setTab('settings')}
+          onViewEvolution={handleViewEvolution}
+          onJumpToChat={handleJumpToChat}
+          onSummarizeSearch={handleSummarizeSearch}
+          onCancelAsk={handleCancelAsk}
+          onPromoteSummaryToChat={handlePromoteSummaryToChat}
+          onOpenSourceFile={handleOpenSourceFile}
+          onRevealSourceFile={handleRevealSourceFile}
+          onSyncSourceEntry={handleSyncSourceEntry}
+          onMarkSuperseded={handleMarkSuperseded}
+          subscribeRagEvent={subscribeRagEvent}
         />
-      )}
+      </div>
+
+      <div className={tab === 'chat' ? '' : 'hidden'}>
+        <ChatTab
+          status={status}
+          active={tab === 'chat'}
+          targetSession={targetChatSession}
+          onListChats={handleListChats}
+          onGetChat={handleGetChat}
+          onRenameChat={handleRenameChat}
+          onDeleteChat={handleDeleteChat}
+          onAsk={handleAsk}
+          onCancelAsk={handleCancelAsk}
+          onOpenEntry={handleOpenEntry}
+          onMarkSuperseded={handleMarkSuperseded}
+          onViewEvolution={handleViewEvolution}
+          onGoSettings={() => setTab('settings')}
+          subscribeRagEvent={subscribeRagEvent}
+        />
+      </div>
+
+      <div className={tab === 'timeline' ? '' : 'hidden'}>
+        <TimelineTab
+          status={status}
+          active={tab === 'timeline'}
+          evolutionTarget={evolutionTarget}
+          onGetTimeline={handleGetTimeline}
+          onGetTopicEvolution={handleGetTopicEvolution}
+          onOpenEntry={handleOpenEntry}
+        />
+      </div>
 
       {tab === 'records' && (
         <RecordsTab
           pendingEntries={pendingEntries}
           jobs={jobs}
+          sourceStatuses={sourceStatuses}
           busy={busy}
           onRefresh={refreshRecords}
+          onRefreshSources={refreshSources}
+          onSyncSourceEntry={handleSyncSourceEntry}
+          onSyncSourcesBatch={handleSyncSourcesBatch}
+          onOpenSourceFile={handleOpenSourceFile}
+          onRevealSourceFile={handleRevealSourceFile}
           onCaptureClipboard={handleCaptureClipboard}
           onCaptureScreenshot={handleCaptureScreenshot}
           onReprocessEntry={handleReprocessEntry}
