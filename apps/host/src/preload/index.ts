@@ -3,6 +3,24 @@ import type { AiServiceHostAPI } from '../shared/ai-service'
 import type { AiToolsHostAPI } from '../shared/ai-tools-runtime'
 import type { AlbumModelAPI } from '../shared/album-models'
 
+// Buffer early `host:navigate` messages emitted during cold start before renderer subscribes
+let bufferedNavigateTab: string | null = null
+const navigateListeners = new Set<(tab: string) => void>()
+ipcRenderer.on('host:navigate', (_event, tab: unknown) => {
+  if (typeof tab !== 'string' || !tab) return
+  if (navigateListeners.size === 0) {
+    bufferedNavigateTab = tab
+    return
+  }
+  for (const listener of Array.from(navigateListeners)) {
+    try {
+      listener(tab)
+    } catch {
+      // Isolate listener errors
+    }
+  }
+})
+
 // 仅向宿主外壳渲染页面暴露特权管理 API
 const aiToolsAPI: AiToolsHostAPI = {
   aiToolsStatus: () => ipcRenderer.invoke('host:ai-tools:status'),
@@ -132,12 +150,20 @@ const hostAPI = {
   openWorkspaceDirectory: (scope: string) =>
     ipcRenderer.invoke('host:workspace:open-directory', scope),
 
-  // 导航监听
+  // 导航监听（支持冷启动缓冲重放）
   onNavigate: (callback: (tab: string) => void) => {
-    const handler = (_: any, tab: string) => callback(tab)
-    ipcRenderer.on('host:navigate', handler)
+    navigateListeners.add(callback)
+    if (bufferedNavigateTab !== null) {
+      const pending = bufferedNavigateTab
+      bufferedNavigateTab = null
+      queueMicrotask(() => {
+        if (navigateListeners.has(callback)) {
+          callback(pending)
+        }
+      })
+    }
     return () => {
-      ipcRenderer.removeListener('host:navigate', handler)
+      navigateListeners.delete(callback)
     }
   },
 

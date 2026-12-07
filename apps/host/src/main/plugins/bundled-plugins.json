@@ -45,7 +45,7 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "publisher": "doujiao-official",
     "name": "知识库",
     "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步",
@@ -59,8 +59,8 @@
       "doujiao": ">=1.4.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 78201,
-    "sha256": "8eeaa09d1573e85c4b06bb16dd9e848bbdbb8e0dd19e89994f9237544ec8801c"
+    "size": 82565,
+    "sha256": "4c589aeebe5ed6204f2efb5db132290c8d70f24c621459d0d4faa2521d4a3a35"
   },
   {
     "id": "lan-transfer",

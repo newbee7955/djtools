@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KbBatchIngestProgress,
   KbDirectoryBatchIngestRequest,
@@ -42,18 +42,28 @@ export function DirectoryIngestModal({
   const [skipDuplicates, setSkipDuplicates] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [showFailedDetails, setShowFailedDetails] = useState(true)
+  const userTouchedModeRef = useRef(false)
+  const defaultModeRef = useRef<KbFileIngestMode>(defaultFileIngestMode)
+  defaultModeRef.current = defaultFileIngestMode
 
   useEffect(() => {
+    userTouchedModeRef.current = false
     if (!scan) {
       setSelectedPaths(new Set())
       return
     }
     setSelectedPaths(new Set(scan.files.filter((f) => !f.alreadyIngested).map((f) => f.path)))
     setPreferredSpace('')
-    setFileIngestMode(defaultFileIngestMode)
+    setFileIngestMode(defaultModeRef.current)
     setSkipDuplicates(true)
     setShowFailedDetails(true)
-  }, [scan, defaultFileIngestMode])
+  }, [scan])
+
+  useEffect(() => {
+    if (!userTouchedModeRef.current) {
+      setFileIngestMode(defaultFileIngestMode)
+    }
+  }, [defaultFileIngestMode])
 
   const isRunning = submitting || Boolean(progress && !progress.done)
 
@@ -249,7 +259,10 @@ export function DirectoryIngestModal({
                     className="kb-select"
                     value={fileIngestMode}
                     disabled={controlsDisabled}
-                    onChange={(e) => setFileIngestMode(e.target.value as KbFileIngestMode)}
+                    onChange={(e) => {
+                      userTouchedModeRef.current = true
+                      setFileIngestMode(e.target.value as KbFileIngestMode)
+                    }}
                   >
                     <option value="link">引用源文件（推荐）</option>
                     <option value="copy">归档副本到 assets/</option>

@@ -46,6 +46,8 @@ export default function App() {
 
   // Directory batch ingest modal state
   const dirScanReqIdRef = useRef(0)
+  const batchTokenRef = useRef(0)
+  const activeBatchRef = useRef<{ dirPath: string; token: number } | null>(null)
   const [dirModalOpen, setDirModalOpen] = useState(false)
   const [dirScanLoading, setDirScanLoading] = useState(false)
   const [dirScan, setDirScan] = useState<KbDirectoryScanResult | null>(null)
@@ -108,6 +110,11 @@ export default function App() {
   const handleOpenDirectoryScanByPath = useCallback(
     async (dirPath: string) => {
       if (!api) return
+      if (activeBatchRef.current) {
+        setNoticeMsg('当前目录批量收录尚未完成，请等待完成后再收录其他目录')
+        setDirModalOpen(true)
+        return
+      }
       const reqId = ++dirScanReqIdRef.current
       setTab('records')
       setDirModalOpen(true)
@@ -118,10 +125,10 @@ export default function App() {
       setDirIngestResult(null)
       try {
         const scan = await api.scanDirectoryForIngest(dirPath)
-        if (dirScanReqIdRef.current !== reqId) return
+        if (dirScanReqIdRef.current !== reqId || activeBatchRef.current) return
         setDirScan(scan)
       } catch (err) {
-        if (dirScanReqIdRef.current !== reqId) return
+        if (dirScanReqIdRef.current !== reqId || activeBatchRef.current) return
         setDirScanError(err instanceof Error ? err.message : String(err))
       } finally {
         if (dirScanReqIdRef.current === reqId) {
@@ -134,10 +141,15 @@ export default function App() {
 
   const handleSelectDirectoryForIngest = useCallback(async () => {
     if (!api) return
+    if (activeBatchRef.current) {
+      setNoticeMsg('当前目录批量收录尚未完成，请等待完成后再选择其他文件夹')
+      setDirModalOpen(true)
+      return
+    }
     setErrorMsg(null)
     try {
       const res = await api.selectDirectoryForIngest()
-      if (res.canceled) return
+      if (res.canceled || activeBatchRef.current) return
       if (res.scan) {
         dirScanReqIdRef.current += 1
         setDirScan(res.scan)
@@ -154,7 +166,9 @@ export default function App() {
 
   const handleConfirmDirectoryIngest = useCallback(
     async (req: KbDirectoryBatchIngestRequest) => {
-      if (!api) return
+      if (!api || activeBatchRef.current) return
+      const token = ++batchTokenRef.current
+      activeBatchRef.current = { dirPath: req.dirPath, token }
       setDirScanError(null)
       setDirIngestResult(null)
       setDirIngestProgress({
@@ -169,6 +183,7 @@ export default function App() {
       })
       try {
         const res = await api.ingestDirectoryBatch(req)
+        if (activeBatchRef.current?.token !== token) return
         setDirIngestResult(res)
         setDirIngestProgress((prev) =>
           prev
@@ -189,15 +204,20 @@ export default function App() {
           `目录批量收录完成：成功 ${res.succeeded} 条 · 跳过 ${res.skipped} 条 · 失败 ${res.failed} 条`
         )
       } catch (err) {
+        if (activeBatchRef.current?.token !== token) return
         setDirIngestProgress(null)
         setDirScanError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (activeBatchRef.current?.token === token) {
+          activeBatchRef.current = null
+        }
       }
     },
     [api, refreshAll]
   )
 
   const handleCloseDirectoryModal = useCallback(() => {
-    if (dirIngestProgress && !dirIngestProgress.done) return
+    if (activeBatchRef.current || (dirIngestProgress && !dirIngestProgress.done)) return
     dirScanReqIdRef.current += 1
     setDirModalOpen(false)
     setDirScanLoading(false)
@@ -231,7 +251,10 @@ export default function App() {
           }
         }
       } else if (ev.type === 'batch-ingest') {
-        setDirIngestProgress(ev.progress)
+        const active = activeBatchRef.current
+        if (active && ev.progress.dirPath.toLowerCase() === active.dirPath.toLowerCase()) {
+          setDirIngestProgress(ev.progress)
+        }
       }
     })
 

@@ -3,9 +3,14 @@ import path from 'node:path'
 import { MAX_INGEST_BATCH_FILES } from '../../shared/kb.ts'
 
 function stripOuterQuotes(value: string): string {
-  const trimmed = value.trim()
+  let trimmed = value.trim()
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).trim()
+    trimmed = trimmed.slice(1, -1).trim()
+  }
+  // Windows Explorer `%V` on drive roots (e.g. `"E:\"`) causes CommandLineToArgvW
+  // to treat `\"` as an escaped quote, yielding `E:"`. Normalize back to `E:\`.
+  if (/^[a-zA-Z]:"$/.test(trimmed)) {
+    return `${trimmed.slice(0, 2)}\\`
   }
   return trimmed
 }

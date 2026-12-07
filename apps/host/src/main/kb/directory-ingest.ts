@@ -219,7 +219,7 @@ export async function scanDirectoryForKbIngest(
     existingHashes?: Map<string, string> | Set<string>
   }
 ): Promise<KbDirectoryScanResult> {
-  const { resolvedDir } = await validateSafeTargetDirectory(kbRootDir, targetDir)
+  const { realDir } = await validateSafeTargetDirectory(kbRootDir, targetDir)
 
   const maxFiles =
     typeof options?.maxFiles === 'number' && Number.isFinite(options.maxFiles) && options.maxFiles > 0
@@ -291,7 +291,7 @@ export async function scanDirectoryForKbIngest(
 
       candidates.push({
         path: absChild,
-        relativePath: path.relative(resolvedDir, absChild).replace(/\\/g, '/'),
+        relativePath: path.relative(realDir, absChild).replace(/\\/g, '/'),
         name: ent.name,
         ext,
         size: st.size,
@@ -300,7 +300,7 @@ export async function scanDirectoryForKbIngest(
     }
   }
 
-  await walk(resolvedDir)
+  await walk(realDir)
 
   const files: KbDirectoryScanItem[] = []
   let duplicateCount = 0
@@ -340,8 +340,8 @@ export async function scanDirectoryForKbIngest(
   })
 
   return {
-    dirPath: resolvedDir,
-    dirName: path.basename(resolvedDir) || resolvedDir,
+    dirPath: realDir,
+    dirName: path.basename(realDir) || realDir,
     files,
     skippedUnsupported,
     skippedTooLarge,

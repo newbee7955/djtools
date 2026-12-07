@@ -284,19 +284,10 @@ export class KbIngestPipeline {
         : (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE)
     const skipDuplicates = input.skipDuplicates !== false
 
-    // Cache cloud consent once per modality (text / image) to avoid repeated prompts across the batch.
+    // Lazily cache cloud consent once per modality (text / image) only when a non-duplicate,
+    // non-sensitive, non-private file actually needs remote classification.
     let textCloudConsented: boolean | null = null
     let imageCloudConsented: boolean | null = null
-    if (cfg.aiEnabled && !isPrivatePreferredSpace && dedupedPaths.length > 0) {
-      const hasTextCandidate = dedupedPaths.some((p) => !isKbImageExtension(path.extname(p)))
-      const hasImageCandidate = dedupedPaths.some((p) => isKbImageExtension(path.extname(p)))
-      if (hasTextCandidate) {
-        textCloudConsented = await this.deps.ai.ensureCloudConsent({ isImage: false })
-      }
-      if (hasImageCandidate && this.deps.ai.hasVisionProvider()) {
-        imageCloudConsented = await this.deps.ai.ensureCloudConsent({ isImage: true })
-      }
-    }
 
     const total = dedupedPaths.length
     let processed = 0
@@ -332,7 +323,7 @@ export class KbIngestPipeline {
         }
 
         const sourceMtime = Math.round(st.mtimeMs)
-        const parsed = await parseFileForKb(resolvedFile)
+        const parsed = await parseFileForKb(realFile)
 
         let isImage = false
         let sha256 = parsed.sha256
@@ -366,7 +357,7 @@ export class KbIngestPipeline {
         const job = await this.deps.jobManager.createJob({
           sourceType: 'file',
           sourceName: parsed.fileName,
-          sourcePath: resolvedFile,
+          sourcePath: realFile,
           sourceSize,
           isImage,
           mimeType,
@@ -394,7 +385,7 @@ export class KbIngestPipeline {
         } else if (isImage && !this.deps.ai.hasVisionProvider()) {
           classification = buildInboxFallback(fallbackInput, 'pending', '未配置支持图片输入的模型')
         } else {
-          let consented = isImage ? imageCloudConsented : textCloudConsented
+          let consented: boolean | null = isImage ? imageCloudConsented : textCloudConsented
           if (consented === null) {
             consented = await this.deps.ai.ensureCloudConsent({ isImage })
             if (isImage) {
@@ -449,7 +440,7 @@ export class KbIngestPipeline {
             source: {
               type: 'file',
               name: parsed.fileName,
-              path: resolvedFile,
+              path: realFile,
               size: sourceSize,
               mtime: sourceMtime,
               mode: effectiveFileMode,

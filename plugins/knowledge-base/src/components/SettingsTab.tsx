@@ -445,7 +445,7 @@ export function SettingsTab({
                 Windows 资源管理器右键菜单「收录到豆角知识库」
               </div>
               <div className="text-[11px]" style={{ color: 'var(--kb-text-muted)' }}>
-                写入当前用户注册表 HKCU，无需管理员权限即可快速右键收录单个或批量文件。
+                写入当前用户注册表 HKCU，无需管理员权限即可快速右键收录单个/批量文件或整个文件夹。
               </div>
             </div>
             <input

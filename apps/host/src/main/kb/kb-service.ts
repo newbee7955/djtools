@@ -313,6 +313,8 @@ export class KbService {
   private dirSwitchLock: Promise<unknown> = Promise.resolve()
   private recentConsentDeclines = new Map<string, number>()
   private approvedIngestDirs = new Map<string, number>()
+  private pendingDirectoryIngestDir: string | null = null
+  private batchIngestInFlight = false
   private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
   private readonly activeRagRequests = new Map<string, AbortController>()
   private activeEmbeddingKey: string | null = null
@@ -802,19 +804,34 @@ export class KbService {
 
   private async openDirectoryIngestModal(canonicalDir: string): Promise<void> {
     const win = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : null
-    if (win) {
-      if (win.isMinimized()) win.restore()
-      if (!win.isVisible()) win.show()
-      win.focus()
+    if (!win) {
+      this.pendingDirectoryIngestDir = canonicalDir
+      return
+    }
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+
+    const deliver = async (): Promise<void> => {
+      if (this.disposed || win.isDestroyed()) return
       if (!win.webContents.isDestroyed()) {
         win.webContents.send('host:navigate', 'knowledge-base')
       }
+      await PluginViewContainerManager.getInstance().showPlugin('knowledge-base', {
+        type: 'ingest-directory',
+        dirPath: canonicalDir
+      })
     }
 
-    await PluginViewContainerManager.getInstance().showPlugin('knowledge-base', {
-      type: 'ingest-directory',
-      dirPath: canonicalDir
-    })
+    if (!win.webContents.isDestroyed() && win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', () => {
+        void deliver().catch((err) => {
+          console.warn('[KbService] 冷启动打开目录批量收录弹窗失败:', err)
+        })
+      })
+      return
+    }
+    await deliver()
   }
 
   private ensureBatcher(): IngestArgBatcher {
@@ -834,17 +851,16 @@ export class KbService {
           if (validDirs.length === 0) return
           await this.ensureInitialized()
           if (this.disposed) return
-          const approvedDirs: string[] = []
           for (const dirPath of validDirs) {
             try {
               const canonicalDir = await this.approveIngestDirectory(dirPath)
-              approvedDirs.push(canonicalDir)
+              if (this.disposed) return
+              await this.openDirectoryIngestModal(canonicalDir)
+              break
             } catch (err) {
               console.warn(`[KbService] 忽略无法收录的右键目录 (${dirPath}):`, err)
             }
           }
-          if (approvedDirs.length === 0 || this.disposed) return
-          await this.openDirectoryIngestModal(approvedDirs[0])
         },
         onError: (err) => {
           console.error('[KbService] 右键批量收录执行失败:', err)
@@ -895,6 +911,13 @@ export class KbService {
         console.warn('[KbService] 同步资源管理器右键菜单失败:', err)
       })
       this.handleArgv(process.argv)
+    }
+    if (this.pendingDirectoryIngestDir) {
+      const pendingDir = this.pendingDirectoryIngestDir
+      this.pendingDirectoryIngestDir = null
+      void this.openDirectoryIngestModal(pendingDir).catch((err) => {
+        console.warn('[KbService] 处理冷启动待收录目录失败:', err)
+      })
     }
   }
 
@@ -1419,6 +1442,9 @@ export class KbService {
 
   public async ingestDirectoryBatch(req: KbDirectoryBatchIngestRequest): Promise<KbDirectoryBatchIngestResult> {
     await this.ensureInitialized()
+    if (this.batchIngestInFlight) {
+      throw new Error('已有目录批量收录任务正在进行中，请等待当前任务完成后再试')
+    }
     const canonicalDir = await this.assertApprovedIngestDirectory(req.dirPath)
     if (
       !Array.isArray(req.filePaths) ||
@@ -1428,16 +1454,21 @@ export class KbService {
     ) {
       throw new Error(`批量收录文件列表无效（需要 1~${MAX_DIRECTORY_INGEST_FILES} 个有效文件路径）`)
     }
-    return this.pipeline!.ingestFilesSilentBatch({
-      dirPath: canonicalDir,
-      filePaths: req.filePaths,
-      preferredSpace: req.preferredSpace,
-      fileIngestMode: req.fileIngestMode,
-      skipDuplicates: req.skipDuplicates,
-      onProgress: (progress) => {
-        this.emitProgress({ type: 'batch-ingest', progress })
-      }
-    })
+    this.batchIngestInFlight = true
+    try {
+      return await this.pipeline!.ingestFilesSilentBatch({
+        dirPath: canonicalDir,
+        filePaths: req.filePaths,
+        preferredSpace: req.preferredSpace,
+        fileIngestMode: req.fileIngestMode,
+        skipDuplicates: req.skipDuplicates,
+        onProgress: (progress) => {
+          this.emitProgress({ type: 'batch-ingest', progress })
+        }
+      })
+    } finally {
+      this.batchIngestInFlight = false
+    }
   }
 
   public async getStatus(): Promise<KbStatusResponse> {

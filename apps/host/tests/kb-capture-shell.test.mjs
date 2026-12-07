@@ -108,6 +108,7 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', '--kb-ingest', f1]), [f1])
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', `--kb-ingest=${f2}`, '--kb-ingest', '  ']), [f2])
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', `--kb-ingest="${f2}"`]), [f2])
+    assert.deepEqual(extractKbIngestArgs(['doujiao.exe', '--kb-ingest=E:"']), ['E:\\'])
     assert.deepEqual(
       extractKbIngestArgs([
         'doujiao.exe',
