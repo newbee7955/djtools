@@ -1,0 +1,466 @@
+import React, { useEffect, useState } from 'react'
+import type { KbConfigPatch, KbPrivacy, KbSpaceConfig, KbStatusResponse } from '@doujiao/plugin-sdk'
+import { formatBytes } from '../utils/format'
+
+interface SettingsTabProps {
+  status: KbStatusResponse | null
+  busy: boolean
+  onSelectDirectory: () => Promise<void>
+  onOpenExistingDirectory: () => Promise<void>
+  onUpdateConfig: (patch: KbConfigPatch) => Promise<void>
+  onDownloadModel: () => Promise<void>
+  onCancelModelDownload: () => Promise<void>
+  onImportModel: (mode: 'zip' | 'directory') => Promise<void>
+  onPauseIndex: () => Promise<void>
+  onResumeIndex: () => Promise<void>
+  onRebuildIndex: () => Promise<void>
+}
+
+const INVALID_SPACE_RE =
+  /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
+const INDEX_STATE_LABELS: Record<string, { label: string; cls: string }> = {
+  idle: { label: '空闲就绪', cls: 'kb-badge-ok' },
+  scanning: { label: '扫描文件中', cls: 'kb-badge-info' },
+  indexing: { label: '正在构建索引', cls: 'kb-badge-info' },
+  paused: { label: '已暂停', cls: 'kb-badge-warn' },
+  error: { label: '索引异常', cls: 'kb-badge-danger' }
+}
+
+export function SettingsTab({
+  status,
+  busy,
+  onSelectDirectory,
+  onOpenExistingDirectory,
+  onUpdateConfig,
+  onDownloadModel,
+  onCancelModelDownload,
+  onImportModel,
+  onPauseIndex,
+  onResumeIndex,
+  onRebuildIndex
+}: SettingsTabProps) {
+  const config = status?.config
+  const index = status?.index
+  const model = status?.model
+
+  const [newSpaceName, setNewSpaceName] = useState('')
+  const [newSpacePrivacy, setNewSpacePrivacy] = useState<KbPrivacy>('normal')
+  const [spaceError, setSpaceError] = useState<string | null>(null)
+
+  const [clipboardShortcut, setClipboardShortcut] = useState('')
+  const [screenshotShortcut, setScreenshotShortcut] = useState('')
+  const [maxAttachmentMb, setMaxAttachmentMb] = useState('20')
+
+  useEffect(() => {
+    if (!config) return
+    setClipboardShortcut(config.clipboardShortcut)
+    setScreenshotShortcut(config.screenshotShortcut)
+    setMaxAttachmentMb(String(Math.round(config.maxAttachmentBytes / (1024 * 1024))))
+  }, [config])
+
+  if (!status || !config || !index || !model) {
+    return (
+      <div className="kb-card kb-empty">正在加载知识库配置与索引状态…</div>
+    )
+  }
+
+  const handleAddSpace = async () => {
+    const trimmed = newSpaceName.trim()
+    setSpaceError(null)
+    if (!trimmed) {
+      setSpaceError('空间名称不能为空')
+      return
+    }
+    if (trimmed.length > 40 || INVALID_SPACE_RE.test(trimmed)) {
+      setSpaceError('空间名称包含非法字符或格式无效')
+      return
+    }
+    if (trimmed === '收件箱' || /^assets$/i.test(trimmed)) {
+      setSpaceError(`「${trimmed}」为系统保留目录，不能作为用户空间`)
+      return
+    }
+    if (config.spaces.some((s) => s.name === trimmed)) {
+      setSpaceError(`空间「${trimmed}」已存在`)
+      return
+    }
+    const nextSpaces: KbSpaceConfig[] = [
+      ...config.spaces,
+      { name: trimmed, defaultPrivacy: newSpacePrivacy }
+    ]
+    await onUpdateConfig({ spaces: nextSpaces })
+    setNewSpaceName('')
+  }
+
+  const handleToggleSpacePrivacy = async (targetName: string) => {
+    const nextSpaces = config.spaces.map((s) =>
+      s.name === targetName
+        ? { ...s, defaultPrivacy: (s.defaultPrivacy === 'private' ? 'normal' : 'private') as KbPrivacy }
+        : s
+    )
+    await onUpdateConfig({ spaces: nextSpaces })
+  }
+
+  const handleDeleteSpace = async (targetName: string) => {
+    if (config.spaces.length <= 1) {
+      setSpaceError('至少需要保留一个知识库空间')
+      return
+    }
+    setSpaceError(null)
+    const nextSpaces = config.spaces.filter((s) => s.name !== targetName)
+    await onUpdateConfig({ spaces: nextSpaces })
+  }
+
+  const handleSaveShortcuts = async () => {
+    await onUpdateConfig({
+      clipboardShortcut: clipboardShortcut.trim(),
+      screenshotShortcut: screenshotShortcut.trim()
+    })
+  }
+
+  const handleSaveAttachmentThreshold = async () => {
+    const mb = Number(maxAttachmentMb)
+    if (!Number.isFinite(mb) || mb < 0) return
+    await onUpdateConfig({ maxAttachmentBytes: Math.round(mb * 1024 * 1024) })
+  }
+
+  const indexMeta = INDEX_STATE_LABELS[index.state] ?? { label: index.state, cls: 'kb-badge-muted' }
+  const modelPct = Math.max(0, Math.min(100, Math.round(model.progress * 100)))
+
+  return (
+    <div>
+      {/* 1. 知识库存储目录 */}
+      <div className="kb-card">
+        <h2>知识库目录</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="kb-code-box flex-1 min-w-[260px]">{config.rootDir}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="kb-btn" disabled={busy} onClick={() => void onSelectDirectory()}>
+              切换目录
+            </button>
+            <button className="kb-btn" disabled={busy} onClick={() => void onOpenExistingDirectory()}>
+              打开已有知识库
+            </button>
+          </div>
+        </div>
+        <p className="mt-2 mb-0 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+          知识库以纯本地 Markdown + 附件目录形式存储；切换或打开目录会自动同步索引工作进程。
+        </p>
+      </div>
+
+      {/* 2. 空间管理 */}
+      <div className="kb-card">
+        <h2>空间管理</h2>
+        <div className="flex flex-col gap-2">
+          {config.spaces.map((sp) => (
+            <div key={sp.name} className="kb-row flex flex-wrap items-center justify-between gap-2 !py-2.5">
+              <div className="flex items-center gap-2.5">
+                <span className="text-sm font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                  {sp.name}
+                </span>
+                <span className={`kb-badge ${sp.defaultPrivacy === 'private' ? 'kb-badge-purple' : 'kb-badge-muted'}`}>
+                  默认：{sp.defaultPrivacy === 'private' ? '私密' : '普通'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  className="kb-btn kb-btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleToggleSpacePrivacy(sp.name)}
+                >
+                  设为{sp.defaultPrivacy === 'private' ? '普通' : '私密'}
+                </button>
+                <button
+                  className="kb-btn kb-btn-sm kb-btn-danger"
+                  disabled={busy || config.spaces.length <= 1}
+                  onClick={() => void handleDeleteSpace(sp.name)}
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            className="kb-input w-48"
+            placeholder="新空间名称（如 学习）"
+            value={newSpaceName}
+            onChange={(e) => {
+              setNewSpaceName(e.target.value)
+              setSpaceError(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleAddSpace()
+            }}
+          />
+          <select
+            className="kb-select"
+            value={newSpacePrivacy}
+            onChange={(e) => setNewSpacePrivacy(e.target.value as KbPrivacy)}
+          >
+            <option value="normal">默认普通</option>
+            <option value="private">默认私密</option>
+          </select>
+          <button className="kb-btn kb-btn-primary" disabled={busy} onClick={() => void handleAddSpace()}>
+            添加空间
+          </button>
+        </div>
+        {spaceError && (
+          <div className="mt-2 text-xs" style={{ color: 'var(--kb-red)' }}>
+            {spaceError}
+          </div>
+        )}
+      </div>
+
+      {/* 3. 收录快捷键、阈值与开关 */}
+      <div className="kb-card">
+        <h2>收录配置与全局快捷键</h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="kb-row">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                剪贴板收录快捷键
+              </span>
+              <span className={`kb-badge ${status.shortcuts.clipboardOk ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
+                {status.shortcuts.clipboardOk ? '已注册' : '未注册或冲突'}
+              </span>
+            </div>
+            <input
+              type="text"
+              className="kb-input w-full font-mono"
+              value={clipboardShortcut}
+              onChange={(e) => setClipboardShortcut(e.target.value)}
+              placeholder="CommandOrControl+Alt+K"
+            />
+          </div>
+
+          <div className="kb-row">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                截图收录快捷键
+              </span>
+              <span className={`kb-badge ${status.shortcuts.screenshotOk ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
+                {status.shortcuts.screenshotOk ? '已注册' : '未注册或冲突'}
+              </span>
+            </div>
+            <input
+              type="text"
+              className="kb-input w-full font-mono"
+              value={screenshotShortcut}
+              onChange={(e) => setScreenshotShortcut(e.target.value)}
+              placeholder="CommandOrControl+Alt+Shift+K"
+            />
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs">
+            <span style={{ color: 'var(--kb-text-secondary)' }}>大文件附件复制阈值 (MB)：</span>
+            <input
+              type="number"
+              min={0}
+              className="kb-input w-24"
+              value={maxAttachmentMb}
+              onChange={(e) => setMaxAttachmentMb(e.target.value)}
+            />
+            <button className="kb-btn kb-btn-sm" disabled={busy} onClick={() => void handleSaveAttachmentThreshold()}>
+              保存阈值
+            </button>
+          </div>
+
+          <button className="kb-btn kb-btn-sm kb-btn-primary" disabled={busy} onClick={() => void handleSaveShortcuts()}>
+            保存快捷键
+          </button>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-2.5 border-t pt-3.5" style={{ borderColor: 'var(--kb-border)' }}>
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                启用 AI 自动归类与摘要
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--kb-text-muted)' }}>
+                当前全局对话模型：{status.aiConfigured ? '已配置' : '未配置'} · 视觉模型：
+                {status.visionConfigured ? '已配置' : '未配置'}（私密条目及敏感密钥不发送云端）
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.aiEnabled}
+              disabled={busy}
+              onChange={(e) => void onUpdateConfig({ aiEnabled: e.target.checked })}
+              className="h-4 w-4 accent-sky-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                Windows 资源管理器右键菜单「收录到豆角知识库」
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--kb-text-muted)' }}>
+                写入当前用户注册表 HKCU，无需管理员权限即可快速右键收录单个或批量文件。
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.contextMenuEnabled}
+              disabled={busy}
+              onChange={(e) => void onUpdateConfig({ contextMenuEnabled: e.target.checked })}
+              className="h-4 w-4 accent-sky-500"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* 4. 本地向量模型 (bge-base-zh-v1.5) */}
+      <div className="kb-card">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="!mb-0">本地向量模型 · bge-base-zh-v1.5</h2>
+            <span
+              className={`kb-badge ${
+                model.state === 'ready'
+                  ? 'kb-badge-ok'
+                  : model.state === 'downloading'
+                    ? 'kb-badge-info'
+                    : model.state === 'error'
+                      ? 'kb-badge-danger'
+                      : 'kb-badge-warn'
+              }`}
+            >
+              {model.state === 'ready'
+                ? '已就绪'
+                : model.state === 'downloading'
+                  ? '下载中'
+                  : model.state === 'error'
+                    ? '下载失败'
+                    : '未下载'}
+            </span>
+          </div>
+          <span className="kb-badge kb-badge-muted">
+            当前模式：{status.embeddingMode === 'remote' ? '远程 Embedding' : '本地 ONNX (768d)'}
+          </span>
+        </div>
+
+        {model.state === 'downloading' && (
+          <div className="kb-banner kb-banner-info">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>正在下载 {model.currentFile || '模型文件'}…</span>
+                <span>
+                  {modelPct}%（{formatBytes(model.downloadedBytes)} / {formatBytes(model.totalBytes)}）
+                </span>
+              </div>
+              <div className="kb-bar-track mt-2">
+                <div className="kb-bar-fill" style={{ width: `${modelPct}%`, background: 'var(--kb-sky)' }} />
+              </div>
+            </div>
+            <button className="kb-btn kb-btn-sm kb-btn-danger" onClick={() => void onCancelModelDownload()}>
+              取消下载
+            </button>
+          </div>
+        )}
+
+        {model.state === 'error' && model.error && (
+          <div className="kb-banner kb-banner-error">
+            <span>模型错误：{model.error}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className="kb-btn kb-btn-primary"
+            disabled={busy || model.state === 'downloading'}
+            onClick={() => void onDownloadModel()}
+          >
+            {model.state === 'ready' ? '校验 / 重新下载模型' : '下载 bge-base-zh-v1.5 模型'}
+          </button>
+          <button
+            className="kb-btn"
+            disabled={busy || model.state === 'downloading'}
+            onClick={() => void onImportModel('zip')}
+          >
+            导入离线模型 ZIP
+          </button>
+          <button
+            className="kb-btn"
+            disabled={busy || model.state === 'downloading'}
+            onClick={() => void onImportModel('directory')}
+          >
+            导入本地模型目录
+          </button>
+        </div>
+        <p className="mt-2 mb-0 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+          下载或导入完成后将自动重载索引进程，为尚未生成向量的文档补全 int8 量化向量索引。
+        </p>
+      </div>
+
+      {/* 5. 索引统计与维护 */}
+      <div className="kb-card">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="!mb-0">索引统计与维护</h2>
+            <span className={`kb-badge ${indexMeta.cls}`}>{indexMeta.label}</span>
+            {index.needsRebuild && <span className="kb-badge kb-badge-warn">建议重建索引</span>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {index.state === 'paused' ? (
+              <button className="kb-btn kb-btn-sm kb-btn-primary" disabled={busy} onClick={() => void onResumeIndex()}>
+                恢复索引
+              </button>
+            ) : (
+              <button className="kb-btn kb-btn-sm" disabled={busy} onClick={() => void onPauseIndex()}>
+                暂停索引
+              </button>
+            )}
+            <button className="kb-btn kb-btn-sm kb-btn-warn" disabled={busy} onClick={() => void onRebuildIndex()}>
+              全量重建索引
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="kb-row">
+            <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+              已索引文档
+            </div>
+            <div className="mt-1 text-2xl font-extrabold" style={{ color: 'var(--kb-text-heading)' }}>
+              {index.docCount}
+            </div>
+          </div>
+          <div className="kb-row">
+            <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+              全文检索分块
+            </div>
+            <div className="mt-1 text-2xl font-extrabold" style={{ color: 'var(--kb-text-heading)' }}>
+              {index.chunkCount}
+            </div>
+          </div>
+          <div className="kb-row">
+            <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+              int8 向量条目
+            </div>
+            <div className="mt-1 text-2xl font-extrabold" style={{ color: 'var(--kb-text-heading)' }}>
+              {index.vectorCount}
+            </div>
+          </div>
+        </div>
+
+        {(index.state === 'scanning' || index.state === 'indexing' || index.queued > 0) && (
+          <div className="mt-3 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+            当前进度：{index.processed} / {index.total}（队列剩余 {index.queued}）
+          </div>
+        )}
+        {index.error && (
+          <div className="mt-2 text-xs" style={{ color: 'var(--kb-red)' }}>
+            索引异常：{index.error}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

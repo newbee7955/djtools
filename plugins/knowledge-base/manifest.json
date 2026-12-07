@@ -1,0 +1,21 @@
+{
+  "$schema": "https://doujiao.app/schemas/plugin-manifest.v2.json",
+  "id": "knowledge-base",
+  "publisher": "doujiao-official",
+  "name": "知识库",
+  "version": "1.0.0",
+  "description": "AI 个人知识库：支持多入口自动归类收录、本地 bge-base 向量与中文全文混合检索、条目管理与一键跳转编辑",
+  "icon": "📚",
+  "engines": {
+    "doujiao": ">=1.4.0",
+    "pluginApi": "^1.0.0"
+  },
+  "entrypoints": {
+    "ui": "dist/index.html"
+  },
+  "permissions": [
+    {
+      "capability": "knowledge.base"
+    }
+  ]
+}

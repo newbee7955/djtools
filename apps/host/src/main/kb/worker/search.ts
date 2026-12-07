@@ -4,7 +4,7 @@ import type {
   KbPrivacy,
   KbSourceType
 } from '../../../shared/kb.ts'
-import { cosineSimilarityInt8, l2Normalize } from './quantize.ts'
+import { l2Normalize, quantizeInt8 } from './quantize.ts'
 import { buildFtsQuery } from './segment.ts'
 import type { KbChunkRecord, KbDocumentRecord, KbIndexStore, VectorMemoryCache } from './store.ts'
 
@@ -142,7 +142,7 @@ function matchesFilters(doc: KbDocumentRecord, filters?: KbSearchFilters): boole
   return true
 }
 
-function selectTopVectorCandidates(
+export function selectTopVectorCandidates(
   queryNorm: Float32Array,
   cache: VectorMemoryCache,
   topK: number,
@@ -151,6 +151,8 @@ function selectTopVectorCandidates(
   const { chunkIds, docIds, scales, matrix, dims, count } = cache
   if (count === 0 || dims === 0) return []
 
+  const { data: q, scale: qScale } = quantizeInt8(queryNorm)
+  const limit = dims - 7
   const top: VectorCandidate[] = []
   let minTopScore = -Infinity
 
@@ -158,7 +160,28 @@ function selectTopVectorCandidates(
     const docId = docIds[i]
     if (allowedDocIds && !allowedDocIds.has(docId)) continue
 
-    const score = cosineSimilarityInt8(queryNorm, matrix, i * dims, dims, scales[i])
+    const scale = scales[i]
+    let score = 0
+    if (scale !== 0 && qScale !== 0) {
+      const offset = i * dims
+      let d0 = 0
+      let d1 = 0
+      let d2 = 0
+      let d3 = 0
+      let j = 0
+      for (; j < limit; j += 8) {
+        const o = offset + j
+        d0 += q[j] * matrix[o] + q[j + 4] * matrix[o + 4]
+        d1 += q[j + 1] * matrix[o + 1] + q[j + 5] * matrix[o + 5]
+        d2 += q[j + 2] * matrix[o + 2] + q[j + 6] * matrix[o + 6]
+        d3 += q[j + 3] * matrix[o + 3] + q[j + 7] * matrix[o + 7]
+      }
+      let dot = d0 + d1 + d2 + d3
+      for (; j < dims; j += 1) {
+        dot += q[j] * matrix[offset + j]
+      }
+      score = dot * scale * qScale
+    }
     if (top.length < topK) {
       top.push({ chunkId: chunkIds[i], docId, score })
       if (top.length === topK) {
