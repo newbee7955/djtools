@@ -275,6 +275,22 @@ export class KbJobManager {
     })
   }
 
+  /** Return a snapshot map of known source SHA-256 hashes (lowercased) to their KB-relative entry paths. */
+  public async getKnownHashes(): Promise<Map<string, string>> {
+    return this.serializeHash(async () => {
+      const map = await this.readHashesMap()
+      const known = new Map<string, string>()
+      for (const [sha256, entry] of Object.entries(map)) {
+        const cleanSha = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : ''
+        const cleanPath = entry && typeof entry.path === 'string' ? entry.path.trim() : ''
+        if (cleanSha && cleanPath) {
+          known.set(cleanSha, cleanPath)
+        }
+      }
+      return known
+    })
+  }
+
   /** Register a content SHA-256 hash mapping to its written KB entry path and title. */
   public async registerContentHash(sha256: string, relPath: string, title: string): Promise<void> {
     return this.serializeHash(async () => {

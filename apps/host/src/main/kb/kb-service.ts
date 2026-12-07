@@ -6,6 +6,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
+  MAX_DIRECTORY_INGEST_FILES,
   type KbAskRequest,
   type KbAskResult,
   type KbCancelAskResult,
@@ -13,7 +14,11 @@ import {
   type KbChatSessionSummary,
   type KbConfig,
   type KbConfigPatch,
+  type KbDirectoryBatchIngestRequest,
+  type KbDirectoryBatchIngestResult,
+  type KbDirectoryScanResult,
   type KbDirectorySelectionResult,
+  type KbDirectorySelectScanResult,
   type KbFileIngestMode,
   type KbIndexStatus,
   type KbIngestResult,
@@ -57,6 +62,7 @@ import { WorkspaceService } from '../services/workspace-service.ts'
 import { CardWindowManager } from './card-window.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from './capture-core.ts'
 import { KbChatStore } from './chat-store.ts'
+import { scanDirectoryForKbIngest, validateSafeTargetDirectory } from './directory-ingest.ts'
 import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from './embedding-models.ts'
 import { normalizeParsedFrontMatter, parseEntryMarkdown } from './entry-writer.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
@@ -92,6 +98,14 @@ const CONSENT_DECLINE_COOLDOWN_MS = 10_000
 const BATCH_INGEST_CONCURRENCY = 3
 const MAX_ENTRY_PROBE_BYTES = 10 * 1024 * 1024
 const SEARCH_QUICK_HASH_MAX_BYTES = 2 * 1024 * 1024
+const APPROVED_INGEST_DIR_TTL_MS = 30 * 60 * 1000
+const MAX_APPROVED_INGEST_DIRS = 50
+
+function normalizeApprovedDirKey(realDir: string): string {
+  const cleaned = realDir.replace(/[\\/]+$/, '')
+  const normalized = /^[a-zA-Z]:$/.test(cleaned) ? `${cleaned}\\` : cleaned || realDir
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
 
 async function computeFileSha256Stream(filePath: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -298,6 +312,7 @@ export class KbService {
   private consentLock: Promise<boolean> | null = null
   private dirSwitchLock: Promise<unknown> = Promise.resolve()
   private recentConsentDeclines = new Map<string, number>()
+  private approvedIngestDirs = new Map<string, number>()
   private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
   private readonly activeRagRequests = new Map<string, AbortController>()
   private activeEmbeddingKey: string | null = null
@@ -740,6 +755,68 @@ export class KbService {
     }
   }
 
+  private pruneExpiredApprovedIngestDirs(now = Date.now()): void {
+    for (const [key, expiresAt] of this.approvedIngestDirs.entries()) {
+      if (expiresAt <= now) {
+        this.approvedIngestDirs.delete(key)
+      }
+    }
+  }
+
+  private async approveIngestDirectory(dirPath: string): Promise<string> {
+    const cfg = this.configStore.getConfig()
+    const { realDir } = await validateSafeTargetDirectory(cfg.rootDir, dirPath)
+    const key = normalizeApprovedDirKey(realDir)
+    const now = Date.now()
+    this.pruneExpiredApprovedIngestDirs(now)
+    this.approvedIngestDirs.delete(key)
+    while (this.approvedIngestDirs.size >= MAX_APPROVED_INGEST_DIRS) {
+      const oldestKey = this.approvedIngestDirs.keys().next().value
+      if (oldestKey === undefined) break
+      this.approvedIngestDirs.delete(oldestKey)
+    }
+    this.approvedIngestDirs.set(key, now + APPROVED_INGEST_DIR_TTL_MS)
+    return realDir
+  }
+
+  private async assertApprovedIngestDirectory(dirPath: string): Promise<string> {
+    const cfg = this.configStore.getConfig()
+    const { realDir } = await validateSafeTargetDirectory(cfg.rootDir, dirPath)
+    const key = normalizeApprovedDirKey(realDir)
+    const now = Date.now()
+    this.pruneExpiredApprovedIngestDirs(now)
+    const expiresAt = this.approvedIngestDirs.get(key)
+    if (expiresAt === undefined || expiresAt <= now) {
+      this.approvedIngestDirs.delete(key)
+      throw new Error('该目录未获收录授权或授权已过期，请通过系统文件夹选择器或右键菜单重新选择')
+    }
+    return realDir
+  }
+
+  private async collectExistingContentHashes(): Promise<Map<string, string>> {
+    if (!this.jobManager) {
+      return new Map<string, string>()
+    }
+    return this.jobManager.getKnownHashes().catch(() => new Map<string, string>())
+  }
+
+  private async openDirectoryIngestModal(canonicalDir: string): Promise<void> {
+    const win = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : null
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      if (!win.isVisible()) win.show()
+      win.focus()
+      if (!win.webContents.isDestroyed()) {
+        win.webContents.send('host:navigate', 'knowledge-base')
+      }
+    }
+
+    await PluginViewContainerManager.getInstance().showPlugin('knowledge-base', {
+      type: 'ingest-directory',
+      dirPath: canonicalDir
+    })
+  }
+
   private ensureBatcher(): IngestArgBatcher {
     if (!this.argBatcher) {
       this.argBatcher = new IngestArgBatcher({
@@ -752,6 +829,22 @@ export class KbService {
             if (this.disposed) return
             await this.ingestFiles(validPaths)
           }
+        },
+        onDirectories: async (validDirs) => {
+          if (validDirs.length === 0) return
+          await this.ensureInitialized()
+          if (this.disposed) return
+          const approvedDirs: string[] = []
+          for (const dirPath of validDirs) {
+            try {
+              const canonicalDir = await this.approveIngestDirectory(dirPath)
+              approvedDirs.push(canonicalDir)
+            } catch (err) {
+              console.warn(`[KbService] 忽略无法收录的右键目录 (${dirPath}):`, err)
+            }
+          }
+          if (approvedDirs.length === 0 || this.disposed) return
+          await this.openDirectoryIngestModal(approvedDirs[0])
         },
         onError: (err) => {
           console.error('[KbService] 右键批量收录执行失败:', err)
@@ -1293,6 +1386,60 @@ export class KbService {
     })
   }
 
+  public async selectDirectoryForIngest(): Promise<KbDirectorySelectScanResult> {
+    await this.ensureInitialized()
+    const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+    const options: Electron.OpenDialogOptions = {
+      title: '选择要批量收录到知识库的文件夹',
+      properties: ['openDirectory']
+    }
+    const selected = parentWin
+      ? await dialog.showOpenDialog(parentWin, options)
+      : await dialog.showOpenDialog(options)
+    if (selected.canceled || !selected.filePaths[0]) {
+      return { canceled: true }
+    }
+    const canonicalDir = await this.approveIngestDirectory(selected.filePaths[0])
+    const cfg = this.configStore.getConfig()
+    const existingHashes = await this.collectExistingContentHashes()
+    const scan = await scanDirectoryForKbIngest(cfg.rootDir, canonicalDir, { existingHashes })
+    return {
+      canceled: false,
+      scan
+    }
+  }
+
+  public async scanDirectoryForIngest(dirPath: string): Promise<KbDirectoryScanResult> {
+    await this.ensureInitialized()
+    const canonicalDir = await this.assertApprovedIngestDirectory(dirPath)
+    const cfg = this.configStore.getConfig()
+    const existingHashes = await this.collectExistingContentHashes()
+    return scanDirectoryForKbIngest(cfg.rootDir, canonicalDir, { existingHashes })
+  }
+
+  public async ingestDirectoryBatch(req: KbDirectoryBatchIngestRequest): Promise<KbDirectoryBatchIngestResult> {
+    await this.ensureInitialized()
+    const canonicalDir = await this.assertApprovedIngestDirectory(req.dirPath)
+    if (
+      !Array.isArray(req.filePaths) ||
+      req.filePaths.length === 0 ||
+      req.filePaths.length > MAX_DIRECTORY_INGEST_FILES ||
+      !req.filePaths.every((p) => typeof p === 'string' && p.trim().length > 0 && p.length <= 500)
+    ) {
+      throw new Error(`批量收录文件列表无效（需要 1~${MAX_DIRECTORY_INGEST_FILES} 个有效文件路径）`)
+    }
+    return this.pipeline!.ingestFilesSilentBatch({
+      dirPath: canonicalDir,
+      filePaths: req.filePaths,
+      preferredSpace: req.preferredSpace,
+      fileIngestMode: req.fileIngestMode,
+      skipDuplicates: req.skipDuplicates,
+      onProgress: (progress) => {
+        this.emitProgress({ type: 'batch-ingest', progress })
+      }
+    })
+  }
+
   public async getStatus(): Promise<KbStatusResponse> {
     await this.ensureInitialized()
     let workerError: string | undefined
@@ -1401,6 +1548,7 @@ export class KbService {
         }
 
         if (updated.rootDir !== prevRootDir) {
+          this.approvedIngestDirs.clear()
           this.abortAllRagRequests()
           const aiCore = this.aiCore ?? (await AiService.ready())
           this.aiCore = aiCore
@@ -1428,6 +1576,7 @@ export class KbService {
   }
 
   private async switchRootDirectory(rootDir: string, spacesOverride?: KbSpaceConfig[]): Promise<void> {
+    this.approvedIngestDirs.clear()
     this.abortAllRagRequests()
     await this.configStore.setRootDirectory(rootDir, spacesOverride)
     WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
@@ -1632,6 +1781,7 @@ export class KbService {
   public dispose(): void {
     this.disposed = true
     this.workerEpoch += 1
+    this.approvedIngestDirs.clear()
     this.abortAllRagRequests()
     this.unregisterShortcuts()
     this.argBatcher?.dispose()

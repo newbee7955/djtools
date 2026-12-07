@@ -1285,5 +1285,20 @@ export function registerPluginIpcBridge(): void {
     return KbService.getInstance().applySourceRemap(mappings)
   })
 
+  handle('plugin:kb:select-directory-ingest', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().selectDirectoryForIngest()
+  })
+
+  handle('plugin:kb:scan-directory-ingest', async (_event, dirPath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().scanDirectoryForIngest(dirPath)
+  })
+
+  handle('plugin:kb:ingest-directory-batch', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().ingestDirectoryBatch(request)
+  })
+
   registerDiskCleanerIpc()
 }

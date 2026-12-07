@@ -89,7 +89,7 @@ register(
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
 register(
   'kb',
-  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch',
   'knowledge.base',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -240,11 +240,11 @@ shape('disk-cleaner', {
   'clean-items clean-elevated run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting': 'o',
 })
 shape('kb', {
-  'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat': 'o',
-  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses preview-source-remap':
+  'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat ingest-directory-batch': 'o',
+  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses preview-source-remap select-directory-ingest':
     '',
   'list-jobs': 'n?',
-  'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file': 's',
+  'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file scan-directory-ingest': 's',
   'open-entry': 's s?',
   'rename-chat mark-superseded': 's s',
   'import-model timeline': 'o?',
@@ -255,9 +255,16 @@ shape('kb', {
 
 const KB_CHAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KB_REQUEST_ID_RE = /^[A-Za-z0-9_-]{4,80}$/
+const KB_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value)
+}
+
+function validateKbLocalPathArg(value: unknown, message: string): void {
+  if (typeof value !== 'string' || !value.trim() || value.length > 500 || KB_CONTROL_CHAR_RE.test(value)) {
+    throw Error(message)
+  }
 }
 
 function validateKbRelPath(value: unknown, message = '知识库条目路径无效'): void {
@@ -760,6 +767,45 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
       if (typeof nextSrc !== 'string' || !nextSrc.trim() || nextSrc.length > 500 || nextSrc.includes('\0')) {
         throw Error('重映射新源文件路径无效')
       }
+    }
+  }
+  if (channel === 'plugin:kb:scan-directory-ingest') {
+    validateKbLocalPathArg(args[0], '收录目录路径无效')
+  }
+  if (channel === 'plugin:kb:ingest-directory-batch') {
+    const req = args[0] as Record<string, unknown>
+    for (const key of Object.keys(req)) {
+      if (
+        key !== 'dirPath' &&
+        key !== 'filePaths' &&
+        key !== 'preferredSpace' &&
+        key !== 'fileIngestMode' &&
+        key !== 'skipDuplicates'
+      ) {
+        throw Error('批量收录参数字段无效')
+      }
+    }
+    validateKbLocalPathArg(req.dirPath, '批量收录目录路径无效')
+    if (!Array.isArray(req.filePaths) || req.filePaths.length === 0 || req.filePaths.length > 200) {
+      throw Error('批量收录文件列表无效')
+    }
+    for (const filePath of req.filePaths) {
+      validateKbLocalPathArg(filePath, '批量收录文件路径无效')
+    }
+    if (
+      req.preferredSpace !== undefined &&
+      (typeof req.preferredSpace !== 'string' ||
+        !req.preferredSpace.trim() ||
+        req.preferredSpace.length > 40 ||
+        KB_CONTROL_CHAR_RE.test(req.preferredSpace))
+    ) {
+      throw Error('批量收录目标空间无效')
+    }
+    if (req.fileIngestMode !== undefined && req.fileIngestMode !== 'link' && req.fileIngestMode !== 'copy') {
+      throw Error('批量收录文件模式无效')
+    }
+    if (req.skipDuplicates !== undefined && typeof req.skipDuplicates !== 'boolean') {
+      throw Error('批量收录去重开关无效')
     }
   }
 }

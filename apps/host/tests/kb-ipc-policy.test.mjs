@@ -44,7 +44,10 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:open-source-file',
   'plugin:kb:reveal-source-file',
   'plugin:kb:preview-source-remap',
-  'plugin:kb:apply-source-remap'
+  'plugin:kb:apply-source-remap',
+  'plugin:kb:select-directory-ingest',
+  'plugin:kb:scan-directory-ingest',
+  'plugin:kb:ingest-directory-batch'
 ]
 
 const KB_INGEST_CHANNELS = ['plugin:kb:ingest-text', 'plugin:kb:ingest-image']
@@ -463,6 +466,126 @@ test('M6 source remap channels validate arguments strictly', () => {
   assert.throws(() => validatePluginArguments('plugin:kb:apply-source-remap', [oversized]))
 })
 
+test('M6.1 directory ingest channels validate arguments strictly', () => {
+  // select-directory-ingest takes 0 arguments
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:select-directory-ingest', []))
+  assert.throws(() => validatePluginArguments('plugin:kb:select-directory-ingest', ['D:\\docs']))
+  assert.throws(() => validatePluginArguments('plugin:kb:select-directory-ingest', [{}]))
+
+  // scan-directory-ingest takes 1 non-empty string dirPath (1..500, no NUL/control chars)
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\docs\\notes']))
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\' + 'a'.repeat(497)]))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', []))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', [123]))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', [null]))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['']))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['   ']))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\' + 'a'.repeat(498)]))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\docs\0bad']))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\docs\nbad']))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\docs\x1fbad']))
+  assert.throws(() => validatePluginArguments('plugin:kb:scan-directory-ingest', ['D:\\docs', 'extra']))
+
+  // ingest-directory-batch validates object fields, array length 1..200, path lengths, mode, extra keys
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      {
+        dirPath: 'D:\\docs\\notes',
+        filePaths: ['D:\\docs\\notes\\a.md', 'D:\\docs\\notes\\b.png'],
+        preferredSpace: '工作',
+        fileIngestMode: 'link',
+        skipDuplicates: true
+      }
+    ])
+  )
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      {
+        dirPath: 'D:\\docs\\notes',
+        filePaths: ['D:\\docs\\notes\\a.md'],
+        fileIngestMode: 'copy',
+        skipDuplicates: false
+      }
+    ])
+  )
+
+  // Invalid dirPath
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 123, filePaths: ['D:\\a.md'] }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: '   ', filePaths: ['D:\\a.md'] }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\' + 'x'.repeat(498), filePaths: ['D:\\a.md'] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 'D:\\bad\0dir', filePaths: ['D:\\a.md'] }])
+  )
+
+  // Invalid filePaths (empty, > 200, non-array, invalid element)
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 'D:\\docs', filePaths: [] }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 'D:\\docs', filePaths: 'D:\\docs\\a.md' }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 'D:\\docs', filePaths: [123] }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 'D:\\docs', filePaths: ['   '] }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\' + 'x'.repeat(493)] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\bad\r\n.md'] }
+    ])
+  )
+  const tooManyFiles = Array.from({ length: 201 }, (_, i) => `D:\\docs\\file-${i}.md`)
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [{ dirPath: 'D:\\docs', filePaths: tooManyFiles }])
+  )
+
+  // Invalid optional fields & extra keys
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\a.md'], preferredSpace: '' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\a.md'], preferredSpace: 'a'.repeat(41) }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\a.md'], preferredSpace: '工作\x00' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\a.md'], fileIngestMode: 'symlink' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\a.md'], skipDuplicates: 'true' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:ingest-directory-batch', [
+      { dirPath: 'D:\\docs', filePaths: ['D:\\docs\\a.md'], extraKey: true }
+    ])
+  )
+})
+
 test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered in policy', async () => {
   const [bridgeSrc, preloadSrc] = await Promise.all([
     readFile(new URL('../src/main/ipc/bridge.ts', import.meta.url), 'utf8'),
@@ -470,7 +593,7 @@ test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered
   ])
 
   const bridgeChannels = [...bridgeSrc.matchAll(/handle\(\s*'(plugin:kb:[^']+)'/g)].map((m) => m[1])
-  assert.ok(bridgeChannels.length >= 39, `expected >= 39 kb channels in bridge.ts, got ${bridgeChannels.length}`)
+  assert.ok(bridgeChannels.length >= 42, `expected >= 42 kb channels in bridge.ts, got ${bridgeChannels.length}`)
 
   const allKnown = new Set([...KB_MANAGEMENT_CHANNELS, ...KB_INGEST_CHANNELS])
   for (const ch of bridgeChannels) {

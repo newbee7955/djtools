@@ -379,18 +379,23 @@ test('KbIngestPipeline.ingestFilesSilentBatch ingests mixed files silently, enfo
     const offlineParsed = parseEntryMarkdown(readFileSync(join(kbRoot, resOffline.items[0].writtenPath), 'utf8'))
     assert.equal(offlineParsed.frontMatter.ai.status, 'pending')
 
-    // 4. 24h undo works on batch-ingested jobs
+    // 4. 24h undo works on batch-ingested jobs & getKnownHashes tracks registered hashes accurately
     const persistedJobs = await jobs.listJobs(50)
     const mdJob = persistedJobs.find((j) => j.writtenPath === mdItem.writtenPath)
     assert.ok(mdJob, 'expected persisted job record for batch-ingested entry')
     assert.equal(mdJob.state, 'written')
     assert.equal(mdJob.fileIngestMode, 'link')
 
+    const knownBeforeUndo = await jobs.getKnownHashes()
+    assert.equal(knownBeforeUndo.get(mdJob.contentSha256), mdItem.writtenPath)
+
     const reverted = await pipeline.undoJob(mdJob.id)
     assert.equal(reverted.state, 'reverted')
     assert.equal(trashed.length, 1)
     assert.equal(existsSync(join(kbRoot, mdItem.writtenPath)), true) // mock trashItem records path without deleting
     assert.equal(await jobs.findDuplicateBySha256(mdJob.contentSha256), null)
+    const knownAfterUndo = await jobs.getKnownHashes()
+    assert.equal(knownAfterUndo.has(mdJob.contentSha256), false)
 
     // 5. Re-running with skipDuplicates=true skips existing files; skipDuplicates=false writes them
     const resDupCheck = await pipeline.ingestFilesSilentBatch({

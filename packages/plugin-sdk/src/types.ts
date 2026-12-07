@@ -265,12 +265,17 @@ export interface PluginLifecycle {
   dispose?(): void;
 }
 
-export type PluginIntent = {
-  type: 'open-file';
-  root: 'knowledge-base' | 'markdown-editor';
-  path: string;
-  heading?: string;
-};
+export type PluginIntent =
+  | {
+      type: 'open-file';
+      root: 'knowledge-base' | 'markdown-editor';
+      path: string;
+      heading?: string;
+    }
+  | {
+      type: 'ingest-directory';
+      dirPath: string;
+    };
 
 export interface LanTransferServerStatus {
   running: boolean;
@@ -1602,7 +1607,71 @@ export interface KbStatusResponse {
 export type KbProgressEvent =
   | { type: 'index'; status: KbIndexStatus }
   | { type: 'model'; status: KbModelStatus }
-  | { type: 'rag'; event: KbRagStreamEvent };
+  | { type: 'rag'; event: KbRagStreamEvent }
+  | { type: 'batch-ingest'; progress: KbBatchIngestProgress };
+
+export interface KbDirectoryScanItem {
+  path: string;
+  relativePath: string;
+  name: string;
+  ext: string;
+  size: number;
+  isImage: boolean;
+  alreadyIngested: boolean;
+  existingPath?: string;
+}
+
+export interface KbDirectoryScanResult {
+  dirPath: string;
+  dirName: string;
+  files: KbDirectoryScanItem[];
+  skippedUnsupported: number;
+  skippedTooLarge: number;
+  duplicateCount: number;
+  truncated: boolean;
+}
+
+export interface KbDirectorySelectScanResult {
+  canceled: boolean;
+  scan?: KbDirectoryScanResult;
+}
+
+export interface KbDirectoryBatchIngestRequest {
+  dirPath: string;
+  filePaths: string[];
+  preferredSpace?: string;
+  fileIngestMode?: KbFileIngestMode;
+  skipDuplicates?: boolean;
+}
+
+export interface KbBatchIngestProgress {
+  batchId: string;
+  dirPath: string;
+  processed: number;
+  total: number;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  currentFile?: string;
+  done: boolean;
+}
+
+export interface KbDirectoryBatchIngestItemResult {
+  path: string;
+  status: 'written' | 'skipped' | 'failed';
+  writtenPath?: string;
+  error?: string;
+}
+
+export interface KbDirectoryBatchIngestResult {
+  batchId: string;
+  dirPath: string;
+  total: number;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  items: KbDirectoryBatchIngestItemResult[];
+}
 
 export interface KbReprocessResult {
   updated: boolean;
@@ -1699,6 +1768,9 @@ export interface KbPluginApi {
   revealSourceFile(relativePath: string): Promise<void>;
   previewSourceRemap(): Promise<KbRemapRootSelectionResult>;
   applySourceRemap(mappings: KbSourceRemapMapping[]): Promise<KbSourceRemapApplyResult>;
+  selectDirectoryForIngest(): Promise<KbDirectorySelectScanResult>;
+  scanDirectoryForIngest(dirPath: string): Promise<KbDirectoryScanResult>;
+  ingestDirectoryBatch(request: KbDirectoryBatchIngestRequest): Promise<KbDirectoryBatchIngestResult>;
   onProgress(callback: (event: KbProgressEvent) => void): () => void;
 }
 

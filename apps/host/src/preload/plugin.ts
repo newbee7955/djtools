@@ -596,6 +596,9 @@ const sdk: DoujiaoSDK = {
     revealSourceFile: (relativePath) => ipcRenderer.invoke('plugin:kb:reveal-source-file', relativePath),
     previewSourceRemap: () => ipcRenderer.invoke('plugin:kb:preview-source-remap'),
     applySourceRemap: (mappings) => ipcRenderer.invoke('plugin:kb:apply-source-remap', mappings),
+    selectDirectoryForIngest: () => ipcRenderer.invoke('plugin:kb:select-directory-ingest'),
+    scanDirectoryForIngest: (dirPath) => ipcRenderer.invoke('plugin:kb:scan-directory-ingest', dirPath),
+    ingestDirectoryBatch: (request) => ipcRenderer.invoke('plugin:kb:ingest-directory-batch', request),
     onProgress: (callback: (event: KbProgressEvent) => void) => {
       const handler = (_: any, event: KbProgressEvent) => {
         try {
