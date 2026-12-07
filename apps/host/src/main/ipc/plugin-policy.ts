@@ -89,7 +89,7 @@ register(
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
 register(
   'kb',
-  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file',
   'knowledge.base',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -240,14 +240,105 @@ shape('disk-cleaner', {
   'clean-items clean-elevated run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting': 'o',
 })
 shape('kb', {
-  'ingest-text ingest-image ingest-file search update-config': 'o',
-  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download':
+  'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat': 'o',
+  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses':
     '',
   'list-jobs': 'n?',
-  'reprocess-entry undo-job': 's',
+  'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file': 's',
   'open-entry': 's s?',
-  'import-model': 'o?',
+  'rename-chat mark-superseded': 's s',
+  'import-model timeline': 'o?',
+  'sync-source': 's o?',
+  'sync-sources-batch': 'v o?',
 })
+
+const KB_CHAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const KB_REQUEST_ID_RE = /^[A-Za-z0-9_-]{4,80}$/
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value)
+}
+
+function validateKbRelPath(value: unknown, message = '知识库条目路径无效'): void {
+  if (typeof value !== 'string' || !value.trim() || value.length > 1024 || value.includes('\0')) {
+    throw Error(message)
+  }
+}
+
+function validateKbChatScope(scope: unknown): void {
+  if (!isPlainRecord(scope)) throw Error('问答范围参数无效')
+  for (const [key, value] of Object.entries(scope)) {
+    if (value === undefined) continue
+    if (key === 'space') {
+      if (typeof value !== 'string' || value.length > 100) throw Error('筛选空间无效')
+    } else if (key === 'categoryPrefix') {
+      if (typeof value !== 'string' || value.length > 300) throw Error('筛选分类无效')
+    } else {
+      throw Error('问答范围字段无效')
+    }
+  }
+}
+
+function validateKbSearchFilters(filters: unknown): void {
+  if (!isPlainRecord(filters)) throw Error('检索筛选条件无效')
+  for (const [key, value] of Object.entries(filters)) {
+    if (value === undefined) continue
+    switch (key) {
+      case 'space':
+        if (typeof value !== 'string' || value.length > 100) throw Error('筛选空间无效')
+        break
+      case 'categoryPrefix':
+        if (typeof value !== 'string' || value.length > 300) throw Error('筛选分类无效')
+        break
+      case 'type':
+        if (typeof value !== 'string' || !(KB_ENTRY_TYPES as readonly string[]).includes(value))
+          throw Error('筛选类型无效')
+        break
+      case 'tags':
+        if (
+          !Array.isArray(value) ||
+          value.length > 50 ||
+          !value.every((t) => typeof t === 'string' && t.length <= 100)
+        )
+          throw Error('筛选标签无效')
+        break
+      case 'dateFrom':
+      case 'dateTo':
+        if (
+          typeof value !== 'string' ||
+          value.trim().length === 0 ||
+          value.length > 64 ||
+          Number.isNaN(Date.parse(value.trim()))
+        )
+          throw Error('筛选日期无效')
+        break
+      case 'sourceType':
+        if (value !== 'screenshot' && value !== 'clipboard' && value !== 'file' && value !== 'mcp')
+          throw Error('筛选来源无效')
+        break
+      case 'privacy':
+        if (value !== 'normal' && value !== 'private') throw Error('筛选隐私级别无效')
+        break
+      case 'excludePrivate':
+        if (typeof value !== 'boolean') throw Error('筛选隐私开关无效')
+        break
+      default:
+        throw Error('检索筛选字段无效')
+    }
+  }
+}
+
+function validateKbSourceSyncOptions(opts: unknown): void {
+  if (!isPlainRecord(opts)) throw Error('同步选项无效')
+  for (const [key, value] of Object.entries(opts)) {
+    if (value === undefined) continue
+    if (key === 'reprocessAi') {
+      if (typeof value !== 'boolean') throw Error('同步 AI 重处理开关无效')
+    } else {
+      throw Error('同步选项字段无效')
+    }
+  }
+}
 export function validatePluginArguments(channel: string, args: unknown[]) {
   const signature = shapes.get(channel)
   if (signature === undefined) throw Error('未知插件操作')
@@ -345,64 +436,7 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     )
       throw Error('检索条数限制无效')
     if (req.filters !== undefined) {
-      if (
-        req.filters === null ||
-        typeof req.filters !== 'object' ||
-        Array.isArray(req.filters) ||
-        ArrayBuffer.isView(req.filters)
-      )
-        throw Error('检索筛选条件无效')
-      const f = req.filters as Record<string, unknown>
-      for (const [key, value] of Object.entries(f)) {
-        if (value === undefined) continue
-        switch (key) {
-          case 'space':
-            if (typeof value !== 'string' || value.length > 100) throw Error('筛选空间无效')
-            break
-          case 'categoryPrefix':
-            if (typeof value !== 'string' || value.length > 300) throw Error('筛选分类无效')
-            break
-          case 'type':
-            if (typeof value !== 'string' || !(KB_ENTRY_TYPES as readonly string[]).includes(value))
-              throw Error('筛选类型无效')
-            break
-          case 'tags':
-            if (
-              !Array.isArray(value) ||
-              value.length > 50 ||
-              !value.every((t) => typeof t === 'string' && t.length <= 100)
-            )
-              throw Error('筛选标签无效')
-            break
-          case 'dateFrom':
-          case 'dateTo':
-            if (
-              typeof value !== 'string' ||
-              value.trim().length === 0 ||
-              value.length > 64 ||
-              Number.isNaN(Date.parse(value.trim()))
-            )
-              throw Error('筛选日期无效')
-            break
-          case 'sourceType':
-            if (
-              value !== 'screenshot' &&
-              value !== 'clipboard' &&
-              value !== 'file' &&
-              value !== 'mcp'
-            )
-              throw Error('筛选来源无效')
-            break
-          case 'privacy':
-            if (value !== 'normal' && value !== 'private') throw Error('筛选隐私级别无效')
-            break
-          case 'excludePrivate':
-            if (typeof value !== 'boolean') throw Error('筛选隐私开关无效')
-            break
-          default:
-            throw Error('检索筛选字段无效')
-        }
-      }
+      validateKbSearchFilters(req.filters)
     }
   }
   if (channel === 'plugin:kb:update-config') {
@@ -437,6 +471,9 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
           if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1024 * 1024 * 1024)
             throw Error('大文件阈值无效')
           break
+        case 'fileIngestMode':
+          if (value !== 'link' && value !== 'copy') throw Error('文件收录模式无效')
+          break
         case 'aiEnabled':
         case 'contextMenuEnabled':
           if (typeof value !== 'boolean') throw Error('知识库开关配置无效')
@@ -451,8 +488,7 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Error('任务列表数量限制无效')
   }
   if (channel === 'plugin:kb:reprocess-entry' || channel === 'plugin:kb:open-entry') {
-    const relPath = args[0] as string
-    if (!relPath.trim() || relPath.length > 1024 || relPath.includes('\0')) throw Error('知识库条目路径无效')
+    validateKbRelPath(args[0])
     if (channel === 'plugin:kb:open-entry' && args[1] !== undefined) {
       const heading = args[1] as string
       if (heading.length > 260 || heading.includes('\0')) throw Error('条目标题锚点无效')
@@ -474,6 +510,231 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
       } else {
         throw Error('模型导入参数无效')
       }
+    }
+  }
+  if (channel === 'plugin:kb:ask') {
+    const req = args[0] as Record<string, unknown>
+    for (const key of Object.keys(req)) {
+      if (key !== 'requestId' && key !== 'sessionId' && key !== 'question' && key !== 'scope') {
+        throw Error('问答参数字段无效')
+      }
+    }
+    if (typeof req.question !== 'string' || !req.question.trim() || req.question.length > 4000) {
+      throw Error('提问内容无效')
+    }
+    if (req.requestId !== undefined && (typeof req.requestId !== 'string' || !KB_REQUEST_ID_RE.test(req.requestId))) {
+      throw Error('问答请求 ID 无效')
+    }
+    if (req.sessionId !== undefined && (typeof req.sessionId !== 'string' || !KB_CHAT_UUID_RE.test(req.sessionId))) {
+      throw Error('对话会话 ID 无效')
+    }
+    if (req.scope !== undefined) {
+      validateKbChatScope(req.scope)
+    }
+  }
+  if (channel === 'plugin:kb:cancel-ask') {
+    const requestId = args[0] as string
+    if (!KB_REQUEST_ID_RE.test(requestId)) throw Error('问答请求 ID 无效')
+  }
+  if (channel === 'plugin:kb:summarize-search') {
+    const req = args[0] as Record<string, unknown>
+    for (const key of Object.keys(req)) {
+      if (key !== 'requestId' && key !== 'query' && key !== 'hitPaths' && key !== 'filters') {
+        throw Error('搜索总结参数字段无效')
+      }
+    }
+    if (typeof req.query !== 'string' || !req.query.trim() || req.query.length > 2000) {
+      throw Error('搜索总结关键词无效')
+    }
+    if (req.requestId !== undefined && (typeof req.requestId !== 'string' || !KB_REQUEST_ID_RE.test(req.requestId))) {
+      throw Error('问答请求 ID 无效')
+    }
+    if (req.hitPaths !== undefined) {
+      if (!Array.isArray(req.hitPaths) || req.hitPaths.length > 100) {
+        throw Error('搜索命中路径列表无效')
+      }
+      for (const p of req.hitPaths) {
+        validateKbRelPath(p, '搜索命中路径无效')
+      }
+    }
+    if (req.filters !== undefined) {
+      validateKbSearchFilters(req.filters)
+    }
+  }
+  if (channel === 'plugin:kb:get-chat' || channel === 'plugin:kb:delete-chat') {
+    const sessionId = args[0] as string
+    if (!KB_CHAT_UUID_RE.test(sessionId)) throw Error('对话会话 ID 无效')
+  }
+  if (channel === 'plugin:kb:rename-chat') {
+    const sessionId = args[0] as string
+    const title = args[1] as string
+    if (!KB_CHAT_UUID_RE.test(sessionId)) throw Error('对话会话 ID 无效')
+    if (!title.trim() || title.length > 120 || title.includes('\0')) throw Error('对话标题无效')
+  }
+  if (channel === 'plugin:kb:promote-summary-chat') {
+    const input = args[0] as Record<string, unknown>
+    for (const key of Object.keys(input)) {
+      if (
+        key !== 'query' &&
+        key !== 'answer' &&
+        key !== 'citations' &&
+        key !== 'conflictHints' &&
+        key !== 'usage' &&
+        key !== 'model' &&
+        key !== 'scope'
+      ) {
+        throw Error('转存对话参数字段无效')
+      }
+    }
+    if (typeof input.query !== 'string' || !input.query.trim() || input.query.length > 2000) {
+      throw Error('转存对话查询词无效')
+    }
+    if (typeof input.answer !== 'string' || input.answer.length > 200_000) {
+      throw Error('转存对话回答内容无效')
+    }
+    if (!Array.isArray(input.citations) || input.citations.length > 50) {
+      throw Error('引用来源列表无效')
+    }
+    for (const cit of input.citations) {
+      if (!isPlainRecord(cit)) throw Error('引用来源项无效')
+      if (typeof cit.index !== 'number' || !Number.isInteger(cit.index) || cit.index < 1 || cit.index > 100) {
+        throw Error('引用编号无效')
+      }
+      validateKbRelPath(cit.path, '引用路径无效')
+      if (typeof cit.title !== 'string' || cit.title.length > 500) throw Error('引用标题无效')
+      if (typeof cit.space !== 'string' || cit.space.length > 100) throw Error('引用空间无效')
+      if (typeof cit.category !== 'string' || cit.category.length > 300) throw Error('引用分类无效')
+      if (cit.status !== 'active' && cit.status !== 'superseded') throw Error('引用状态无效')
+      if (typeof cit.capturedAt !== 'string' || cit.capturedAt.length > 64) throw Error('引用时间无效')
+      if (typeof cit.updatedAt !== 'string' || cit.updatedAt.length > 64) throw Error('引用更新时间无效')
+      if (cit.heading !== undefined && (typeof cit.heading !== 'string' || cit.heading.length > 300)) {
+        throw Error('引用小节标题无效')
+      }
+      if (cit.isImage !== undefined && typeof cit.isImage !== 'boolean') throw Error('引用图片标记无效')
+      if (
+        cit.imageDataUrl !== undefined &&
+        (typeof cit.imageDataUrl !== 'string' ||
+          cit.imageDataUrl.length > 2 * 1024 * 1024 ||
+          (cit.imageDataUrl.length > 0 && !cit.imageDataUrl.startsWith('data:image/')))
+      ) {
+        throw Error('引用图片预览无效')
+      }
+      if (cit.snippet !== undefined && (typeof cit.snippet !== 'string' || cit.snippet.length > 2000)) {
+        throw Error('引用片段无效')
+      }
+    }
+    if (input.conflictHints !== undefined) {
+      if (!Array.isArray(input.conflictHints) || input.conflictHints.length > 50) {
+        throw Error('冲突提示列表无效')
+      }
+      for (const hint of input.conflictHints) {
+        if (!isPlainRecord(hint)) throw Error('冲突提示项无效')
+        validateKbRelPath(hint.olderPath, '冲突旧条目路径无效')
+        validateKbRelPath(hint.newerPath, '冲突新条目路径无效')
+        if (
+          typeof hint.olderTitle !== 'string' ||
+          hint.olderTitle.length > 500 ||
+          typeof hint.newerTitle !== 'string' ||
+          hint.newerTitle.length > 500 ||
+          typeof hint.olderDate !== 'string' ||
+          hint.olderDate.length > 64 ||
+          typeof hint.newerDate !== 'string' ||
+          hint.newerDate.length > 64 ||
+          typeof hint.reason !== 'string' ||
+          hint.reason.length > 500
+        ) {
+          throw Error('冲突提示字段无效')
+        }
+      }
+    }
+    if (input.usage !== undefined) {
+      if (
+        !isPlainRecord(input.usage) ||
+        typeof input.usage.promptTokens !== 'number' ||
+        !Number.isFinite(input.usage.promptTokens) ||
+        input.usage.promptTokens < 0 ||
+        typeof input.usage.completionTokens !== 'number' ||
+        !Number.isFinite(input.usage.completionTokens) ||
+        input.usage.completionTokens < 0 ||
+        typeof input.usage.totalTokens !== 'number' ||
+        !Number.isFinite(input.usage.totalTokens) ||
+        input.usage.totalTokens < 0
+      ) {
+        throw Error('Token 用量参数无效')
+      }
+    }
+    if (input.model !== undefined && (typeof input.model !== 'string' || input.model.length > 200)) {
+      throw Error('模型名称无效')
+    }
+    if (input.scope !== undefined) {
+      validateKbChatScope(input.scope)
+    }
+  }
+  if (channel === 'plugin:kb:mark-superseded') {
+    validateKbRelPath(args[0], '旧条目路径无效')
+    validateKbRelPath(args[1], '新条目路径无效')
+  }
+  if (channel === 'plugin:kb:timeline' && args[0] !== undefined) {
+    const req = args[0] as Record<string, unknown>
+    for (const [key, value] of Object.entries(req)) {
+      if (value === undefined) continue
+      switch (key) {
+        case 'space':
+          if (typeof value !== 'string' || value.length > 100) throw Error('时间线空间筛选无效')
+          break
+        case 'type':
+          if (typeof value !== 'string' || !(KB_ENTRY_TYPES as readonly string[]).includes(value))
+            throw Error('时间线类型筛选无效')
+          break
+        case 'dateFrom':
+        case 'dateTo':
+          if (
+            typeof value !== 'string' ||
+            value.trim().length === 0 ||
+            value.length > 64 ||
+            Number.isNaN(Date.parse(value.trim()))
+          )
+            throw Error('时间线日期范围无效')
+          break
+        case 'excludePrivate':
+          if (typeof value !== 'boolean') throw Error('时间线隐私开关无效')
+          break
+        case 'limit':
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 500)
+            throw Error('时间线分页条数无效')
+          break
+        case 'offset':
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100_000)
+            throw Error('时间线分页偏移无效')
+          break
+        default:
+          throw Error('时间线查询字段无效')
+      }
+    }
+  }
+  if (
+    channel === 'plugin:kb:topic-evolution' ||
+    channel === 'plugin:kb:open-source-file' ||
+    channel === 'plugin:kb:reveal-source-file'
+  ) {
+    validateKbRelPath(args[0])
+  }
+  if (channel === 'plugin:kb:sync-source') {
+    validateKbRelPath(args[0])
+    if (args[1] !== undefined) {
+      validateKbSourceSyncOptions(args[1])
+    }
+  }
+  if (channel === 'plugin:kb:sync-sources-batch') {
+    const relPaths = args[0] as string[]
+    if (relPaths.length === 0 || relPaths.length > 200) {
+      throw Error('批量同步条目数量无效')
+    }
+    for (const p of relPaths) {
+      validateKbRelPath(p)
+    }
+    if (args[1] !== undefined) {
+      validateKbSourceSyncOptions(args[1])
     }
   }
 }

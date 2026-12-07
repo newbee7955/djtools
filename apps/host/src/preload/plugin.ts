@@ -577,6 +577,23 @@ const sdk: DoujiaoSDK = {
     downloadModel: () => ipcRenderer.invoke('plugin:kb:download-model'),
     cancelModelDownload: () => ipcRenderer.invoke('plugin:kb:cancel-model-download'),
     importModel: (options) => ipcRenderer.invoke('plugin:kb:import-model', options),
+    ask: (request) => ipcRenderer.invoke('plugin:kb:ask', request),
+    cancelAsk: (requestId) => ipcRenderer.invoke('plugin:kb:cancel-ask', requestId),
+    summarizeSearch: (request) => ipcRenderer.invoke('plugin:kb:summarize-search', request),
+    listChats: () => ipcRenderer.invoke('plugin:kb:list-chats'),
+    getChat: (sessionId) => ipcRenderer.invoke('plugin:kb:get-chat', sessionId),
+    renameChat: (sessionId, title) => ipcRenderer.invoke('plugin:kb:rename-chat', sessionId, title),
+    deleteChat: (sessionId) => ipcRenderer.invoke('plugin:kb:delete-chat', sessionId),
+    promoteSummaryToChat: (input) => ipcRenderer.invoke('plugin:kb:promote-summary-chat', input),
+    markSuperseded: (oldPath, newPath) => ipcRenderer.invoke('plugin:kb:mark-superseded', oldPath, newPath),
+    getTimeline: (request) => ipcRenderer.invoke('plugin:kb:timeline', request),
+    getTopicEvolution: (relativePath) => ipcRenderer.invoke('plugin:kb:topic-evolution', relativePath),
+    listSourceStatuses: () => ipcRenderer.invoke('plugin:kb:list-source-statuses'),
+    syncSourceEntry: (relativePath, options) => ipcRenderer.invoke('plugin:kb:sync-source', relativePath, options),
+    syncSourceEntriesBatch: (relativePaths, options) =>
+      ipcRenderer.invoke('plugin:kb:sync-sources-batch', relativePaths, options),
+    openSourceFile: (relativePath) => ipcRenderer.invoke('plugin:kb:open-source-file', relativePath),
+    revealSourceFile: (relativePath) => ipcRenderer.invoke('plugin:kb:reveal-source-file', relativePath),
     onProgress: (callback: (event: KbProgressEvent) => void) => {
       const handler = (_: any, event: KbProgressEvent) => {
         try {

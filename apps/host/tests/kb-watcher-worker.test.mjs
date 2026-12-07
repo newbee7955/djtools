@@ -601,6 +601,49 @@ test('KbWorkerRuntime and KbWorkerClientCore integrate over parentPort RPC with 
     const resumedStatus = await client.getStatus()
     assert.equal(resumedStatus.docCount, 2)
     assert.equal(resumedStatus.modelReady, true)
+
+    // listDocuments RPC returns all indexed documents
+    const docs = await client.listDocuments()
+    assert.equal(docs.length, 2)
+    assert.ok(docs.some((d) => d.path === '开发/worker-doc.md'))
+    assert.ok(docs.some((d) => d.path === '开发/second.md'))
+
+    // Enqueue a multi-section entry and verify getAdjacentChunks RPC fetches exact non-summary neighbor chunks
+    writeFileSync(
+      join(rootDir, '开发', 'multi-section.md'),
+      makeMd({
+        title: '多段上下文测试',
+        space: '开发',
+        summary: '用于验证相邻块查询 RPC 的摘要',
+        sections: [
+          { heading: '第一节', body: '第一节背景铺垫内容。' },
+          { heading: '第二节', body: '第二节核心锚点关键词 ALPHA_ANCHOR。' },
+          { heading: '第三节', body: '第三节后续结论内容。' }
+        ]
+      }),
+      'utf8'
+    )
+    await client.enqueueFile('开发/multi-section.md', 'ingest')
+    const anchorSearch = await client.search({ query: 'ALPHA_ANCHOR' })
+    const anchorHit = anchorSearch.hits.find((h) => h.path === '开发/multi-section.md')
+    assert.ok(anchorHit, 'expected multi-section.md in search hits')
+    assert.equal(anchorSearch.hits[0]?.path, '开发/multi-section.md')
+    const anchorSnippet = anchorHit.snippets.find((s) => s.text.includes('ALPHA_ANCHOR'))
+    assert.ok(anchorSnippet, 'expected snippet matching ALPHA_ANCHOR')
+
+    const adjChunks = await client.getAdjacentChunks([
+      { docId: anchorHit.docId, ords: [0, anchorSnippet.ord - 1, anchorSnippet.ord + 1] }
+    ])
+    // Summary chunk (ord 0, isSummary = true) must be excluded; neighboring body chunks must be returned
+    assert.equal(adjChunks.some((c) => c.isSummary), false)
+    assert.ok(adjChunks.some((c) => c.text.includes('第一节背景铺垫内容')))
+    assert.ok(adjChunks.some((c) => c.text.includes('第三节后续结论内容')))
+
+    // Empty pairs short-circuits cleanly to []
+    assert.deepEqual(await client.getAdjacentChunks([]), [])
+    // All 3 docs are visible in listDocuments
+    const allDocs = await client.listDocuments()
+    assert.equal(allDocs.length, 3)
   } finally {
     await client.dispose()
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -799,6 +842,53 @@ test('KbIndexCoordinator preserves non-fatal embedding lastError and batches loa
     assert.match(st.error ?? '', /remote 429 rate limited/)
   } finally {
     await coordinator.stop()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbWorkerRuntime validates get-adjacent-chunks RPC pairs strictly', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-worker-adj-validate-'))
+  const port = new EventEmitter()
+  const replies = new Map()
+  port.postMessage = (msg) => {
+    if (msg && typeof msg.id === 'string') {
+      replies.set(msg.id, msg)
+    }
+  }
+  new KbWorkerRuntime(port)
+
+  const rpc = async (id, method, params) => {
+    port.emit('message', { data: { id, method, params } })
+    const deadline = Date.now() + 1000
+    while (Date.now() < deadline) {
+      if (replies.has(id)) return replies.get(id)
+      await delay(5)
+    }
+    throw new Error(`RPC ${id} timed out`)
+  }
+
+  try {
+    const initResp = await rpc('init-1', 'init', { rootDir, embeddingMode: 'none' })
+    assert.equal(initResp.ok, true)
+
+    const badNotArray = await rpc('adj-1', 'get-adjacent-chunks', { pairs: 'bad' })
+    assert.equal(badNotArray.ok, false)
+
+    const badDocId = await rpc('adj-2', 'get-adjacent-chunks', { pairs: [{ docId: 0, ords: [1] }] })
+    assert.equal(badDocId.ok, false)
+
+    const badOrds = await rpc('adj-3', 'get-adjacent-chunks', { pairs: [{ docId: 1, ords: [-1] }] })
+    assert.equal(badOrds.ok, false)
+
+    const goodEmpty = await rpc('adj-4', 'get-adjacent-chunks', { pairs: [] })
+    assert.equal(goodEmpty.ok, true)
+    assert.deepEqual(goodEmpty.result, [])
+
+    const listResp = await rpc('list-1', 'list-docs')
+    assert.equal(listResp.ok, true)
+    assert.deepEqual(listResp.result, [])
+  } finally {
+    await rpc('shutdown-1', 'shutdown')
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
 })

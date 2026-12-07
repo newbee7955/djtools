@@ -26,7 +26,23 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:download-model',
   'plugin:kb:cancel-model-download',
   'plugin:kb:import-model',
-  'plugin:kb:ingest-file'
+  'plugin:kb:ingest-file',
+  'plugin:kb:ask',
+  'plugin:kb:cancel-ask',
+  'plugin:kb:summarize-search',
+  'plugin:kb:list-chats',
+  'plugin:kb:get-chat',
+  'plugin:kb:rename-chat',
+  'plugin:kb:delete-chat',
+  'plugin:kb:promote-summary-chat',
+  'plugin:kb:mark-superseded',
+  'plugin:kb:timeline',
+  'plugin:kb:topic-evolution',
+  'plugin:kb:list-source-statuses',
+  'plugin:kb:sync-source',
+  'plugin:kb:sync-sources-batch',
+  'plugin:kb:open-source-file',
+  'plugin:kb:reveal-source-file'
 ]
 
 const KB_INGEST_CHANNELS = ['plugin:kb:ingest-text', 'plugin:kb:ingest-image']
@@ -219,10 +235,14 @@ test('management and entry channels reject malformed arguments, non-string paths
         spaces: [{ name: '开发', defaultPrivacy: 'normal' }],
         aiEnabled: true,
         contextMenuEnabled: false,
-        maxAttachmentBytes: 20 * 1024 * 1024
+        maxAttachmentBytes: 20 * 1024 * 1024,
+        fileIngestMode: 'link'
       }
     ])
   )
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:update-config', [{ fileIngestMode: 'copy' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ fileIngestMode: 'symlink' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ fileIngestMode: 123 }]))
   assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ rootDir: 'C:\\hijack' }]))
   assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ consentedCloudModels: ['evil'] }]))
   assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ unknownField: true }]))
@@ -237,6 +257,152 @@ test('management and entry channels reject malformed arguments, non-string paths
   assert.throws(() => validatePluginArguments('plugin:kb:import-model', [{ mode: 'tarball' }]))
 })
 
+test('M5 RAG, chat, relations, timeline, and source-sync channels validate arguments strictly', () => {
+  const validUuid = '123e4567-e89b-12d3-a456-426614174000'
+
+  // Zero-arg M5 channels
+  for (const ch of ['plugin:kb:list-chats', 'plugin:kb:list-source-statuses']) {
+    assert.doesNotThrow(() => validatePluginArguments(ch, []), ch)
+    assert.throws(() => validatePluginArguments(ch, ['extra']), ch)
+  }
+
+  // plugin:kb:ask
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:ask', [
+      {
+        requestId: 'req_abc-1234',
+        sessionId: validUuid,
+        question: 'React 并发更新如何取消？',
+        scope: { space: '开发', categoryPrefix: '前端/React' }
+      }
+    ])
+  )
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:ask', [{ question: '简单提问' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: '   ' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: 123 }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: 'ok', requestId: '../bad' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: 'ok', requestId: 'ab' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: 'ok', sessionId: 'not-a-uuid' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: 'ok', scope: { unknown: 'x' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:ask', [{ question: 'ok', extraField: true }]))
+
+  // plugin:kb:cancel-ask
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:cancel-ask', ['req_abc-1234']))
+  assert.throws(() => validatePluginArguments('plugin:kb:cancel-ask', ['']))
+  assert.throws(() => validatePluginArguments('plugin:kb:cancel-ask', ['../bad']))
+  assert.throws(() => validatePluginArguments('plugin:kb:cancel-ask', [1234]))
+
+  // plugin:kb:summarize-search
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:summarize-search', [
+      {
+        requestId: 'sum_001',
+        query: 'SQLite FTS5',
+        hitPaths: ['开发/sqlite.md'],
+        filters: { space: '开发', excludePrivate: true }
+      }
+    ])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:summarize-search', [{ query: '' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:summarize-search', [{ query: 'ok', requestId: '!!bad!!' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:summarize-search', [{ query: 'ok', hitPaths: [123] }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:summarize-search', [{ query: 'ok', filters: { bad: 1 } }]))
+
+  // plugin:kb:get-chat, delete-chat, rename-chat
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:get-chat', [validUuid]))
+  assert.throws(() => validatePluginArguments('plugin:kb:get-chat', ['../secret']))
+  assert.throws(() => validatePluginArguments('plugin:kb:get-chat', [123]))
+
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:delete-chat', [validUuid]))
+  assert.throws(() => validatePluginArguments('plugin:kb:delete-chat', ['invalid-id']))
+
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:rename-chat', [validUuid, '新的对话标题']))
+  assert.throws(() => validatePluginArguments('plugin:kb:rename-chat', ['bad-id', '标题']))
+  assert.throws(() => validatePluginArguments('plugin:kb:rename-chat', [validUuid, '   ']))
+  assert.throws(() => validatePluginArguments('plugin:kb:rename-chat', [validUuid, 123]))
+
+  // plugin:kb:promote-summary-chat
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:promote-summary-chat', [
+      {
+        query: 'RAG 架构',
+        answer: '基于本地 SQLite 混合检索 [1]。',
+        citations: [
+          {
+            index: 1,
+            path: '开发/rag.md',
+            title: 'RAG 设计',
+            space: '开发',
+            category: 'AI',
+            status: 'active',
+            capturedAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-02T00:00:00.000Z'
+          }
+        ],
+        usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+        model: 'gpt-4o-mini',
+        scope: { space: '开发' }
+      }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:promote-summary-chat', [{ query: '', answer: 'a', citations: [] }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:promote-summary-chat', [{ query: 'q', answer: 'a', citations: 'bad' }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:promote-summary-chat', [
+      { query: 'q', answer: 'a', citations: [{ index: 0, path: 'a.md' }] }
+    ])
+  )
+
+  // plugin:kb:mark-superseded
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:mark-superseded', ['开发/old.md', '开发/new.md']))
+  assert.throws(() => validatePluginArguments('plugin:kb:mark-superseded', ['', '开发/new.md']))
+  assert.throws(() => validatePluginArguments('plugin:kb:mark-superseded', ['开发/old.md', 42]))
+  assert.throws(() => validatePluginArguments('plugin:kb:mark-superseded', ['开发/old.md']))
+
+  // plugin:kb:timeline
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:timeline', []))
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:timeline', [
+      { space: '开发', type: 'knowledge', dateFrom: '2026-01-01', dateTo: '2026-12-31', excludePrivate: true, limit: 50, offset: 0 }
+    ])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ limit: 0 }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ offset: -1 }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ type: 'unknown' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ extra: true }]))
+
+  // plugin:kb:topic-evolution, open-source-file, reveal-source-file
+  for (const ch of ['plugin:kb:topic-evolution', 'plugin:kb:open-source-file', 'plugin:kb:reveal-source-file']) {
+    assert.doesNotThrow(() => validatePluginArguments(ch, ['开发/note.md']), ch)
+    assert.throws(() => validatePluginArguments(ch, ['']), ch)
+    assert.throws(() => validatePluginArguments(ch, ['   ']), ch)
+    assert.throws(() => validatePluginArguments(ch, [123]), ch)
+    assert.throws(() => validatePluginArguments(ch, ['a\0b.md']), ch)
+  }
+
+  // plugin:kb:sync-source & sync-sources-batch
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:sync-source', ['开发/file.md']))
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:sync-source', ['开发/file.md', { reprocessAi: true }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:sync-source', [123]))
+  assert.throws(() => validatePluginArguments('plugin:kb:sync-source', ['开发/file.md', { reprocessAi: 'yes' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:sync-source', ['开发/file.md', { badKey: true }]))
+
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:sync-sources-batch', [['开发/a.md', '开发/b.md']]))
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:sync-sources-batch', [['开发/a.md'], { reprocessAi: false }])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:sync-sources-batch', [[]]))
+  assert.throws(() => validatePluginArguments('plugin:kb:sync-sources-batch', [['   ']]))
+  assert.throws(() => validatePluginArguments('plugin:kb:sync-sources-batch', ['开发/a.md']))
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:sync-sources-batch', [['开发/a.md'], { reprocessAi: 1 }])
+  )
+})
+
 test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered in policy', async () => {
   const [bridgeSrc, preloadSrc] = await Promise.all([
     readFile(new URL('../src/main/ipc/bridge.ts', import.meta.url), 'utf8'),
@@ -244,9 +410,11 @@ test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered
   ])
 
   const bridgeChannels = [...bridgeSrc.matchAll(/handle\(\s*'(plugin:kb:[^']+)'/g)].map((m) => m[1])
-  assert.ok(bridgeChannels.length >= 21, `expected >= 21 kb channels in bridge.ts, got ${bridgeChannels.length}`)
+  assert.ok(bridgeChannels.length >= 37, `expected >= 37 kb channels in bridge.ts, got ${bridgeChannels.length}`)
 
+  const allKnown = new Set([...KB_MANAGEMENT_CHANNELS, ...KB_INGEST_CHANNELS])
   for (const ch of bridgeChannels) {
+    assert.ok(allKnown.has(ch), `bridge channel ${ch} must be listed in KB_MANAGEMENT_CHANNELS or KB_INGEST_CHANNELS`)
     assert.ok(requiredCapabilities(ch).length > 0, `missing capability policy for ${ch}`)
     assert.ok(preloadSrc.includes(`'${ch}'`), `missing preload invocation for ${ch}`)
   }

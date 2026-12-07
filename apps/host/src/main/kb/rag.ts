@@ -10,12 +10,14 @@ import type {
   KbChatScope,
   KbChatSession,
   KbChatTokenUsage,
+  KbPromoteSummaryInput,
   KbRagStreamEvent,
   KbSearchHit,
   KbSearchRequest,
   KbSearchResponse,
   KbSearchSnippet,
-  KbSummarizeSearchRequest
+  KbSummarizeSearchRequest,
+  KbSummarizeSearchResult
 } from '../../shared/kb.ts'
 import type { AiChatMessage, AiChatRequest, AiChatResult } from '../ai/openai-compat.ts'
 import { workspaceChild } from '../services/workspace-path.ts'
@@ -86,17 +88,10 @@ export interface RagSummarizeDeps {
   tokenBudget?: number
 }
 
+export type { KbPromoteSummaryInput, KbSummarizeSearchResult }
+
 export type KbSummarizeSearchInput = KbSummarizeSearchRequest & {
   hits?: KbSearchHit[]
-}
-
-export interface KbSummarizeSearchResult {
-  requestId: string
-  answer: string
-  citations: KbChatCitation[]
-  conflictHints: KbChatConflictHint[]
-  usage?: KbChatTokenUsage
-  model?: string
 }
 
 export interface RagContextBuildResult {
@@ -1329,15 +1324,7 @@ export async function summarizeSearchResultsStream(
  */
 export async function promoteSummaryToChat(
   chatStore: KbChatStore,
-  input: {
-    query: string
-    answer: string
-    citations: KbChatCitation[]
-    conflictHints?: KbChatConflictHint[]
-    usage?: KbChatTokenUsage
-    model?: string
-    scope?: KbChatScope
-  }
+  input: KbPromoteSummaryInput
 ): Promise<KbChatSession> {
   const query = String(input.query ?? '').trim() || '搜索结果总结'
   const answer = String(input.answer ?? '').trim()

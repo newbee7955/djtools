@@ -1,7 +1,7 @@
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'
 import type { KbSearchResponse } from './worker/search.ts'
-import type { KbDocumentRecord } from './worker/store.ts'
+import type { KbChunkRecord, KbDocumentRecord } from './worker/store.ts'
 import type {
   KbCoordinatorSearchParams,
   KbIndexProgress,
@@ -104,6 +104,16 @@ export class KbWorkerClient {
   /** Query indexed documents with `ai_status === 'pending'` from `kb-worker`. */
   public listPendingDocuments(limit = 500): Promise<KbDocumentRecord[]> {
     return this.core.listPendingDocuments(limit)
+  }
+
+  /** Fetch non-summary chunks by `(docId, ords)` pairs from `kb-worker`. */
+  public getAdjacentChunks(pairs: Array<{ docId: number; ords: number[] }>): Promise<KbChunkRecord[]> {
+    return this.core.getAdjacentChunks(pairs)
+  }
+
+  /** List all indexed documents from `kb-worker`. */
+  public listDocuments(): Promise<KbDocumentRecord[]> {
+    return this.core.listDocuments()
   }
 
   /** Reload embedding model configuration inside `kb-worker`. */

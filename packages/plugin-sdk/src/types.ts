@@ -1085,6 +1085,7 @@ export type KbPrivacy = 'normal' | 'private';
 export type KbEntryStatus = 'active' | 'superseded';
 export type KbAiStatus = 'done' | 'pending' | 'skipped';
 export type KbSourceType = 'screenshot' | 'clipboard' | 'file' | 'mcp';
+export type KbFileIngestMode = 'link' | 'copy';
 
 export interface KbSpaceConfig {
   name: string;
@@ -1096,6 +1097,8 @@ export interface KbSourceMeta {
   name?: string;
   path?: string;
   size?: number;
+  mtime?: number;
+  mode?: KbFileIngestMode;
   sha256: string;
 }
 
@@ -1111,6 +1114,7 @@ export interface KbConfig {
   clipboardShortcut: string;
   screenshotShortcut: string;
   maxAttachmentBytes: number;
+  fileIngestMode: KbFileIngestMode;
   aiEnabled: boolean;
   contextMenuEnabled: boolean;
   consentedCloudModels: string[];
@@ -1141,6 +1145,268 @@ export type KbJobState =
   | 'canceled'
   | 'reverted';
 
+export type KbRelationKind = 'duplicate' | 'supplement' | 'update' | 'conflict' | 'unrelated';
+
+export interface KbRelationAssessment {
+  targetPath: string;
+  targetTitle: string;
+  relation: KbRelationKind;
+  reason: string;
+  similarity?: number;
+}
+
+export interface KbRelationUndoSnapshot {
+  relativePath: string;
+  previousStatus: KbEntryStatus;
+  previousSupersededBy: string | null;
+  previousRelated: string[];
+  previousSupersedes: string[];
+  previousUpdatedAt: string;
+  previousBody?: string;
+  previousContentHash?: string;
+}
+
+export interface KbSupersedeResult {
+  oldPath: string;
+  newPath: string;
+  updated: boolean;
+}
+
+export type KbSourceSyncState = 'synced' | 'modified' | 'missing';
+
+export interface KbSourceEntryStatus {
+  relativePath: string;
+  title: string;
+  space: string;
+  category: string;
+  sourcePath: string;
+  sourceName: string;
+  sourceMode: KbFileIngestMode;
+  state: KbSourceSyncState;
+  recordedMtime?: number;
+  currentMtime?: number;
+  recordedSize?: number;
+  currentSize?: number;
+  privacy: KbPrivacy;
+  updatedAt: string;
+}
+
+export interface KbSourceSyncOptions {
+  reprocessAi?: boolean;
+}
+
+export interface KbSourceSyncResult {
+  relativePath: string;
+  updated: boolean;
+  state: KbSourceSyncState;
+  aiReprocessed?: boolean;
+  error?: string;
+}
+
+export interface KbChatScope {
+  space?: string;
+  categoryPrefix?: string;
+}
+
+export interface KbChatCitation {
+  index: number;
+  path: string;
+  title: string;
+  space: string;
+  category: string;
+  heading?: string;
+  status: KbEntryStatus;
+  capturedAt: string;
+  updatedAt: string;
+  isImage?: boolean;
+  imageDataUrl?: string;
+  snippet?: string;
+}
+
+export interface KbChatConflictHint {
+  olderPath: string;
+  olderTitle: string;
+  olderDate: string;
+  newerPath: string;
+  newerTitle: string;
+  newerDate: string;
+  reason: string;
+}
+
+export interface KbChatTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface KbChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  citations?: KbChatCitation[];
+  conflictHints?: KbChatConflictHint[];
+  usage?: KbChatTokenUsage;
+  model?: string;
+  rewrittenQuery?: string;
+  noMatch?: boolean;
+}
+
+export interface KbChatSession {
+  id: string;
+  title: string;
+  scope?: KbChatScope;
+  createdAt: string;
+  updatedAt: string;
+  messages: KbChatMessage[];
+}
+
+export interface KbChatSessionSummary {
+  id: string;
+  title: string;
+  scope?: KbChatScope;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KbAskRequest {
+  requestId?: string;
+  sessionId?: string;
+  question: string;
+  scope?: KbChatScope;
+}
+
+export interface KbSummarizeSearchRequest {
+  requestId?: string;
+  query: string;
+  hitPaths?: string[];
+  filters?: KbSearchFilters;
+}
+
+export interface KbAskResult {
+  requestId: string;
+  sessionId?: string;
+  message: KbChatMessage;
+  session?: KbChatSession;
+}
+
+export interface KbCancelAskResult {
+  canceled: boolean;
+}
+
+export interface KbSummarizeSearchResult {
+  requestId: string;
+  answer: string;
+  citations: KbChatCitation[];
+  conflictHints: KbChatConflictHint[];
+  usage?: KbChatTokenUsage;
+  model?: string;
+}
+
+export interface KbPromoteSummaryInput {
+  query: string;
+  answer: string;
+  citations: KbChatCitation[];
+  conflictHints?: KbChatConflictHint[];
+  usage?: KbChatTokenUsage;
+  model?: string;
+  scope?: KbChatScope;
+}
+
+export type KbRagStreamEvent =
+  | {
+      kind: 'start';
+      requestId: string;
+      sessionId?: string;
+      mode: 'ask' | 'summarize';
+      rewrittenQuery?: string;
+    }
+  | {
+      kind: 'delta';
+      requestId: string;
+      sessionId?: string;
+      delta: string;
+    }
+  | {
+      kind: 'done';
+      requestId: string;
+      sessionId?: string;
+      message: KbChatMessage;
+    }
+  | {
+      kind: 'error';
+      requestId: string;
+      sessionId?: string;
+      error: string;
+      aborted?: boolean;
+    };
+
+export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded';
+
+export interface KbTimelineEvent {
+  id: string;
+  kind: KbTimelineEventKind;
+  timestamp: string;
+  date: string;
+  path: string;
+  title: string;
+  space: string;
+  category: string;
+  type: KbEntryType;
+  privacy: KbPrivacy;
+  status: KbEntryStatus;
+  relatedPath?: string;
+  relatedTitle?: string;
+  summary?: string;
+}
+
+export interface KbTimelineDayGroup {
+  date: string;
+  events: KbTimelineEvent[];
+}
+
+export interface KbTimelineRequest {
+  space?: string;
+  type?: KbEntryType;
+  dateFrom?: string;
+  dateTo?: string;
+  excludePrivate?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface KbTimelineResponse {
+  groups: KbTimelineDayGroup[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface KbTopicEvolutionNode {
+  path: string;
+  title: string;
+  space: string;
+  category: string;
+  type: KbEntryType;
+  status: KbEntryStatus;
+  privacy: KbPrivacy;
+  capturedAt: string;
+  updatedAt: string;
+  isAnchor: boolean;
+}
+
+export interface KbTopicEvolutionEdge {
+  from: string;
+  to: string;
+  relation: 'supersedes' | 'related';
+}
+
+export interface KbTopicEvolutionResponse {
+  anchorPath: string;
+  nodes: KbTopicEvolutionNode[];
+  edges: KbTopicEvolutionEdge[];
+}
+
 export interface KbJobRecord {
   id: string;
   state: KbJobState;
@@ -1148,6 +1414,8 @@ export interface KbJobRecord {
   sourceName?: string;
   sourcePath?: string;
   sourceSize?: number;
+  sourceMtime?: number;
+  fileIngestMode?: KbFileIngestMode;
   isImage: boolean;
   mimeType?: string;
   contentSha256?: string;
@@ -1158,7 +1426,9 @@ export interface KbJobRecord {
   classification?: KbClassifyResult;
   privacy: KbPrivacy;
   writtenPath?: string;
+  mergedIntoPath?: string;
   attachmentPath?: string;
+  relationSnapshots?: KbRelationUndoSnapshot[];
   writtenAt?: number;
   retryCount: number;
   nextRetryAt?: number;
@@ -1206,7 +1476,11 @@ export interface KbSearchHit {
   privacy: KbPrivacy;
   status: KbEntryStatus;
   supersededBy: string | null;
+  supersededByTitle?: string;
   sourceType: KbSourceType;
+  sourcePath?: string;
+  sourceMode?: KbFileIngestMode;
+  sourceSyncState?: KbSourceSyncState;
   capturedAt: string;
   updatedAt: string;
   score: number;
@@ -1279,7 +1553,8 @@ export interface KbStatusResponse {
 
 export type KbProgressEvent =
   | { type: 'index'; status: KbIndexStatus }
-  | { type: 'model'; status: KbModelStatus };
+  | { type: 'model'; status: KbModelStatus }
+  | { type: 'rag'; event: KbRagStreamEvent };
 
 export interface KbReprocessResult {
   updated: boolean;
@@ -1291,7 +1566,13 @@ export interface KbReprocessResult {
 export type KbConfigPatch = Partial<
   Pick<
     KbConfig,
-    'spaces' | 'clipboardShortcut' | 'screenshotShortcut' | 'maxAttachmentBytes' | 'aiEnabled' | 'contextMenuEnabled'
+    | 'spaces'
+    | 'clipboardShortcut'
+    | 'screenshotShortcut'
+    | 'maxAttachmentBytes'
+    | 'fileIngestMode'
+    | 'aiEnabled'
+    | 'contextMenuEnabled'
   >
 >;
 
@@ -1350,6 +1631,22 @@ export interface KbPluginApi {
   downloadModel(): Promise<KbModelStatus>;
   cancelModelDownload(): Promise<void>;
   importModel(options?: KbModelImportOptions): Promise<KbModelImportResult>;
+  ask(request: KbAskRequest): Promise<KbAskResult>;
+  cancelAsk(requestId: string): Promise<KbCancelAskResult>;
+  summarizeSearch(request: KbSummarizeSearchRequest): Promise<KbSummarizeSearchResult>;
+  listChats(): Promise<KbChatSessionSummary[]>;
+  getChat(sessionId: string): Promise<KbChatSession | null>;
+  renameChat(sessionId: string, title: string): Promise<KbChatSession>;
+  deleteChat(sessionId: string): Promise<boolean>;
+  promoteSummaryToChat(input: KbPromoteSummaryInput): Promise<KbChatSession>;
+  markSuperseded(oldPath: string, newPath: string): Promise<KbSupersedeResult>;
+  getTimeline(request?: KbTimelineRequest): Promise<KbTimelineResponse>;
+  getTopicEvolution(relativePath: string): Promise<KbTopicEvolutionResponse>;
+  listSourceStatuses(): Promise<KbSourceEntryStatus[]>;
+  syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult>;
+  syncSourceEntriesBatch(relativePaths: string[], options?: KbSourceSyncOptions): Promise<KbSourceSyncResult[]>;
+  openSourceFile(relativePath: string): Promise<void>;
+  revealSourceFile(relativePath: string): Promise<void>;
   onProgress(callback: (event: KbProgressEvent) => void): () => void;
 }
 

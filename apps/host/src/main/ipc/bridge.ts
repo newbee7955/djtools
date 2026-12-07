@@ -1195,5 +1195,85 @@ export function registerPluginIpcBridge(): void {
     }
   )
 
+  handle('plugin:kb:ask', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().ask(request)
+  })
+
+  handle('plugin:kb:cancel-ask', async (_event, requestId: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().cancelAsk(requestId)
+  })
+
+  handle('plugin:kb:summarize-search', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().summarizeSearch(request)
+  })
+
+  handle('plugin:kb:list-chats', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listChats()
+  })
+
+  handle('plugin:kb:get-chat', async (_event, sessionId: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getChat(sessionId)
+  })
+
+  handle('plugin:kb:rename-chat', async (_event, sessionId: string, title: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().renameChat(sessionId, title)
+  })
+
+  handle('plugin:kb:delete-chat', async (_event, sessionId: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().deleteChat(sessionId)
+  })
+
+  handle('plugin:kb:promote-summary-chat', async (_event, input) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().promoteSummaryToChat(input)
+  })
+
+  handle('plugin:kb:mark-superseded', async (_event, oldPath: string, newPath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().markSuperseded(oldPath, newPath)
+  })
+
+  handle('plugin:kb:timeline', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getTimeline(request)
+  })
+
+  handle('plugin:kb:topic-evolution', async (_event, relativePath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getTopicEvolution(relativePath)
+  })
+
+  handle('plugin:kb:list-source-statuses', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listSourceStatuses()
+  })
+
+  handle('plugin:kb:sync-source', async (_event, relativePath: string, options) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().syncSourceEntry(relativePath, options)
+  })
+
+  handle('plugin:kb:sync-sources-batch', async (_event, relativePaths: string[], options) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().syncSourceEntriesBatch(relativePaths, options)
+  })
+
+  handle('plugin:kb:open-source-file', async (_event, relativePath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    await KbService.getInstance().openSourceFile(relativePath)
+  })
+
+  handle('plugin:kb:reveal-source-file', async (_event, relativePath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    await KbService.getInstance().revealSourceFile(relativePath)
+  })
+
   registerDiskCleanerIpc()
 }

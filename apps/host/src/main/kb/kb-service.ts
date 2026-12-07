@@ -1,12 +1,20 @@
 import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, shell } from 'electron'
 import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import {
+  type KbAskRequest,
+  type KbAskResult,
+  type KbCancelAskResult,
+  type KbChatSession,
+  type KbChatSessionSummary,
   type KbConfig,
   type KbConfigPatch,
   type KbDirectorySelectionResult,
+  type KbFileIngestMode,
   type KbIndexStatus,
   type KbIngestResult,
   type KbJobRecord,
@@ -17,12 +25,24 @@ import {
   type KbPendingEntry,
   type KbPrivacy,
   type KbProgressEvent,
+  type KbPromoteSummaryInput,
   type KbReprocessResult,
+  type KbSearchHit,
   type KbSearchRequest,
   type KbSearchResponse,
+  type KbSourceEntryStatus,
+  type KbSourceSyncOptions,
+  type KbSourceSyncResult,
+  type KbSourceSyncState,
   type KbSourceType,
   type KbSpaceConfig,
-  type KbStatusResponse
+  type KbStatusResponse,
+  type KbSummarizeSearchRequest,
+  type KbSummarizeSearchResult,
+  type KbSupersedeResult,
+  type KbTimelineRequest,
+  type KbTimelineResponse,
+  type KbTopicEvolutionResponse
 } from '../../shared/kb.ts'
 import { AiService } from '../ai/ai-service.ts'
 import type { AiServiceCore } from '../ai/ai-service-core.ts'
@@ -33,19 +53,68 @@ import { workspaceChild } from '../services/workspace-path.ts'
 import { WorkspaceService } from '../services/workspace-service.ts'
 import { CardWindowManager } from './card-window.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from './capture-core.ts'
+import { KbChatStore } from './chat-store.ts'
 import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from './embedding-models.ts'
+import { normalizeParsedFrontMatter, parseEntryMarkdown } from './entry-writer.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
 import { KbJobManager } from './jobs.ts'
 import { initKbDirectory, KbConfigStore, validateSpaces } from './kb-config.ts'
 import { KbIngestPipeline } from './kb-ingest-pipeline.ts'
 import { collectPendingEntries } from './pending-entries.ts'
+import {
+  askKnowledgeBaseStream,
+  promoteSummaryToChat,
+  summarizeSearchResultsStream,
+  type RagAiClient
+} from './rag.ts'
+import { markEntrySuperseded } from './relations.ts'
 import { syncContextMenuRegistry } from './shell-menu-core.ts'
+import {
+  scanSourceSyncStatuses,
+  syncSourceEntriesBatch,
+  syncSourceEntry,
+  type KbSourceSyncDeps
+} from './source-sync.ts'
+import { buildGlobalTimeline, buildTopicEvolution } from './timeline.ts'
 import { KbWorkerClient, type KbEmbeddingMode, type KbReloadModelParams } from './worker-client.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_DATA_URL_LENGTH = 48 * 1024 * 1024
 const CONSENT_DECLINE_COOLDOWN_MS = 10_000
 const BATCH_INGEST_CONCURRENCY = 3
+const MAX_ENTRY_PROBE_BYTES = 10 * 1024 * 1024
+const SEARCH_QUICK_HASH_MAX_BYTES = 2 * 1024 * 1024
+
+async function computeFileSha256Stream(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', reject)
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+function normalizeRelEntryPath(relativePath: string): string {
+  return typeof relativePath === 'string' ? relativePath.replace(/\\/g, '/').replace(/^\/+/, '').trim() : ''
+}
+
+function assertSafeKbEntryPath(rootDir: string, relativePath: string): { cleanRel: string; entryAbs: string } {
+  const cleanRel = normalizeRelEntryPath(relativePath)
+  if (!cleanRel) {
+    throw new Error('知识库条目路径无效')
+  }
+  const parts = cleanRel.split('/').filter(Boolean)
+  if (
+    parts.length === 0 ||
+    parts.some((seg) => seg === '.' || seg === '..' || seg.startsWith('.')) ||
+    /^assets$/i.test(parts[0])
+  ) {
+    throw new Error('不允许访问内部目录或附件目录')
+  }
+  const entryAbs = workspaceChild(rootDir, cleanRel, false)
+  return { cleanRel, entryAbs }
+}
 
 function getDefaultKbRootDir(): string {
   try {
@@ -206,6 +275,7 @@ export class KbService {
   private mainWindow: BrowserWindow | null = null
   private aiCore: AiServiceCore | null = null
   private jobManager: KbJobManager | null = null
+  private chatStore: KbChatStore | null = null
   private pipeline: KbIngestPipeline | null = null
   private workerClient: KbWorkerClient | null = null
   private unsubscribeWorkerProgress: (() => void) | null = null
@@ -221,6 +291,7 @@ export class KbService {
   private dirSwitchLock: Promise<unknown> = Promise.resolve()
   private recentConsentDeclines = new Map<string, number>()
   private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
+  private readonly activeRagRequests = new Map<string, AbortController>()
   private activeEmbeddingKey: string | null = null
   private workerEpoch = 0
   private workerStartPromise: Promise<void> | null = null
@@ -410,6 +481,7 @@ export class KbService {
     this.jobManager = new KbJobManager(cfg.rootDir, {
       trashItem: (absPath) => shell.trashItem(absPath)
     })
+    this.chatStore = new KbChatStore(cfg.rootDir)
 
     return new KbIngestPipeline({
       configStore: this.configStore,
@@ -420,9 +492,15 @@ export class KbService {
         hasVisionProvider: () => aiCore.resolveVisionProvider() !== null,
         ensureCloudConsent: (opts) => this.ensureCloudConsent(aiCore, opts?.isImage === true)
       },
+      searchForRelations: (req) => this.searchRaw(req),
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
       onEntryWritten: (relativePath) => {
         void this.workerClient?.enqueueFile(relativePath, 'ingest')
+      },
+      onEntriesChanged: (paths) => {
+        for (const p of paths) {
+          void this.workerClient?.enqueueFile(p, 'ingest')
+        }
       },
       onOpenEntry: async (relativePath, heading) => {
         try {
@@ -432,6 +510,152 @@ export class KbService {
         }
       }
     })
+  }
+
+  private requireChatStore(): KbChatStore {
+    if (!this.chatStore) {
+      this.chatStore = new KbChatStore(this.configStore.getConfig().rootDir)
+    }
+    return this.chatStore
+  }
+
+  private buildRagAiClient(aiCore: AiServiceCore): RagAiClient {
+    return {
+      chat: (purpose, request, options) => aiCore.chat(purpose, request, options),
+      chatStream: (purpose, request, onDelta, options) => aiCore.chatStream(purpose, request, onDelta, options)
+    }
+  }
+
+  private buildSourceSyncDeps(aiCore: AiServiceCore): KbSourceSyncDeps {
+    return {
+      configStore: this.configStore,
+      ai: {
+        chat: (purpose, request) => aiCore.chat(purpose, request),
+        hasVisionProvider: () => aiCore.resolveVisionProvider() !== null,
+        ensureCloudConsent: (opts) => this.ensureCloudConsent(aiCore, opts?.isImage === true)
+      },
+      resizeImage: resizeWithNativeImage,
+      onEntryUpdated: (relativePath) => {
+        void this.workerClient?.enqueueFile(relativePath, 'ingest')
+      }
+    }
+  }
+
+  private abortAllRagRequests(): void {
+    for (const controller of this.activeRagRequests.values()) {
+      try {
+        controller.abort()
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    this.activeRagRequests.clear()
+  }
+
+  private async searchRaw(request: KbSearchRequest): Promise<KbSearchResponse> {
+    if (!this.workerClient) {
+      return { mode: 'fts-only', hits: [], tookMs: 0 }
+    }
+    try {
+      return await this.workerClient.search({
+        query: request.query,
+        filters: request.filters,
+        limit: request.limit
+      })
+    } catch {
+      return { mode: 'fts-only', hits: [], tookMs: 0 }
+    }
+  }
+
+  private async enrichFileHitSource(
+    rootDir: string,
+    hit: KbSearchHit
+  ): Promise<{ sourcePath?: string; sourceMode?: KbFileIngestMode; sourceSyncState?: KbSourceSyncState }> {
+    try {
+      const { entryAbs } = assertSafeKbEntryPath(rootDir, hit.path)
+      const entryStat = await lstat(entryAbs)
+      if (entryStat.isSymbolicLink() || !entryStat.isFile() || entryStat.size > MAX_ENTRY_PROBE_BYTES) {
+        return {}
+      }
+      const md = await readFile(entryAbs, 'utf8')
+      const { frontMatter: rawFm } = parseEntryMarkdown(md)
+      const fm = normalizeParsedFrontMatter(rawFm)
+      if (fm.source.type !== 'file') return {}
+      const sourcePath = typeof fm.source.path === 'string' ? fm.source.path.trim() : ''
+      if (!sourcePath) return {}
+
+      const sourceMode: KbFileIngestMode =
+        fm.source.mode === 'copy' || fm.source.mode === 'link' ? fm.source.mode : fm.attachment ? 'copy' : 'link'
+
+      let sourceSyncState: KbSourceSyncState = 'missing'
+      try {
+        const srcStat = await lstat(sourcePath)
+        if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
+          const currentMtime = Math.round(srcStat.mtimeMs)
+          const currentSize = srcStat.size
+          if (
+            fm.source.mtime !== undefined &&
+            currentMtime === fm.source.mtime &&
+            fm.source.size !== undefined &&
+            currentSize === fm.source.size
+          ) {
+            sourceSyncState = 'synced'
+          } else if (
+            fm.source.size !== undefined &&
+            currentSize === fm.source.size &&
+            currentSize <= SEARCH_QUICK_HASH_MAX_BYTES &&
+            fm.source.sha256
+          ) {
+            const actualSha256 = await computeFileSha256Stream(sourcePath)
+            sourceSyncState = actualSha256 === fm.source.sha256 ? 'synced' : 'modified'
+          } else {
+            sourceSyncState = 'modified'
+          }
+        }
+      } catch {
+        sourceSyncState = 'missing'
+      }
+
+      return { sourcePath, sourceMode, sourceSyncState }
+    } catch {
+      return {}
+    }
+  }
+
+  private async resolveVerifiedSourceFilePath(relativePath: string): Promise<string> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    const { entryAbs } = assertSafeKbEntryPath(cfg.rootDir, relativePath)
+
+    let entryStat
+    try {
+      entryStat = await lstat(entryAbs)
+    } catch {
+      throw new Error('未找到对应的知识库条目')
+    }
+    if (entryStat.isSymbolicLink() || !entryStat.isFile() || entryStat.size > MAX_ENTRY_PROBE_BYTES) {
+      throw new Error('知识库条目文件无效')
+    }
+
+    const md = await readFile(entryAbs, 'utf8')
+    const { frontMatter: rawFm } = parseEntryMarkdown(md)
+    const fm = normalizeParsedFrontMatter(rawFm)
+    if (fm.source.type !== 'file' || typeof fm.source.path !== 'string' || !fm.source.path.trim()) {
+      throw new Error('该条目未关联本地源文件')
+    }
+
+    const sourcePath = fm.source.path.trim()
+    let srcStat
+    try {
+      srcStat = await lstat(sourcePath)
+    } catch {
+      throw new Error('源文件不存在或无法访问')
+    }
+    if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+      throw new Error('源文件不存在或不是普通文件')
+    }
+
+    return sourcePath
   }
 
   private async ensureCloudConsent(aiCore: AiServiceCore, isImage: boolean): Promise<boolean> {
@@ -784,11 +1008,213 @@ export class KbService {
     await this.ensureInitialized()
     await this.syncWorkerEmbeddingModel(false).catch(() => {})
     const client = await this.ensureWorkerStarted()
-    return client.search({
+    const response = await client.search({
       query: request.query,
       filters: request.filters,
       limit: request.limit
     })
+    if (response.hits.length === 0) {
+      return response
+    }
+
+    const cfg = this.configStore.getConfig()
+    const needsSupersededTitles = response.hits.some((h) => Boolean(h.supersededBy))
+    let docByPath: Map<string, { title: string; privacy: KbPrivacy }> | null = null
+    if (needsSupersededTitles) {
+      const docs = await client.listDocuments().catch(() => [])
+      docByPath = new Map(
+        docs.map((doc) => [normalizeRelEntryPath(doc.path), { title: doc.title, privacy: doc.privacy }])
+      )
+    }
+
+    const excludePrivate = Boolean(request.filters?.excludePrivate)
+    const enrichedHits = await Promise.all(
+      response.hits.map(async (hit) => {
+        let next: KbSearchHit = hit
+        if (hit.supersededBy && docByPath) {
+          const target = docByPath.get(normalizeRelEntryPath(hit.supersededBy))
+          if (target && !(excludePrivate && target.privacy === 'private')) {
+            next = { ...next, supersededByTitle: target.title }
+          }
+        }
+        if (hit.sourceType === 'file') {
+          const sourceInfo = await this.enrichFileHitSource(cfg.rootDir, hit)
+          if (sourceInfo.sourcePath) {
+            next = { ...next, ...sourceInfo }
+          }
+        }
+        return next
+      })
+    )
+
+    return {
+      ...response,
+      hits: enrichedHits
+    }
+  }
+
+  public async ask(req: KbAskRequest): Promise<KbAskResult> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    const requestId = req.requestId?.trim() || randomUUID()
+    const controller = new AbortController()
+    this.activeRagRequests.set(requestId, controller)
+    try {
+      return await askKnowledgeBaseStream(
+        {
+          rootDir: cfg.rootDir,
+          chatStore: this.requireChatStore(),
+          ai: this.buildRagAiClient(aiCore),
+          search: (searchReq) => this.search(searchReq),
+          getAdjacentChunks: (pairs) =>
+            this.workerClient ? this.workerClient.getAdjacentChunks(pairs) : Promise.resolve([]),
+          ensureCloudConsent: () => this.ensureCloudConsent(aiCore, false)
+        },
+        { ...req, requestId },
+        (event) => {
+          this.emitProgress({ type: 'rag', event })
+        },
+        controller.signal
+      )
+    } finally {
+      if (this.activeRagRequests.get(requestId) === controller) {
+        this.activeRagRequests.delete(requestId)
+      }
+    }
+  }
+
+  public cancelAsk(requestId: string): KbCancelAskResult {
+    const key = typeof requestId === 'string' ? requestId.trim() : ''
+    if (!key) return { canceled: false }
+    const controller = this.activeRagRequests.get(key)
+    if (!controller) return { canceled: false }
+    this.activeRagRequests.delete(key)
+    try {
+      controller.abort()
+    } catch {
+      // Ignore abort errors
+    }
+    return { canceled: true }
+  }
+
+  public async summarizeSearch(req: KbSummarizeSearchRequest): Promise<KbSummarizeSearchResult> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    const requestId = req.requestId?.trim() || randomUUID()
+    const controller = new AbortController()
+    this.activeRagRequests.set(requestId, controller)
+    try {
+      return await summarizeSearchResultsStream(
+        {
+          rootDir: cfg.rootDir,
+          ai: this.buildRagAiClient(aiCore),
+          search: (searchReq) => this.search(searchReq),
+          getAdjacentChunks: (pairs) =>
+            this.workerClient ? this.workerClient.getAdjacentChunks(pairs) : Promise.resolve([]),
+          ensureCloudConsent: () => this.ensureCloudConsent(aiCore, false)
+        },
+        { ...req, requestId },
+        (event) => {
+          this.emitProgress({ type: 'rag', event })
+        },
+        controller.signal
+      )
+    } finally {
+      if (this.activeRagRequests.get(requestId) === controller) {
+        this.activeRagRequests.delete(requestId)
+      }
+    }
+  }
+
+  public async promoteSummaryToChat(input: KbPromoteSummaryInput): Promise<KbChatSession> {
+    await this.ensureInitialized()
+    return promoteSummaryToChat(this.requireChatStore(), input)
+  }
+
+  public async listChats(): Promise<KbChatSessionSummary[]> {
+    await this.ensureInitialized()
+    return this.requireChatStore().listSessions()
+  }
+
+  public async getChat(sessionId: string): Promise<KbChatSession | null> {
+    await this.ensureInitialized()
+    return this.requireChatStore().getSession(sessionId)
+  }
+
+  public async renameChat(sessionId: string, title: string): Promise<KbChatSession> {
+    await this.ensureInitialized()
+    return this.requireChatStore().renameSession(sessionId, title)
+  }
+
+  public async deleteChat(sessionId: string): Promise<boolean> {
+    await this.ensureInitialized()
+    return this.requireChatStore().deleteSession(sessionId)
+  }
+
+  public async markSuperseded(oldPath: string, newPath: string): Promise<KbSupersedeResult> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    const res = await markEntrySuperseded(cfg.rootDir, oldPath, newPath)
+    void this.workerClient?.enqueueFile(res.oldPath, 'ingest')
+    void this.workerClient?.enqueueFile(res.newPath, 'ingest')
+    return res
+  }
+
+  public async getTimeline(req?: KbTimelineRequest): Promise<KbTimelineResponse> {
+    await this.ensureInitialized()
+    const docs = this.workerClient ? await this.workerClient.listDocuments().catch(() => []) : []
+    return buildGlobalTimeline(docs, req)
+  }
+
+  public async getTopicEvolution(relativePath: string): Promise<KbTopicEvolutionResponse> {
+    await this.ensureInitialized()
+    const docs = this.workerClient ? await this.workerClient.listDocuments().catch(() => []) : []
+    return buildTopicEvolution(docs, relativePath)
+  }
+
+  public async listSourceStatuses(): Promise<KbSourceEntryStatus[]> {
+    await this.ensureInitialized()
+    return scanSourceSyncStatuses(this.configStore.getConfig().rootDir)
+  }
+
+  public async syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult> {
+    await this.ensureInitialized()
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    return syncSourceEntry(
+      this.configStore.getConfig().rootDir,
+      relativePath,
+      this.buildSourceSyncDeps(aiCore),
+      options
+    )
+  }
+
+  public async syncSourceEntriesBatch(
+    relativePaths: string[],
+    options?: KbSourceSyncOptions
+  ): Promise<KbSourceSyncResult[]> {
+    await this.ensureInitialized()
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    return syncSourceEntriesBatch(
+      this.configStore.getConfig().rootDir,
+      relativePaths,
+      this.buildSourceSyncDeps(aiCore),
+      options
+    )
+  }
+
+  public async openSourceFile(relativePath: string): Promise<void> {
+    const sourcePath = await this.resolveVerifiedSourceFilePath(relativePath)
+    const errMsg = await shell.openPath(sourcePath)
+    if (errMsg) {
+      throw new Error(errMsg)
+    }
+  }
+
+  public async revealSourceFile(relativePath: string): Promise<void> {
+    const sourcePath = await this.resolveVerifiedSourceFilePath(relativePath)
+    shell.showItemInFolder(sourcePath)
   }
 
   public async getStatus(): Promise<KbStatusResponse> {
@@ -836,6 +1262,7 @@ export class KbService {
     if (patch.clipboardShortcut !== undefined) cleanPatch.clipboardShortcut = patch.clipboardShortcut
     if (patch.screenshotShortcut !== undefined) cleanPatch.screenshotShortcut = patch.screenshotShortcut
     if (patch.maxAttachmentBytes !== undefined) cleanPatch.maxAttachmentBytes = patch.maxAttachmentBytes
+    if (patch.fileIngestMode !== undefined) cleanPatch.fileIngestMode = patch.fileIngestMode
     if (patch.aiEnabled !== undefined) cleanPatch.aiEnabled = patch.aiEnabled
     if (patch.contextMenuEnabled !== undefined) cleanPatch.contextMenuEnabled = patch.contextMenuEnabled
 
@@ -864,6 +1291,7 @@ export class KbService {
   }
 
   private async switchRootDirectory(rootDir: string, spacesOverride?: KbSpaceConfig[]): Promise<void> {
+    this.abortAllRagRequests()
     await this.configStore.setRootDirectory(rootDir, spacesOverride)
     WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
     const aiCore = this.aiCore ?? (await AiService.ready())
@@ -1047,6 +1475,7 @@ export class KbService {
   public dispose(): void {
     this.disposed = true
     this.workerEpoch += 1
+    this.abortAllRagRequests()
     this.unregisterShortcuts()
     this.argBatcher?.dispose()
     this.argBatcher = null

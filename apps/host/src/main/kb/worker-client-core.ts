@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { KbSearchResponse } from './worker/search.ts'
-import type { KbDocumentRecord } from './worker/store.ts'
+import type { KbChunkRecord, KbDocumentRecord } from './worker/store.ts'
 import type {
   KbCoordinatorSearchParams,
   KbIndexProgress,
@@ -38,6 +38,8 @@ export type KbWorkerMethod =
   | 'resume'
   | 'status'
   | 'list-pending'
+  | 'get-adjacent-chunks'
+  | 'list-docs'
   | 'reload-model'
   | 'shutdown'
 
@@ -316,6 +318,30 @@ export class KbWorkerClientCore {
     }
     try {
       return (await this.callRpc('list-pending', { limit })) as KbDocumentRecord[]
+    } catch {
+      return []
+    }
+  }
+
+  /** Fetch non-summary chunks by `(docId, ords)` pairs for RAG adjacent-context expansion. */
+  public async getAdjacentChunks(pairs: Array<{ docId: number; ords: number[] }>): Promise<KbChunkRecord[]> {
+    if (!Array.isArray(pairs) || pairs.length === 0 || this.circuitBroken || !this.proc || this.stopping) {
+      return []
+    }
+    try {
+      return (await this.callRpc('get-adjacent-chunks', { pairs })) as KbChunkRecord[]
+    } catch {
+      return []
+    }
+  }
+
+  /** List all indexed documents ordered by `updated_at DESC`. */
+  public async listDocuments(): Promise<KbDocumentRecord[]> {
+    if (this.circuitBroken || !this.proc || this.stopping) {
+      return []
+    }
+    try {
+      return (await this.callRpc('list-docs')) as KbDocumentRecord[]
     } catch {
       return []
     }

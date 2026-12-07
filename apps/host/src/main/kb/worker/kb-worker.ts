@@ -341,6 +341,37 @@ export class KbWorkerRuntime {
         return coordinator.listPendingDocuments(params.limit)
       }
 
+      case 'get-adjacent-chunks': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as { pairs?: unknown }
+        if (!Array.isArray(params.pairs)) {
+          throw new Error('kb-worker get-adjacent-chunks requires pairs array')
+        }
+        const validPairs: Array<{ docId: number; ords: number[] }> = []
+        for (const item of params.pairs) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new Error('kb-worker get-adjacent-chunks pair must be an object')
+          }
+          const pair = item as { docId?: unknown; ords?: unknown }
+          if (typeof pair.docId !== 'number' || !Number.isInteger(pair.docId) || pair.docId <= 0) {
+            throw new Error('kb-worker get-adjacent-chunks pair requires positive integer docId')
+          }
+          if (
+            !Array.isArray(pair.ords) ||
+            !pair.ords.every((o) => typeof o === 'number' && Number.isInteger(o) && o >= 0)
+          ) {
+            throw new Error('kb-worker get-adjacent-chunks pair requires non-negative integer ords array')
+          }
+          validPairs.push({ docId: pair.docId, ords: pair.ords })
+        }
+        return coordinator.getChunksByDocOrds(validPairs, { excludeSummary: true })
+      }
+
+      case 'list-docs': {
+        const coordinator = this.requireCoordinator()
+        return coordinator.listDocuments()
+      }
+
       case 'reload-model': {
         const coordinator = this.requireCoordinator()
         const params = (rawParams ?? {}) as KbReloadModelParams

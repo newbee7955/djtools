@@ -493,6 +493,29 @@ export interface KbAskResult {
   session?: KbChatSession
 }
 
+export interface KbCancelAskResult {
+  canceled: boolean
+}
+
+export interface KbSummarizeSearchResult {
+  requestId: string
+  answer: string
+  citations: KbChatCitation[]
+  conflictHints: KbChatConflictHint[]
+  usage?: KbChatTokenUsage
+  model?: string
+}
+
+export interface KbPromoteSummaryInput {
+  query: string
+  answer: string
+  citations: KbChatCitation[]
+  conflictHints?: KbChatConflictHint[]
+  usage?: KbChatTokenUsage
+  model?: string
+  scope?: KbChatScope
+}
+
 export type KbRagStreamEvent =
   | {
       kind: 'start'
