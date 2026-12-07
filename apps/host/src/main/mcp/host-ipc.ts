@@ -16,6 +16,7 @@ import { PluginManager } from '../plugins/plugin-manager'
 import { ScreenshotService } from '../services/screenshot-service'
 import { WorkspaceService } from '../services/workspace-service'
 import { ClipboardHistoryService } from '../services/clipboard-service'
+import { KbService } from '../kb/kb-service'
 import { is } from '@electron-toolkit/utils'
 
 let window:BrowserWindow|undefined
@@ -40,7 +41,12 @@ function getRuntime():AiToolsRuntime {
       pickImage:async()=>{if(!window||window.isDestroyed())throw Error('Host window unavailable');const selected=await dialog.showOpenDialog(window,{title:'选择 OCR 图片',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]});return selected.canceled?null:selected.filePaths[0]??null},
       notepadWorkspace:()=>new NotepadWorkspace(WorkspaceService.getInstance().getDirectory('notepad')),
       clipboardHistory:()=>ClipboardHistoryService.getInstance().getMetadata(),
-      clipboardWrite:text=>ClipboardHistoryService.getInstance().writeText(text)
+      clipboardWrite:text=>ClipboardHistoryService.getInstance().writeText(text),
+      kb:{
+        getRootDir:()=>KbService.getInstance().getReadyRootDir(),
+        search:req=>KbService.getInstance().search(req),
+        ingestText:input=>KbService.getInstance().ingestText(input)
+      }
     })
   })
 

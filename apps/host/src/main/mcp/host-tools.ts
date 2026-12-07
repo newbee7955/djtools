@@ -3,6 +3,12 @@ import type { ImageArtifacts } from './image-artifacts.ts'
 import type { OcrService, OcrLanguage } from './ocr-service.ts'
 import type { MarkdownWorkspace } from './markdown-tools.ts'
 import type { NotepadWorkspace } from './notepad-tools.ts'
+import {
+  executeKbMcpIngestText,
+  executeKbMcpRead,
+  executeKbMcpSearch,
+  type KbMcpAdapter
+} from '../kb/mcp-tools.ts'
 
 export interface ClipboardItemRecord {
   id: string
@@ -22,6 +28,7 @@ export interface Adapters {
   notepadWorkspace?: () => NotepadWorkspace
   clipboardHistory?: () => ClipboardItemRecord[] | Promise<ClipboardItemRecord[]>
   clipboardWrite?: (text: string) => boolean | Promise<boolean>
+  kb?: KbMcpAdapter
 }
 
 const schema = (properties: Record<string, unknown> = {}, required: string[] = []) => ({
@@ -247,6 +254,72 @@ export function createHostTools(a: Adapters): RegisteredTool[] {
         if (!a.notepadWorkspace) throw Error('Notepad workspace unavailable')
         await a.notepadWorkspace().create(args.path as string, args.content as string, context.signal)
         return { path: args.path, created: true }
+      }
+    ),
+
+    definition(
+      'kb_search',
+      '搜索个人知识库',
+      'knowledge-base',
+      schema(
+        {
+          query: { type: 'string', minLength: 1, maxLength: 500 },
+          limit: { type: 'integer', minimum: 1, maximum: 20 },
+          space: { type: 'string', minLength: 1, maxLength: 40 },
+          category: { type: 'string', minLength: 1, maxLength: 160 }
+        },
+        ['query']
+      ),
+      true,
+      false,
+      async (args, context) => {
+        context.signal?.throwIfAborted()
+        if (!a.kb) throw Error('Knowledge base unavailable')
+        return executeKbMcpSearch(a.kb, {
+          query: args.query as string,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+          space: typeof args.space === 'string' ? args.space : undefined,
+          category: typeof args.category === 'string' ? args.category : undefined
+        })
+      }
+    ),
+
+    definition(
+      'kb_read',
+      '读取知识库条目',
+      'knowledge-base',
+      schema({ path: { type: 'string', minLength: 1, maxLength: 300 } }, ['path']),
+      true,
+      false,
+      async (args, context) => {
+        context.signal?.throwIfAborted()
+        if (!a.kb) throw Error('Knowledge base unavailable')
+        return executeKbMcpRead(a.kb, { path: args.path as string })
+      }
+    ),
+
+    definition(
+      'kb_ingest_text',
+      '收录文本到知识库',
+      'knowledge-base',
+      schema(
+        {
+          text: { type: 'string', minLength: 1, maxLength: 200000 },
+          title: { type: 'string', minLength: 1, maxLength: 120 },
+          space: { type: 'string', minLength: 1, maxLength: 40 }
+        },
+        ['text']
+      ),
+      false,
+      true,
+      async (args, context) => {
+        context.signal?.throwIfAborted()
+        if (!a.kb) throw Error('Knowledge base unavailable')
+        return executeKbMcpIngestText(a.kb, {
+          text: args.text as string,
+          title: typeof args.title === 'string' ? args.title : undefined,
+          space: typeof args.space === 'string' ? args.space : undefined
+        })
       }
     )
   ]

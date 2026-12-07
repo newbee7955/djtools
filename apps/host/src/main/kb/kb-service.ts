@@ -866,6 +866,15 @@ export class KbService {
     return this.configStore.getConfig()
   }
 
+  public getRootDir(): string {
+    return this.configStore.getConfig().rootDir
+  }
+
+  public async getReadyRootDir(): Promise<string> {
+    await this.ensureInitialized()
+    return this.configStore.getConfig().rootDir
+  }
+
   public handleArgv(argv: string[]): void {
     const filePaths = extractKbIngestArgs(argv)
     if (filePaths.length === 0) return
@@ -958,13 +967,17 @@ export class KbService {
     sourceType?: KbSourceType
     sourceName?: string
     privacy?: KbPrivacy
+    preferredTitle?: string
+    preferredSpace?: string
   }): Promise<KbJobRecord> {
     await this.ensureInitialized()
     return this.pipeline!.ingestText({
       text: input.text,
       sourceType: input.sourceType ?? 'clipboard',
       sourceName: input.sourceName,
-      privacy: input.privacy
+      privacy: input.privacy,
+      preferredTitle: input.preferredTitle,
+      preferredSpace: input.preferredSpace
     })
   }
 

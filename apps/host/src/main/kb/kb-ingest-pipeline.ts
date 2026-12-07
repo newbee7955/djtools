@@ -125,6 +125,8 @@ export class KbIngestPipeline {
     sourceType: KbSourceType
     sourceName?: string
     privacy?: KbPrivacy
+    preferredTitle?: string
+    preferredSpace?: string
   }): Promise<KbJobRecord> {
     if (typeof input.text !== 'string' || !input.text.trim()) {
       throw new Error('收录文本不能为空')
@@ -144,7 +146,9 @@ export class KbIngestPipeline {
       isImage: false,
       extractedText: input.text,
       sourceSha256: sha256,
-      sourceSize: Buffer.byteLength(input.text, 'utf8')
+      sourceSize: Buffer.byteLength(input.text, 'utf8'),
+      preferredTitle: input.preferredTitle,
+      preferredSpace: input.preferredSpace
     })
   }
 
@@ -231,6 +235,8 @@ export class KbIngestPipeline {
       sourceSha256: string
       sourceSize: number
       sourceMtime?: number
+      preferredTitle?: string
+      preferredSpace?: string
     }
   ): Promise<KbJobRecord> {
     try {
@@ -249,19 +255,32 @@ export class KbIngestPipeline {
       })
 
       const ctx = await scanKbContext(cfg.rootDir, spaceNames)
+      const preferredTitle =
+        typeof data.preferredTitle === 'string' && data.preferredTitle.trim()
+          ? data.preferredTitle.trim().slice(0, 80)
+          : undefined
+      const rawPreferredSpace =
+        typeof data.preferredSpace === 'string' && data.preferredSpace.trim() ? data.preferredSpace.trim() : undefined
+      const validPreferredSpace =
+        rawPreferredSpace && rawPreferredSpace !== KB_RESERVED_INBOX_SPACE && spaceNames.includes(rawPreferredSpace)
+          ? rawPreferredSpace
+          : undefined
+      const preferredSpaceCfg = validPreferredSpace ? cfg.spaces.find((s) => s.name === validPreferredSpace) : undefined
+      const isPrivateRequested = job.privacy === 'private' || preferredSpaceCfg?.defaultPrivacy === 'private'
+
       const fallbackInput = {
         sourceType: job.sourceType,
         sourceName: job.sourceName,
         text: data.extractedText,
         isImage: data.isImage,
-        titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : undefined
+        titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : preferredTitle
       }
       let classification: KbClassifyResult
-      if (!cfg.aiEnabled || job.privacy === 'private') {
+      if (!cfg.aiEnabled || isPrivateRequested) {
         classification = buildInboxFallback(
           fallbackInput,
           'skipped',
-          job.privacy === 'private' ? '私密条目不发送至云端模型' : '已关闭 AI 处理'
+          isPrivateRequested ? '私密条目不发送至云端模型' : '已关闭 AI 处理'
         )
       } else if (sensitive.sensitive) {
         classification = buildInboxFallback(fallbackInput, 'skipped', sensitive.reasons.join('；'))
@@ -280,6 +299,20 @@ export class KbIngestPipeline {
           imageDataUrl: data.imageDataUrl,
           isImage: data.isImage
         })
+      }
+
+      if (!sensitive.sensitive) {
+        if (preferredTitle) {
+          classification = { ...classification, title: preferredTitle }
+        }
+        if (validPreferredSpace && classification.space !== validPreferredSpace) {
+          classification = {
+            ...classification,
+            space: validPreferredSpace,
+            category: '',
+            isNewCategory: false
+          }
+        }
       }
 
       await this.deps.jobManager.updateJob(job.id, {
