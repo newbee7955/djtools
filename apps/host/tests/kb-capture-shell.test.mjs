@@ -21,22 +21,28 @@ test('buildContextMenuRegCommands constructs HKCU reg.exe args safely without sh
   assert.equal(cmds.addCommand[1], KB_SHELL_CMD_KEY)
   assert.equal(
     cmds.addCommand[cmds.addCommand.indexOf('/d') + 1],
-    '"C:\\Program Files\\Doujiao\\doujiao.exe" --kb-ingest "%1"'
+    '"C:\\Program Files\\Doujiao\\doujiao.exe" --kb-ingest="%1"'
+  )
+  assert.equal(cmds.addIcon[cmds.addIcon.indexOf('/v') + 1], 'Icon')
+  assert.equal(
+    cmds.addIcon[cmds.addIcon.indexOf('/d') + 1],
+    '"C:\\Program Files\\Doujiao\\doujiao.exe",0'
   )
 
   const dangerous = buildContextMenuRegCommands('C:\\app\\"doujiao\n.exe"')
   assert.equal(
     dangerous.addCommand[dangerous.addCommand.indexOf('/d') + 1],
-    '"C:\\app\\doujiao.exe" --kb-ingest "%1"'
+    '"C:\\app\\doujiao.exe" --kb-ingest="%1"'
   )
 
   const ran = []
   await syncContextMenuRegistry(true, 'C:\\app\\doujiao.exe', async (file, args) => {
     ran.push({ file, args })
   })
-  assert.equal(ran.length, 2)
+  assert.equal(ran.length, 3)
   assert.equal(ran[0].file, 'reg')
   assert.equal(ran[1].file, 'reg')
+  assert.equal(ran[2].file, 'reg')
 
   ran.length = 0
   await syncContextMenuRegistry(false, 'C:\\app\\doujiao.exe', async (file, args) => {
@@ -69,6 +75,17 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
 
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', '--kb-ingest', f1]), [f1])
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', `--kb-ingest=${f2}`, '--kb-ingest', '  ']), [f2])
+    assert.deepEqual(extractKbIngestArgs(['doujiao.exe', `--kb-ingest="${f2}"`]), [f2])
+    assert.deepEqual(
+      extractKbIngestArgs([
+        'doujiao.exe',
+        '--kb-ingest',
+        '--allow-file-access-from-files',
+        '--original-process-start-time=123456',
+        f1
+      ]),
+      [f1]
+    )
     assert.deepEqual(extractKbIngestArgs(['doujiao.exe', '--other', '--kb-ingest']), [])
 
     const batches = []

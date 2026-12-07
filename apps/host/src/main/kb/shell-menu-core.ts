@@ -17,13 +17,15 @@ function sanitizeExePath(exePath: string): string {
 /** Build `reg.exe` argument arrays for registering or removing the HKCU Explorer context menu entry. */
 export function buildContextMenuRegCommands(exePath: string): {
   addLabel: string[]
+  addIcon: string[]
   addCommand: string[]
   deleteKey: string[]
 } {
   const safeExe = sanitizeExePath(exePath)
   return {
     addLabel: ['add', KB_SHELL_REG_KEY, '/ve', '/t', 'REG_SZ', '/d', '收录到豆角知识库', '/f'],
-    addCommand: ['add', KB_SHELL_CMD_KEY, '/ve', '/t', 'REG_SZ', '/d', `"${safeExe}" --kb-ingest "%1"`, '/f'],
+    addIcon: ['add', KB_SHELL_REG_KEY, '/v', 'Icon', '/t', 'REG_SZ', '/d', `"${safeExe}",0`, '/f'],
+    addCommand: ['add', KB_SHELL_CMD_KEY, '/ve', '/t', 'REG_SZ', '/d', `"${safeExe}" --kb-ingest="%1"`, '/f'],
     deleteKey: ['delete', KB_SHELL_REG_KEY, '/f']
   }
 }
@@ -46,6 +48,7 @@ export async function syncContextMenuRegistry(
       throw new Error('可执行文件路径不能为空')
     }
     await execFn('reg', cmds.addLabel)
+    await execFn('reg', cmds.addIcon)
     await execFn('reg', cmds.addCommand)
   } else {
     try {

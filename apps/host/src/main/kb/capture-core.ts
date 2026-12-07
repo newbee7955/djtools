@@ -2,22 +2,50 @@ import { lstat } from 'node:fs/promises'
 import path from 'node:path'
 import { MAX_INGEST_BATCH_FILES } from '../../shared/kb.ts'
 
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).trim()
+  }
+  return trimmed
+}
+
 /** Extract `--kb-ingest <path>` and `--kb-ingest=<path>` arguments from an argv list. */
 export function extractKbIngestArgs(argv: string[]): string[] {
   const paths: string[] = []
+  let hasUnpairedBareFlag = false
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--kb-ingest') {
       const next = argv[i + 1]
-      if (typeof next === 'string' && next.trim()) {
-        paths.push(next.trim())
-        i += 1
+      if (typeof next === 'string') {
+        const cleaned = stripOuterQuotes(next)
+        if (cleaned && !cleaned.startsWith('-')) {
+          paths.push(cleaned)
+          i += 1
+          continue
+        }
       }
+      // Chromium reorders `second-instance` commandLine by inserting its own `--flags`
+      // before trailing positional arguments; mark bare flag to collect positional paths below.
+      hasUnpairedBareFlag = true
     } else if (typeof arg === 'string' && arg.startsWith('--kb-ingest=')) {
-      const val = arg.slice('--kb-ingest='.length).trim()
-      if (val) paths.push(val)
+      const val = stripOuterQuotes(arg.slice('--kb-ingest='.length))
+      if (val && !val.startsWith('-')) paths.push(val)
     }
   }
+
+  if (hasUnpairedBareFlag) {
+    for (let i = 1; i < argv.length; i += 1) {
+      const arg = argv[i]
+      if (typeof arg !== 'string') continue
+      const cleaned = stripOuterQuotes(arg)
+      if (!cleaned || cleaned.startsWith('-') || cleaned === '.') continue
+      if (!paths.includes(cleaned)) paths.push(cleaned)
+    }
+  }
+
   return paths
 }
 
