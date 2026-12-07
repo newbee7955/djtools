@@ -749,6 +749,52 @@ export class KbIndexStore {
     return rows.map(mapChunkRow)
   }
 
+  /** Fetch specific chunks by `(docId, ords)` pairs (batched per doc), ordered by `doc_id ASC, ord ASC`. */
+  public getChunksByDocAndOrds(
+    pairs: ReadonlyArray<{ docId: number; ords: ReadonlyArray<number> }>,
+    options?: { excludeSummary?: boolean }
+  ): KbChunkRecord[] {
+    if (!Array.isArray(pairs) || pairs.length === 0) return []
+    const db = this.requireDb()
+    const byDoc = new Map<number, Set<number>>()
+    for (const pair of pairs) {
+      if (!Number.isInteger(pair.docId) || pair.docId <= 0 || !Array.isArray(pair.ords)) continue
+      let set = byDoc.get(pair.docId)
+      for (const ord of pair.ords) {
+        if (!Number.isInteger(ord) || ord < 0) continue
+        if (!set) {
+          set = new Set<number>()
+          byDoc.set(pair.docId, set)
+        }
+        set.add(ord)
+      }
+    }
+    if (byDoc.size === 0) return []
+
+    const excludeSummarySql = options?.excludeSummary ? ' AND is_summary = 0' : ''
+    const out: KbChunkRecord[] = []
+    for (const [docId, ordSet] of byDoc.entries()) {
+      const ords = [...ordSet].sort((a, b) => a - b)
+      for (let i = 0; i < ords.length; i += SQLITE_IN_BATCH_SIZE) {
+        const batch = ords.slice(i, i + SQLITE_IN_BATCH_SIZE)
+        const placeholders = batch.map(() => '?').join(',')
+        const rows = db
+          .prepare(
+            `SELECT id, doc_id, ord, heading, text, text_hash, is_summary
+             FROM chunks
+             WHERE doc_id = ? AND ord IN (${placeholders})${excludeSummarySql}
+             ORDER BY ord ASC`
+          )
+          .all(docId, ...batch) as Array<Record<string, unknown>>
+        for (const row of rows) {
+          out.push(mapChunkRow(row))
+        }
+      }
+    }
+    out.sort((a, b) => (a.docId !== b.docId ? a.docId - b.docId : a.ord - b.ord))
+    return out
+  }
+
   /** Return aggregate counts of documents, chunks, and quantized vectors in the index. */
   public getStats(): KbIndexStats {
     const db = this.requireDb()

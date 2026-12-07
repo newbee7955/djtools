@@ -18,6 +18,7 @@ import { l2Normalize, quantizeInt8 } from './quantize.ts'
 import { hybridSearch, type KbSearchFilters, type KbSearchResponse } from './search.ts'
 import {
   KbIndexStore,
+  type KbChunkRecord,
   type KbDocumentRecord,
   type QuantizedVector,
   type UpsertChunkInput,
@@ -322,6 +323,44 @@ export class KbIndexCoordinator {
   /** List indexed documents whose `ai_status` is `'pending'`. */
   public listPendingDocuments(limit = 500): KbDocumentRecord[] {
     return this.started ? this.store.listPendingDocuments(limit) : []
+  }
+
+  /** List all indexed documents ordered by `updated_at DESC`. */
+  public listDocuments(): KbDocumentRecord[] {
+    return this.started ? this.store.listAllDocuments() : []
+  }
+
+  /** Fetch specific chunks by `(docId, ords)` pairs for RAG context expansion. */
+  public getChunksByDocOrds(
+    pairs: ReadonlyArray<{ docId: number; ords: ReadonlyArray<number> }>,
+    options?: { excludeSummary?: boolean }
+  ): KbChunkRecord[] {
+    return this.started ? this.store.getChunksByDocAndOrds(pairs, options) : []
+  }
+
+  /** Fetch adjacent non-summary chunks (`ord - 1` and `ord + 1`) for one or more `(docId, ord)` pairs. */
+  public getAdjacentChunks(
+    pairs: ReadonlyArray<{ docId: number; ord: number; radius?: number }>
+  ): KbChunkRecord[] {
+    if (!this.started || !Array.isArray(pairs) || pairs.length === 0) return []
+    const byDoc = new Map<number, Set<number>>()
+    for (const pair of pairs) {
+      if (!Number.isInteger(pair.docId) || pair.docId <= 0 || !Number.isInteger(pair.ord) || pair.ord < 0) continue
+      const radius = Math.max(1, Math.min(3, Math.trunc(pair.radius ?? 1)))
+      let set = byDoc.get(pair.docId)
+      if (!set) {
+        set = new Set<number>()
+        byDoc.set(pair.docId, set)
+      }
+      for (let d = 1; d <= radius; d += 1) {
+        if (pair.ord - d >= 0) set.add(pair.ord - d)
+        set.add(pair.ord + d)
+      }
+    }
+    return this.store.getChunksByDocAndOrds(
+      [...byDoc.entries()].map(([docId, set]) => ({ docId, ords: [...set] })),
+      { excludeSummary: true }
+    )
   }
 
   /** Return the current indexing status and SQLite stats snapshot. */
