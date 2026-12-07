@@ -7,6 +7,7 @@ import type {
   DownloadTaskRequest,
   DownloadProgressInfo,
   PluginLifecycle,
+  PluginIntent,
   WorkspaceFileItem,
   ScreenRecordingEvent,
   ScreenRecordingOptions,
@@ -18,6 +19,22 @@ import type {
 
 let registeredLifecycle: PluginLifecycle | null = null
 let nextListRequest = 0
+const intentListeners = new Set<(intent: PluginIntent) => void>()
+const bufferedIntents: PluginIntent[] = []
+
+ipcRenderer.on('plugin:lifecycle:intent', (_event: Electron.IpcRendererEvent, intent: PluginIntent) => {
+  if (intentListeners.size === 0) {
+    bufferedIntents.push(intent)
+    return
+  }
+  for (const listener of [...intentListeners]) {
+    try {
+      listener(intent)
+    } catch (err) {
+      console.error('[DoujiaoSDK] 插件 Intent 回调异常:', err)
+    }
+  }
+})
 
 // 从沙箱自定义协议 URL (如 doujiao-plugin://<plugin-id>/index.html) 动态解析宿主分配的真实 pluginId
 const currentPluginId =
@@ -555,6 +572,22 @@ const sdk: DoujiaoSDK = {
       const handler = () => callback()
       ipcRenderer.on('plugin:lifecycle:shown', handler)
       return () => { ipcRenderer.removeListener('plugin:lifecycle:shown', handler) }
+    },
+    onIntent: (callback: (intent: PluginIntent) => void) => {
+      intentListeners.add(callback)
+      if (bufferedIntents.length > 0) {
+        const queued = bufferedIntents.splice(0, bufferedIntents.length)
+        for (const intent of queued) {
+          try {
+            callback(intent)
+          } catch (err) {
+            console.error('[DoujiaoSDK] 插件 Intent 回调异常:', err)
+          }
+        }
+      }
+      return () => {
+        intentListeners.delete(callback)
+      }
     },
     register: (hooks: PluginLifecycle) => {
       registeredLifecycle = hooks

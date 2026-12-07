@@ -6,9 +6,11 @@ import { promisify } from 'node:util'
 import type { KbConfig, KbJobRecord, KbPrivacy, KbSourceType } from '../../shared/kb.ts'
 import { AiService } from '../ai/ai-service.ts'
 import type { AiServiceCore } from '../ai/ai-service-core.ts'
+import { PluginViewContainerManager } from '../container/plugin-view.ts'
 import { ScreenshotService } from '../services/screenshot-service.ts'
 import { systemClipboard } from '../services/system-clipboard.ts'
 import { workspaceChild } from '../services/workspace-path.ts'
+import { WorkspaceService } from '../services/workspace-service.ts'
 import { CardWindowManager } from './card-window.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from './capture-core.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
@@ -167,6 +169,7 @@ export class KbService {
       configPath: join(app.getPath('userData'), 'kb-config.json'),
       defaultRootDir: getDefaultKbRootDir()
     })
+    WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
   }
 
   public static getInstance(): KbService {
@@ -192,11 +195,9 @@ export class KbService {
         ensureCloudConsent: (opts) => this.ensureCloudConsent(aiCore, opts?.isImage === true)
       },
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
-      onOpenEntry: async (relativePath) => {
+      onOpenEntry: async (relativePath, heading) => {
         try {
-          const currentCfg = this.configStore.getConfig()
-          const absPath = workspaceChild(currentCfg.rootDir, relativePath, false)
-          await shell.openPath(absPath)
+          await this.openEntry(relativePath, heading)
         } catch (err) {
           console.warn('[KbService] 打开已有条目失败:', err)
         }
@@ -516,6 +517,31 @@ export class KbService {
       sourceType: input.sourceType ?? 'clipboard',
       sourceName: input.sourceName,
       privacy: input.privacy
+    })
+  }
+
+  public async openEntry(relativePath: string, heading?: string): Promise<void> {
+    await this.ensureInitialized()
+    const cleanPath = typeof relativePath === 'string' ? relativePath.replace(/\\/g, '/').replace(/^\/+/, '').trim() : ''
+    if (!cleanPath) return
+    const currentCfg = this.configStore.getConfig()
+    workspaceChild(currentCfg.rootDir, cleanPath, false)
+
+    const win = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : null
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      if (!win.isVisible()) win.show()
+      win.focus()
+      if (!win.webContents.isDestroyed()) {
+        win.webContents.send('host:navigate', 'markdown-editor')
+      }
+    }
+
+    await PluginViewContainerManager.getInstance().showPlugin('markdown-editor', {
+      type: 'open-file',
+      root: 'knowledge-base',
+      path: cleanPath,
+      heading
     })
   }
 

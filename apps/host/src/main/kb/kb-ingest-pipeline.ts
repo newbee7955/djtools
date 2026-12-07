@@ -41,7 +41,7 @@ export interface KbIngestPipelineDeps {
   ai: KbPipelineAiAdapter
   confirmCard: (payload: KbCardPayload) => Promise<KbCardDecision>
   resizeImage?: ImageResizer
-  onOpenEntry?: (relativePath: string) => void | Promise<void>
+  onOpenEntry?: (relativePath: string, heading?: string) => void | Promise<void>
   onEntryWritten?: (relativePath: string) => void | Promise<void>
 }
 

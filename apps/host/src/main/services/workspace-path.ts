@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 const selectedPath = promisify(fs.realpath)
 
 export function ownWorkspace(id: string, requested?: string): string {
+  if (id === 'markdown-editor' && requested === 'knowledge-base') return 'knowledge-base'
   if (requested !== undefined && requested !== id) throw Error('工作区未获授权')
   return id
 }

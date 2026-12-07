@@ -265,6 +265,13 @@ export interface PluginLifecycle {
   dispose?(): void;
 }
 
+export type PluginIntent = {
+  type: 'open-file';
+  root: 'knowledge-base' | 'markdown-editor';
+  path: string;
+  heading?: string;
+};
+
 export interface LanTransferServerStatus {
   running: boolean;
   port: number;
@@ -647,6 +654,8 @@ export interface DoujiaoSDK {
     register(hooks: PluginLifecycle): void;
     /** Called when an existing plugin view is shown again, without a page reload. */
     onShown?(callback: () => void): () => void;
+    /** Called when the host delivers a cross-plugin intent (e.g., opening a file). */
+    onIntent?(callback: (intent: PluginIntent) => void): () => void;
     /** Time Album keeps background analysis running until its last active task stops. */
     setAlbumAnalysisActive?(active: boolean): Promise<void>;
   };

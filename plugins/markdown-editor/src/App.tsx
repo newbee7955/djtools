@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { getSDK, WorkspaceFileItem } from '@doujiao/plugin-sdk'
+import { getSDK, WorkspaceFileItem, PluginIntent } from '@doujiao/plugin-sdk'
 import Vditor from 'vditor'
 import { renderMarkdown } from './lib/markdown'
 import { VersionHistoryDrawer } from './components/VersionHistoryDrawer'
+
+type WorkspaceScope = 'markdown-editor' | 'knowledge-base'
 
 interface MarkdownDoc {
   id: string
@@ -75,11 +77,19 @@ export default function App(): JSX.Element {
   const [showDirectoryModal, setShowDirectoryModal] = useState(false)
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false)
 
-  // 目录层级与文件夹管理
+  // 目录层级与工作区切换
+  const [activeScope, setActiveScope] = useState<WorkspaceScope>('markdown-editor')
+  const activeScopeRef = useRef<WorkspaceScope>(activeScope)
+  activeScopeRef.current = activeScope
   const [currentDir, setCurrentDir] = useState<string>('')
   const [folders, setFolders] = useState<WorkspaceFileItem[]>([])
   const [showNewFolderModal, setShowNewFolderModal] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
+  const [externalModBanner, setExternalModBanner] = useState<{
+    scope: WorkspaceScope
+    fileName: string
+    diskContent: string
+  } | null>(null)
 
   // 右键上下文菜单
   const [contextMenu, setContextMenu] = useState<{
@@ -94,43 +104,94 @@ export default function App(): JSX.Element {
   const contextMenuRef = useRef<HTMLDivElement>(null)
 
   const vditorContainerRef = useRef<HTMLDivElement>(null)
+  const previewContainerRef = useRef<HTMLDivElement>(null)
   const vditorRef = useRef<Vditor | null>(null)
   const isVditorReadyRef = useRef<boolean>(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const viewModeRef = useRef(viewMode)
+  viewModeRef.current = viewMode
+  const diskContentsMapRef = useRef<Map<string, string>>(new Map())
+  const lastKnownDiskContentRef = useRef<string | null>(null)
+  const pendingHeadingRef = useRef<string | null>(null)
+  const loadSeqRef = useRef(0)
 
   const activeDoc = docs.find((d) => d.id === activeDocId) || docs[0]
   const activeDocRef = useRef(activeDoc)
   activeDocRef.current = activeDoc
+
+  const diskKey = (scope: WorkspaceScope, fileName: string) => `${scope}:${fileName}`
+
+  const normalizeHeadingText = (text: string): string =>
+    text.replace(/^#{1,6}\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+  const scrollToHeading = (headingText: string): boolean => {
+    const targetNorm = normalizeHeadingText(headingText)
+    if (!targetNorm) return false
+    const rootEl = viewModeRef.current === 'preview' ? previewContainerRef.current : vditorContainerRef.current
+    if (!rootEl) return false
+    const candidates = Array.from(
+      rootEl.querySelectorAll('h1, h2, h3, h4, h5, h6, [data-type="heading"]')
+    ) as HTMLElement[]
+    const matched =
+      candidates.find((el) => normalizeHeadingText(el.textContent || '') === targetNorm) ||
+      candidates.find((el) => normalizeHeadingText(el.textContent || '').includes(targetNorm))
+    if (matched) {
+      matched.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return true
+    }
+    return false
+  }
+
+  const flushPendingHeading = () => {
+    const heading = pendingHeadingRef.current
+    if (!heading) return
+    setTimeout(() => {
+      if (pendingHeadingRef.current !== heading) return
+      if (scrollToHeading(heading)) {
+        pendingHeadingRef.current = null
+      }
+    }, 60)
+  }
 
   const showToast = (msg: string) => {
     setToast(msg)
     setTimeout(() => setToast(null), 2500)
   }
 
-  // 1. 初始化加载工作目录与磁盘物理文件（支持子目录）
-  const loadWorkspace = async (targetSubDir = currentDir) => {
+  // 1. 初始化加载工作目录与磁盘物理文件（支持子目录与多工作区）
+  const loadWorkspace = async (
+    targetSubDir = currentDir,
+    targetScope: WorkspaceScope = activeScopeRef.current,
+    preferredDocId?: string
+  ) => {
+    const seq = ++loadSeqRef.current
     try {
       const sdk = getSDK()
       if (sdk?.workspace) {
-        const dir = await sdk.workspace.getDirectory('markdown-editor')
+        const dir = await sdk.workspace.getDirectory(targetScope)
+        if (seq !== loadSeqRef.current) return
         setWorkspaceDir(dir)
-        const allItems = await sdk.workspace.listFiles('markdown-editor', ['.md', '.markdown'], targetSubDir)
+        const allItems = await sdk.workspace.listFiles(targetScope, ['.md', '.markdown'], targetSubDir)
+        if (seq !== loadSeqRef.current) return
         const dirItems = allItems.filter((i) => i.isDirectory)
         const fileItems = allItems.filter((i) => !i.isDirectory)
         setFolders(dirItems)
 
-        if (fileItems.length === 0 && !targetSubDir) {
+        if (fileItems.length === 0 && !targetSubDir && targetScope === 'markdown-editor' && !preferredDocId) {
           // 首次启动，若本地缓存有旧笔记或默认文档，自动无损平滑迁移写入磁盘
           const initialDocs = docs.length > 0 ? docs : DEFAULT_DOCS
           for (const d of initialDocs) {
             const fName = `${(d.title || '未命名文档').replace(/[\\/:*?"<>|]/g, '_')}.md`
-            await sdk.workspace.writeFile(fName, d.content, 'markdown-editor')
+            await sdk.workspace.writeFile(fName, d.content, targetScope)
           }
-          const refreshed = await sdk.workspace.listFiles('markdown-editor', ['.md', '.markdown'], targetSubDir)
+          if (seq !== loadSeqRef.current) return
+          const refreshed = await sdk.workspace.listFiles(targetScope, ['.md', '.markdown'], targetSubDir)
+          if (seq !== loadSeqRef.current) return
           const refFiles = refreshed.filter((i) => !i.isDirectory)
           const loaded: MarkdownDoc[] = []
           for (const f of refFiles) {
-            const content = await sdk.workspace.readFile(f.relativePath, 'markdown-editor')
+            const content = await sdk.workspace.readFile(f.relativePath, targetScope)
+            diskContentsMapRef.current.set(diskKey(targetScope, f.relativePath), content)
             loaded.push({
               id: f.relativePath,
               fileName: f.relativePath,
@@ -139,14 +200,17 @@ export default function App(): JSX.Element {
               updatedAt: f.updatedAt
             })
           }
+          if (seq !== loadSeqRef.current) return
           if (loaded.length > 0) {
             setDocs(loaded)
+            lastKnownDiskContentRef.current = loaded[0].content
             setActiveDocId(loaded[0].id)
           }
         } else {
           const loaded: MarkdownDoc[] = []
           for (const f of fileItems) {
-            const content = await sdk.workspace.readFile(f.relativePath, 'markdown-editor')
+            const content = await sdk.workspace.readFile(f.relativePath, targetScope)
+            diskContentsMapRef.current.set(diskKey(targetScope, f.relativePath), content)
             loaded.push({
               id: f.relativePath,
               fileName: f.relativePath,
@@ -155,12 +219,43 @@ export default function App(): JSX.Element {
               updatedAt: f.updatedAt
             })
           }
+          if (seq !== loadSeqRef.current) return
+
+          if (preferredDocId && !loaded.some((d) => d.id === preferredDocId)) {
+            try {
+              const directContent = await sdk.workspace.readFile(preferredDocId, targetScope)
+              if (seq !== loadSeqRef.current) return
+              diskContentsMapRef.current.set(diskKey(targetScope, preferredDocId), directContent)
+              const baseName = preferredDocId.split('/').pop() || preferredDocId
+              loaded.unshift({
+                id: preferredDocId,
+                fileName: preferredDocId,
+                title: baseName.replace(/\.(md|markdown|txt)$/i, ''),
+                content: directContent,
+                updatedAt: Date.now()
+              })
+            } catch {
+              if (seq !== loadSeqRef.current) return
+              pendingHeadingRef.current = null
+              showToast(`未找到文件: ${preferredDocId}`)
+            }
+          }
+
           setDocs(loaded)
           if (loaded.length > 0) {
-            if (!loaded.some((d) => d.id === activeDocId)) {
-              setActiveDocId(loaded[0].id)
+            const nextDoc =
+              (preferredDocId && loaded.find((d) => d.id === preferredDocId)) ||
+              loaded.find((d) => d.id === activeDocId) ||
+              loaded[0]
+            lastKnownDiskContentRef.current = nextDoc.content
+            if (nextDoc.id === activeDocRef.current?.id && vditorRef.current && isVditorReadyRef.current) {
+              if (vditorRef.current.getValue() !== nextDoc.content) {
+                vditorRef.current.setValue(nextDoc.content)
+              }
             }
+            setActiveDocId(nextDoc.id)
           } else {
+            lastKnownDiskContentRef.current = null
             setActiveDocId('')
           }
         }
@@ -170,9 +265,19 @@ export default function App(): JSX.Element {
     }
   }
 
+  const handleSwitchScope = (nextScope: WorkspaceScope) => {
+    if (nextScope === activeScope) return
+    pendingHeadingRef.current = null
+    setExternalModBanner(null)
+    setActiveScope(nextScope)
+    activeScopeRef.current = nextScope
+    setCurrentDir('')
+    void loadWorkspace('', nextScope)
+  }
+
   const handleNavigateDir = (subDir: string) => {
     setCurrentDir(subDir)
-    loadWorkspace(subDir)
+    void loadWorkspace(subDir, activeScopeRef.current)
   }
 
   const handleNavigateUp = () => {
@@ -189,13 +294,14 @@ export default function App(): JSX.Element {
     if (!trimmed) return
     try {
       const sdk = getSDK()
+      const scope = activeScopeRef.current
       if (sdk?.workspace?.createDirectory) {
         const relPath = currentDir ? `${currentDir}/${trimmed}` : trimmed
-        await sdk.workspace.createDirectory(relPath, 'markdown-editor')
+        await sdk.workspace.createDirectory(relPath, scope)
         showToast(`已创建文件夹: ${trimmed}`)
         setNewFolderName('')
         setShowNewFolderModal(false)
-        await loadWorkspace(currentDir)
+        await loadWorkspace(currentDir, scope)
       }
     } catch (err: any) {
       showToast(`创建文件夹失败: ${err?.message || '未知错误'}`)
@@ -207,41 +313,148 @@ export default function App(): JSX.Element {
     if (!window.confirm(`确定要删除文件夹 "${folderName}" 及其内部包含的所有文档吗？此操作无法撤销。`)) return
     try {
       const sdk = getSDK()
+      const scope = activeScopeRef.current
       if (sdk?.workspace?.deleteFile) {
-        await sdk.workspace.deleteFile(folderRelPath, 'markdown-editor')
+        await sdk.workspace.deleteFile(folderRelPath, scope)
         showToast(`已删除文件夹: ${folderName}`)
-        await loadWorkspace(currentDir)
+        await loadWorkspace(currentDir, scope)
       }
     } catch (err: any) {
       showToast(`删除失败: ${err?.message || '未知错误'}`)
     }
   }
 
+  const checkExternalModification = async () => {
+    const doc = activeDocRef.current
+    const scope = activeScopeRef.current
+    if (!doc?.fileName) return
+    const key = diskKey(scope, doc.fileName)
+    const knownDisk = diskContentsMapRef.current.get(key) ?? lastKnownDiskContentRef.current
+    if (knownDisk === null || knownDisk === undefined) return
+    try {
+      const sdk = getSDK()
+      if (!sdk?.workspace?.readFile) return
+      const diskContent = await sdk.workspace.readFile(doc.fileName, scope)
+      if (activeDocRef.current?.fileName !== doc.fileName || activeScopeRef.current !== scope) return
+      const latestKnown = diskContentsMapRef.current.get(key) ?? lastKnownDiskContentRef.current
+      if (latestKnown !== null && latestKnown !== undefined && diskContent !== latestKnown) {
+        setExternalModBanner({ scope, fileName: doc.fileName, diskContent })
+      } else {
+        setExternalModBanner(null)
+      }
+    } catch {
+      // 忽略文件已被外部移动/删除时的聚焦检查错误
+    }
+  }
+
+  const handleReloadExternal = () => {
+    if (!externalModBanner) return
+    const { scope, fileName, diskContent } = externalModBanner
+    if (activeScopeRef.current !== scope || activeDocRef.current?.fileName !== fileName) {
+      setExternalModBanner(null)
+      return
+    }
+    diskContentsMapRef.current.set(diskKey(scope, fileName), diskContent)
+    lastKnownDiskContentRef.current = diskContent
+    setDocs((prev) =>
+      prev.map((d) => (d.fileName === fileName ? { ...d, content: diskContent, updatedAt: Date.now() } : d))
+    )
+    if (vditorRef.current && isVditorReadyRef.current) {
+      vditorRef.current.setValue(diskContent)
+    }
+    setExternalModBanner(null)
+    showToast('已重新加载磁盘最新内容')
+  }
+
+  const handleIgnoreExternal = () => {
+    if (externalModBanner) {
+      const { scope, fileName, diskContent } = externalModBanner
+      diskContentsMapRef.current.set(diskKey(scope, fileName), diskContent)
+      if (activeScopeRef.current === scope && activeDocRef.current?.fileName === fileName) {
+        lastKnownDiskContentRef.current = diskContent
+      }
+    }
+    setExternalModBanner(null)
+  }
+
   useEffect(() => {
-    loadWorkspace()
+    void loadWorkspace('', activeScopeRef.current)
   }, [])
 
-  // 2. 双重持久化：实时备份到本地缓存
+  // 订阅跨插件 open-file Intent、视图重显与窗口聚焦检测外部修改
   useEffect(() => {
+    const onFocus = () => {
+      void checkExternalModification()
+    }
+    window.addEventListener('focus', onFocus)
+
+    let unsubShown: (() => void) | undefined
+    let unsubIntent: (() => void) | undefined
+    try {
+      const sdk = getSDK()
+      unsubShown = sdk.lifecycle?.onShown?.(() => {
+        void checkExternalModification()
+      })
+      unsubIntent = sdk.lifecycle?.onIntent?.(async (intent: PluginIntent) => {
+        if (!intent || intent.type !== 'open-file') return
+        const rawPath = typeof intent.path === 'string' ? intent.path.replace(/\\/g, '/').replace(/^\/+/, '').trim() : ''
+        if (!rawPath || rawPath.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
+          return
+        }
+        const targetScope: WorkspaceScope = intent.root === 'knowledge-base' ? 'knowledge-base' : 'markdown-editor'
+        const lastSlash = rawPath.lastIndexOf('/')
+        const parentDir = lastSlash >= 0 ? rawPath.slice(0, lastSlash) : ''
+        const heading = typeof intent.heading === 'string' && intent.heading.trim() ? intent.heading.trim() : null
+
+        pendingHeadingRef.current = heading
+        setExternalModBanner(null)
+        setActiveScope(targetScope)
+        activeScopeRef.current = targetScope
+        setCurrentDir(parentDir)
+        await loadWorkspace(parentDir, targetScope, rawPath)
+        flushPendingHeading()
+      })
+    } catch {}
+
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      unsubShown?.()
+      unsubIntent?.()
+    }
+  }, [])
+
+  // 2. 双重持久化：仅个人笔记工作区实时备份到本地缓存
+  useEffect(() => {
+    if (activeScope !== 'markdown-editor') return
     try {
       localStorage.setItem('doujiao_markdown_docs', JSON.stringify(docs))
     } catch (err) {
       console.error('[MarkdownEditor] 保存到本地缓存失败:', err)
     }
-  }, [docs])
+  }, [docs, activeScope])
 
   // 3. 防抖自动写入外部物理文件与历史版本快照
   useEffect(() => {
     if (!activeDoc) return
+    const scope = activeScope
+    const targetName = activeDoc.fileName || `${(activeDoc.title || '文档').replace(/[\\/:*?"<>|]/g, '_')}.md`
+    const key = diskKey(scope, targetName)
+    const knownDisk = diskContentsMapRef.current.get(key)
+    if (knownDisk === activeDoc.content) {
+      return
+    }
     const timer = setTimeout(async () => {
       try {
         const sdk = getSDK()
         if (sdk?.workspace) {
-          const targetName = activeDoc.fileName || `${(activeDoc.title || '文档').replace(/[\\/:*?"<>|]/g, '_')}.md`
           setIsDiskSaving(true)
-          await sdk.workspace.writeFile(targetName, activeDoc.content, 'markdown-editor')
+          await sdk.workspace.writeFile(targetName, activeDoc.content, scope)
+          diskContentsMapRef.current.set(key, activeDoc.content)
+          if (activeScopeRef.current === scope && activeDocRef.current?.fileName === targetName) {
+            lastKnownDiskContentRef.current = activeDoc.content
+          }
           if (sdk.workspace.history) {
-            await sdk.workspace.history.saveSnapshot('markdown-editor', targetName, activeDoc.content, 'auto')
+            await sdk.workspace.history.saveSnapshot(scope, targetName, activeDoc.content, 'auto')
           }
           setIsDiskSaving(false)
         }
@@ -250,7 +463,7 @@ export default function App(): JSX.Element {
       }
     }, 1000)
     return () => clearTimeout(timer)
-  }, [activeDoc?.content])
+  }, [activeDoc?.id, activeDoc?.content, activeScope])
 
   // 快捷键 Ctrl+S / Cmd+S 立即存盘并打快照
   useEffect(() => {
@@ -259,6 +472,7 @@ export default function App(): JSX.Element {
         e.preventDefault()
         const doc = activeDocRef.current
         if (!doc) return
+        const scope = activeScopeRef.current
         const currentContent =
           vditorRef.current && isVditorReadyRef.current
             ? vditorRef.current.getValue()
@@ -267,11 +481,14 @@ export default function App(): JSX.Element {
         if (sdk?.workspace) {
           const targetName = doc.fileName || `${(doc.title || '文档').replace(/[\\/:*?"<>|]/g, '_')}.md`
           setIsDiskSaving(true)
-          await sdk.workspace.writeFile(targetName, currentContent, 'markdown-editor')
+          await sdk.workspace.writeFile(targetName, currentContent, scope)
+          diskContentsMapRef.current.set(diskKey(scope, targetName), currentContent)
+          lastKnownDiskContentRef.current = currentContent
           if (sdk.workspace.history) {
-            await sdk.workspace.history.saveSnapshot('markdown-editor', targetName, currentContent, 'auto', '手动存盘 (Ctrl+S)')
+            await sdk.workspace.history.saveSnapshot(scope, targetName, currentContent, 'auto', '手动存盘 (Ctrl+S)')
           }
           setIsDiskSaving(false)
+          setExternalModBanner(null)
           showToast('已存盘并生成历史快照 💾')
         }
       }
@@ -282,6 +499,10 @@ export default function App(): JSX.Element {
 
   // 更换工作目录
   const handleSelectWorkspaceDir = async () => {
+    if (activeScopeRef.current === 'knowledge-base') {
+      showToast('知识库目录请在知识库设置中更改')
+      return
+    }
     try {
       const sdk = getSDK()
       if (sdk?.workspace) {
@@ -291,7 +512,7 @@ export default function App(): JSX.Element {
           setWorkspaceDir(res.directoryPath)
           setCurrentDir('')
           showToast('工作目录已切换')
-          await loadWorkspace('')
+          await loadWorkspace('', 'markdown-editor')
         }
       }
     } catch (err) {
@@ -305,7 +526,7 @@ export default function App(): JSX.Element {
     try {
       const sdk = getSDK()
       if (sdk?.workspace) {
-        await sdk.workspace.openDirectory('markdown-editor')
+        await sdk.workspace.openDirectory(activeScopeRef.current)
       }
     } catch (err) {
       console.error('打开目录失败:', err)
@@ -314,6 +535,10 @@ export default function App(): JSX.Element {
 
   // 重置工作目录为系统默认
   const handleResetWorkspaceDir = async () => {
+    if (activeScopeRef.current === 'knowledge-base') {
+      showToast('知识库目录请在知识库设置中管理')
+      return
+    }
     try {
       const sdk = getSDK()
       if (sdk?.workspace?.resetDirectory) {
@@ -321,7 +546,7 @@ export default function App(): JSX.Element {
         setWorkspaceDir(defaultDir)
         setCurrentDir('')
         showToast('已恢复系统默认保存目录')
-        await loadWorkspace('')
+        await loadWorkspace('', 'markdown-editor')
       }
     } catch (err) {
       console.error('重置默认目录失败:', err)
@@ -368,15 +593,19 @@ export default function App(): JSX.Element {
             setActiveDocId(existing.id)
             showToast(`已载入文档: ${res.fileName}`)
           } else {
+            const scope = activeScopeRef.current
+            const targetPath = currentDir ? `${currentDir}/${res.fileName}` : res.fileName
             const newDoc: MarkdownDoc = {
-              id: res.fileName,
-              fileName: res.fileName,
+              id: targetPath,
+              fileName: targetPath,
               title,
               content: res.content,
               updatedAt: Date.now()
             }
             if (sdk.workspace.writeFile) {
-              await sdk.workspace.writeFile(res.fileName, res.content, 'markdown-editor')
+              await sdk.workspace.writeFile(targetPath, res.content, scope)
+              diskContentsMapRef.current.set(diskKey(scope, targetPath), res.content)
+              lastKnownDiskContentRef.current = res.content
             }
             setDocs((prev) => [newDoc, ...prev])
             setActiveDocId(newDoc.id)
@@ -490,6 +719,7 @@ export default function App(): JSX.Element {
         if (activeDocRef.current && vditor.getValue() !== activeDocRef.current.content) {
           vditor.setValue(activeDocRef.current.content)
         }
+        flushPendingHeading()
       }
     })
 
@@ -502,14 +732,24 @@ export default function App(): JSX.Element {
     }
   }, [viewMode, Boolean(activeDoc)])
 
-  // 切换当前文档时平滑同步至 Vditor
+  // 切换当前文档时平滑同步至 Vditor 并更新外部修改基线
   useEffect(() => {
+    setExternalModBanner(null)
+    if (activeDoc?.fileName) {
+      const known = diskContentsMapRef.current.get(diskKey(activeScopeRef.current, activeDoc.fileName))
+      if (known !== undefined) {
+        lastKnownDiskContentRef.current = known
+      }
+    }
     if (vditorRef.current && isVditorReadyRef.current && activeDoc) {
       if (vditorRef.current.getValue() !== activeDoc.content) {
         vditorRef.current.setValue(activeDoc.content)
       }
     }
-  }, [activeDocId])
+    if (viewMode === 'preview' || isVditorReadyRef.current) {
+      flushPendingHeading()
+    }
+  }, [activeDocId, activeScope, viewMode])
 
   // 监听系统主题变化实时同步 Vditor 主题
   useEffect(() => {
@@ -758,11 +998,18 @@ export default function App(): JSX.Element {
     const newFileName = `${prefix}${baseName}`
     const oldFileName = activeDoc.fileName
 
+    const scope = activeScopeRef.current
     if (oldFileName && oldFileName !== newFileName) {
       try {
         const sdk = getSDK()
         if (sdk?.workspace) {
-          await sdk.workspace.renameFile(oldFileName, newFileName, 'markdown-editor')
+          await sdk.workspace.renameFile(oldFileName, newFileName, scope)
+          const oldKey = diskKey(scope, oldFileName)
+          const prevDisk = diskContentsMapRef.current.get(oldKey)
+          if (prevDisk !== undefined) {
+            diskContentsMapRef.current.delete(oldKey)
+            diskContentsMapRef.current.set(diskKey(scope, newFileName), prevDisk)
+          }
         }
       } catch (err) {
         console.warn('重命名文件失败:', err)
@@ -795,8 +1042,11 @@ export default function App(): JSX.Element {
 
     try {
       const sdk = getSDK()
+      const scope = activeScopeRef.current
       if (sdk?.workspace) {
-        await sdk.workspace.writeFile(relFileName, defaultContent, 'markdown-editor')
+        await sdk.workspace.writeFile(relFileName, defaultContent, scope)
+        diskContentsMapRef.current.set(diskKey(scope, relFileName), defaultContent)
+        lastKnownDiskContentRef.current = defaultContent
       }
     } catch {}
 
@@ -824,8 +1074,10 @@ export default function App(): JSX.Element {
     if (docToDelete.fileName) {
       try {
         const sdk = getSDK()
+        const scope = activeScopeRef.current
         if (sdk?.workspace) {
-          await sdk.workspace.deleteFile(docToDelete.fileName, 'markdown-editor')
+          await sdk.workspace.deleteFile(docToDelete.fileName, scope)
+          diskContentsMapRef.current.delete(diskKey(scope, docToDelete.fileName))
         }
       } catch (err) {
         console.warn('删除物理文件失败:', err)
@@ -996,8 +1248,10 @@ export default function App(): JSX.Element {
         <div className="p-3 border-b border-slate-800/80 space-y-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xl shrink-0">📝</span>
-              <span className="font-semibold text-xs text-slate-200 whitespace-nowrap">我的文档</span>
+              <span className="text-xl shrink-0">{activeScope === 'knowledge-base' ? '🧠' : '📝'}</span>
+              <span className="font-semibold text-xs text-slate-200 whitespace-nowrap">
+                {activeScope === 'knowledge-base' ? '知识库' : '我的文档'}
+              </span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono whitespace-nowrap">
                 {docs.length} 篇
               </span>
@@ -1008,6 +1262,30 @@ export default function App(): JSX.Element {
               title="收起侧边栏"
             >
               ◀ 收起
+            </button>
+          </div>
+          <div className="flex items-center p-0.5 rounded-lg bg-slate-900 border border-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => handleSwitchScope('markdown-editor')}
+              className={`flex-1 py-1 px-2 rounded-md font-medium transition-colors whitespace-nowrap ${
+                activeScope === 'markdown-editor'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              我的笔记
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchScope('knowledge-base')}
+              className={`flex-1 py-1 px-2 rounded-md font-medium transition-colors whitespace-nowrap ${
+                activeScope === 'knowledge-base'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              知识库
             </button>
           </div>
           <div className="flex items-center gap-1.5">
@@ -1046,25 +1324,40 @@ export default function App(): JSX.Element {
           <div className="flex items-center justify-between text-[11px]">
             <span className="font-medium text-slate-300 flex items-center gap-1">
               <span>📁</span>
-              <span>默认保存目录</span>
-              <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">卸载不丢失</span>
+              <span>{activeScope === 'knowledge-base' ? '知识库根目录' : '默认保存目录'}</span>
+              <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                {activeScope === 'knowledge-base' ? '知识库托管' : '卸载不丢失'}
+              </span>
             </span>
-            <button
-              onClick={() => setShowDirectoryModal(true)}
-              className="text-[10px] text-indigo-400 hover:underline flex items-center gap-0.5"
-              title="设置默认保存目录"
-            >
-              <span>⚙️ 设置</span>
-            </button>
+            {activeScope === 'markdown-editor' && (
+              <button
+                onClick={() => setShowDirectoryModal(true)}
+                className="text-[10px] text-indigo-400 hover:underline flex items-center gap-0.5"
+                title="设置默认保存目录"
+              >
+                <span>⚙️ 设置</span>
+              </button>
+            )}
           </div>
           <div
-            className="text-[10px] font-mono text-slate-400 truncate bg-slate-950/80 px-2 py-1 rounded border border-slate-800/60 cursor-pointer hover:border-slate-700 hover:text-slate-300 transition-colors"
-            onClick={() => setShowDirectoryModal(true)}
-            title={workspaceDir || '默认安全目录：系统用户「文档/Doujiao/Markdown」'}
+            className={`text-[10px] font-mono text-slate-400 truncate bg-slate-950/80 px-2 py-1 rounded border border-slate-800/60 transition-colors ${
+              activeScope === 'markdown-editor' ? 'cursor-pointer hover:border-slate-700 hover:text-slate-300' : ''
+            }`}
+            onClick={() => {
+              if (activeScope === 'markdown-editor') setShowDirectoryModal(true)
+            }}
+            title={
+              workspaceDir ||
+              (activeScope === 'knowledge-base' ? '知识库默认目录：系统用户「文档/豆角知识库」' : '默认安全目录：系统用户「文档/Doujiao/Markdown」')
+            }
           >
-            {workspaceDir ? workspaceDir : '系统用户「文档/Doujiao/Markdown」'}
+            {workspaceDir
+              ? workspaceDir
+              : activeScope === 'knowledge-base'
+                ? '系统用户「文档/豆角知识库」'
+                : '系统用户「文档/Doujiao/Markdown」'}
           </div>
-          <div className="grid grid-cols-3 gap-1 pt-0.5">
+          <div className={`grid ${activeScope === 'knowledge-base' ? 'grid-cols-2' : 'grid-cols-3'} gap-1 pt-0.5`}>
             <button
               onClick={handleOpenWorkspaceDir}
               className="py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] transition-colors flex items-center justify-center gap-1"
@@ -1082,13 +1375,15 @@ export default function App(): JSX.Element {
             >
               <span>📁+ 新建目录</span>
             </button>
-            <button
-              onClick={handleSelectWorkspaceDir}
-              className="py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] transition-colors flex items-center justify-center gap-1"
-              title="选择新文件夹作为默认保存目录"
-            >
-              <span>🔄 更改</span>
-            </button>
+            {activeScope === 'markdown-editor' && (
+              <button
+                onClick={handleSelectWorkspaceDir}
+                className="py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] transition-colors flex items-center justify-center gap-1"
+                title="选择新文件夹作为默认保存目录"
+              >
+                <span>🔄 更改</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1322,6 +1617,34 @@ export default function App(): JSX.Element {
               </div>
             </div>
 
+            {/* 外部修改提示条 */}
+            {externalModBanner &&
+              externalModBanner.fileName === activeDoc.fileName &&
+              externalModBanner.scope === activeScope && (
+                <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between gap-3 text-xs shrink-0">
+                  <div className="flex items-center gap-2 text-amber-200 min-w-0">
+                    <span>⚠️</span>
+                    <span className="truncate font-medium">文件已被外部修改</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleReloadExternal}
+                      className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-medium transition-colors"
+                    >
+                      重新加载
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleIgnoreExternal}
+                      className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+                    >
+                      忽略
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {/* 编辑与预览核心工作区 */}
             <div className="flex-1 flex overflow-hidden relative">
               {/* Vditor 容器（即时渲染 / 双栏分屏） */}
@@ -1346,7 +1669,7 @@ export default function App(): JSX.Element {
 
               {/* 纯预览模式 */}
               {viewMode === 'preview' && (
-                <div className="w-full h-full overflow-y-auto p-8 bg-slate-900/40 select-text">
+                <div ref={previewContainerRef} className="w-full h-full overflow-y-auto p-8 bg-slate-900/40 select-text">
                   <div
                     className="w-full max-w-none prose prose-invert"
                     dangerouslySetInnerHTML={{ __html: renderMarkdown(activeDoc.content) }}
@@ -1530,7 +1853,7 @@ export default function App(): JSX.Element {
         <VersionHistoryDrawer
           isOpen={showHistoryDrawer}
           onClose={() => setShowHistoryDrawer(false)}
-          scope="markdown-editor"
+          scope={activeScope}
           fileName={activeDoc.fileName || `${(activeDoc.title || '文档').replace(/[\\/:*?"<>|]/g, '_')}.md`}
           currentContent={activeDoc.content}
           onRestoreContent={(content) => {

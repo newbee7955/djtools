@@ -12,10 +12,11 @@ const compile = async (path) => ts.transpileModule(
   await readFile(new URL(path, import.meta.url), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
 ).outputText
-const [mainCode, pinCode, shelfCode, pluginViewCode, preloadCode] = await Promise.all([
+const [mainCode, pinCode, shelfCode, pluginIntentCode, pluginViewCode, preloadCode] = await Promise.all([
   compile('../src/main/index.ts'),
   compile('../src/main/container/pin-manager.ts'),
   compile('../src/main/container/shelf-manager.ts'),
+  compile('../src/main/container/plugin-intent.ts'),
   compile('../src/main/container/plugin-view.ts'),
   compile('../src/preload/plugin.ts')
 ])
@@ -153,6 +154,7 @@ function harness({ migrateStorage = () => {}, shelfEnabled = true, assist, onPlu
     })
     return module.exports
   }
+  modules['./plugin-intent'] = run(pluginIntentCode)
   modules['./plugin-view'] = modules['./container/plugin-view'] = run(pluginViewCode)
   const container = modules['./container/plugin-view'].PluginViewContainerManager.getInstance()
   modules['./container/pin-manager'] = run(pinCode)

@@ -1,12 +1,15 @@
 import { WebContentsView, BrowserWindow, app } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
+import type { PluginIntent } from '@doujiao/plugin-sdk'
 import { setupSecurityGuards } from '../security'
+import { PluginIntentQueue, type IntentTarget } from './plugin-intent'
 
 export interface PluginViewInstance {
   pluginId: string
   view: WebContentsView
   isAttached: boolean
+  isLoaded?: boolean
 }
 
 const LIGHT_THEME_CSS = `
@@ -372,6 +375,7 @@ export class PluginViewContainerManager {
   private activePluginId: string | null = null
   private currentBounds: Electron.Rectangle = { x: 220, y: 50, width: 980, height: 750 }
   private currentTheme: string = 'dark'
+  private readonly intentQueue = new PluginIntentQueue()
 
   private constructor() {}
 
@@ -506,10 +510,20 @@ export class PluginViewContainerManager {
     return null
   }
 
+  private toIntentTarget(instance: PluginViewInstance): IntentTarget {
+    return {
+      isLoaded: () => Boolean(instance.isLoaded) && !instance.view.webContents.isDestroyed(),
+      isDestroyed: () => instance.view.webContents.isDestroyed(),
+      sendIntent: (intent: PluginIntent) => {
+        instance.view.webContents.send('plugin:lifecycle:intent', intent)
+      }
+    }
+  }
+
   /**
    * 挂载或切换到指定插件的沙箱视图
    */
-  public async showPlugin(pluginId: string): Promise<void> {
+  public async showPlugin(pluginId: string, intent?: PluginIntent): Promise<void> {
     if (!this.mainWindow) return
 
     // 1. 如果已有其他插件正在显示，先移除其 View
@@ -541,6 +555,10 @@ export class PluginViewContainerManager {
     this.activePluginId = pluginId
     this.updateViewBounds()
     this.applyThemeToView(instance.view, this.currentTheme)
+
+    if (intent) {
+      this.intentQueue.dispatch(pluginId, intent, this.toIntentTarget(instance))
+    }
   }
 
   public getActivePluginId(): string | null {
@@ -569,6 +587,7 @@ export class PluginViewContainerManager {
    * 销毁指定插件沙箱视图
    */
   public destroyPluginView(pluginId: string): void {
+    this.intentQueue.clear(pluginId)
     const instance = this.views.get(pluginId)
     if (instance) {
       if (instance.isAttached && this.mainWindow) {
@@ -586,6 +605,7 @@ export class PluginViewContainerManager {
    * 销毁所有插件沙箱视图（主窗口退出或关闭时彻底释放资源，防止孤儿进程残留）
    */
   public destroyAll(): void {
+    this.intentQueue.clear()
     for (const [pluginId, instance] of this.views.entries()) {
       try {
         if (instance.isAttached && this.mainWindow) {
@@ -655,9 +675,22 @@ export class PluginViewContainerManager {
       webPreferences.allowRunningInsecureContent = false
     })
 
-    // 监听页面加载完成，自动注入当前宿主主题样式
+    const instance: PluginViewInstance = {
+      pluginId,
+      view,
+      isAttached: false,
+      isLoaded: false
+    }
+
+    view.webContents.on('did-start-loading', () => {
+      instance.isLoaded = false
+    })
+
+    // 监听页面加载完成，自动注入当前宿主主题样式并投递挂起的 Intent
     view.webContents.on('did-finish-load', () => {
+      instance.isLoaded = true
       this.applyThemeToView(view, this.currentTheme)
+      this.intentQueue.flush(pluginId, this.toIntentTarget(instance))
     })
 
     // 加载自定义安全协议页面
@@ -666,10 +699,6 @@ export class PluginViewContainerManager {
       console.warn(`[PluginView] 加载插件页面失败 (${pluginUrl}):`, err.message)
     })
 
-    return {
-      pluginId,
-      view,
-      isAttached: false
-    }
+    return instance
   }
 }

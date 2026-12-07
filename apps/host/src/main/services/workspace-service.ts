@@ -25,6 +25,7 @@ export class WorkspaceService {
   private readonly albumReads = new Map<string, Promise<string>>()
   private configFile: string
   private config: Record<string, string> = {}
+  private readonly scopeResolvers = new Map<string, () => string>()
 
   private constructor() {
     this.configFile = path.join(app.getPath('userData'), 'workspace-config.json')
@@ -64,7 +65,22 @@ export class WorkspaceService {
     }
   }
 
+  public setScopeResolver(scope: string, resolver: (() => string) | null): void {
+    if (resolver) {
+      this.scopeResolvers.set(scope, resolver)
+    } else {
+      this.scopeResolvers.delete(scope)
+    }
+  }
+
   public getDefaultDirectory(scope: string): string {
+    if (scope === 'knowledge-base') {
+      const target = path.join(app.getPath('documents'), '豆角知识库')
+      if (!fs.existsSync(target)) {
+        fs.mkdirSync(target, { recursive: true })
+      }
+      return target
+    }
     const base = path.join(app.getPath('documents'), 'Doujiao')
     const folder =
       scope === 'markdown-editor'
@@ -86,6 +102,13 @@ export class WorkspaceService {
   }
 
   public getDirectory(scope: string): string {
+    const resolver = this.scopeResolvers.get(scope)
+    if (resolver) {
+      return resolver()
+    }
+    if (scope === 'knowledge-base') {
+      return this.getDefaultDirectory(scope)
+    }
     const custom = this.config[scope] ?? (scope==='markdown-editor' ? this.config.markdown : undefined)
     // A disconnected album must stay selected. Even a single existsSync on SMB can
     // block all host windows for the duration of the network redirector's timeout.
@@ -96,6 +119,9 @@ export class WorkspaceService {
   }
 
   public setDirectory(scope: string, dirPath: string): string {
+    if (scope === 'knowledge-base') {
+      throw new Error('知识库目录由知识库设置管理，不可在此修改')
+    }
     if (!fs.existsSync(dirPath)) {
       fs.mkdirSync(dirPath, { recursive: true })
     }
@@ -104,6 +130,9 @@ export class WorkspaceService {
 
   // The directory chooser has already verified that the selected path exists.
   public setSelectedDirectory(scope: string, dirPath: string): string {
+    if (scope === 'knowledge-base') {
+      throw new Error('知识库目录由知识库设置管理，不可在此修改')
+    }
     if (scope === 'time-album' && this.config[scope] !== dirPath) {
       this.albumScan?.abort()
       this.scannedAlbumRoot = undefined
@@ -114,6 +143,9 @@ export class WorkspaceService {
   }
 
   public resetDirectory(scope: string): string {
+    if (scope === 'knowledge-base') {
+      throw new Error('知识库目录由知识库设置管理，不可在此重置')
+    }
     if (scope === 'time-album') {
       this.albumScan?.abort()
       this.scannedAlbumRoot = undefined
@@ -197,6 +229,12 @@ export class WorkspaceService {
     onBatch?: (files: WorkspaceFileItem[]) => void
   ): Promise<WorkspaceFileItem[]> {
     const baseDir = this.getDirectory(scope)
+    if (scope === 'knowledge-base' && subPath) {
+      const firstSeg = subPath.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0]?.toLowerCase()
+      if (firstSeg === '.kb' || firstSeg === 'assets') {
+        return []
+      }
+    }
     const targetDir = subPath ? await workspaceChildForRead(baseDir, subPath) : baseDir
     const extSet = extensions && extensions.length > 0
       ? new Set(extensions.map((e) => (e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`)))
@@ -253,6 +291,9 @@ export class WorkspaceService {
         for (const entry of entries) {
           albumScan?.signal.throwIfAborted()
           if (entry.isSymbolicLink() || entry.name.startsWith('.') || entry.name === 'node_modules') continue
+          if (scope === 'knowledge-base' && entry.isDirectory() && (entry.name === '.kb' || entry.name.toLowerCase() === 'assets')) {
+            continue
+          }
 
           const ext = path.extname(entry.name).toLowerCase()
           const fullPath = path.join(dir, entry.name)
