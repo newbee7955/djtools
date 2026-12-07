@@ -3,10 +3,11 @@ import {
   type KbCardDecision,
   type KbCardPayload,
   type KbEntryType,
+  type KbFileIngestMode,
   type KbPrivacy
 } from '../../shared/kb.ts'
 
-const VALID_ACTIONS = new Set<KbCardDecision['action']>(['save', 'cancel', 'open-existing'])
+const VALID_ACTIONS = new Set<KbCardDecision['action']>(['save', 'cancel', 'open-existing', 'merge-existing'])
 const VALID_TYPES = new Set<KbEntryType>(KB_ENTRY_TYPES)
 
 export interface CardWorkArea {
@@ -27,6 +28,12 @@ export function sanitizeDecision(raw: unknown): KbCardDecision | null {
   const action = record.action as KbCardDecision['action']
   const out: KbCardDecision = { jobId: record.jobId, action }
 
+  if (action === 'merge-existing') {
+    const target = typeof record.mergeTargetPath === 'string' ? record.mergeTargetPath.trim() : ''
+    if (!target) return null
+    out.mergeTargetPath = target
+  }
+
   if (record.overrides && typeof record.overrides === 'object') {
     const ov = record.overrides as Record<string, unknown>
     const cleanOv: NonNullable<KbCardDecision['overrides']> = {}
@@ -45,6 +52,9 @@ export function sanitizeDecision(raw: unknown): KbCardDecision | null {
     if (ov.privacy === 'normal' || ov.privacy === 'private') {
       cleanOv.privacy = ov.privacy as KbPrivacy
     }
+    if (ov.fileIngestMode === 'link' || ov.fileIngestMode === 'copy') {
+      cleanOv.fileIngestMode = ov.fileIngestMode as KbFileIngestMode
+    }
     out.overrides = cleanOv
   }
 
@@ -54,7 +64,7 @@ export function sanitizeDecision(raw: unknown): KbCardDecision | null {
 /** Compute bottom-right window bounds clamped to the display work area for the visible card stack. */
 export function computeBounds(
   workArea: CardWorkArea,
-  visible: Pick<KbCardPayload, 'duplicateOf' | 'sensitiveWarning'>[],
+  visible: Pick<KbCardPayload, 'duplicateOf' | 'sensitiveWarning' | 'relations' | 'sourceType'>[],
   queuedMore: number
 ): { x: number; y: number; width: number; height: number } {
   const width = Math.min(420, Math.max(320, workArea.width - 32))
@@ -62,6 +72,13 @@ export function computeBounds(
     let h = 196
     if (card.duplicateOf) h += 30
     if (card.sensitiveWarning && card.sensitiveWarning.length > 0) h += 30
+    const activeRelations = Array.isArray(card.relations)
+      ? card.relations.filter((r) => r.relation !== 'unrelated')
+      : []
+    if (activeRelations.length > 0) {
+      h += Math.min(92, 22 + activeRelations.length * 24)
+    }
+    if (card.sourceType === 'file') h += 24
     return sum + h
   }, 0)
   const gaps = Math.max(0, visible.length - 1) * 8
@@ -75,6 +92,12 @@ export function computeBounds(
 }
 
 /** Determine the fallback decision when the confirmation window closes unexpectedly (e.g. Alt+F4). */
-export function resolveUnexpectedCloseAction(payload: Pick<KbCardPayload, 'duplicateOf'>): 'save' | 'cancel' {
-  return payload.duplicateOf ? 'cancel' : 'save'
+export function resolveUnexpectedCloseAction(
+  payload: Pick<KbCardPayload, 'duplicateOf' | 'relations'>
+): 'save' | 'cancel' {
+  if (payload.duplicateOf) return 'cancel'
+  if (Array.isArray(payload.relations) && payload.relations.some((r) => r.relation === 'duplicate')) {
+    return 'cancel'
+  }
+  return 'save'
 }

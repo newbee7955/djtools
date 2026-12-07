@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { KbJobRecord, KbPrivacy, KbSourceType } from '../../shared/kb.ts'
 import { workspaceChild } from '../services/workspace-path.ts'
+import { restoreRelationSnapshots } from './relations.ts'
 
 const TERMINAL_STATES = new Set(['written', 'indexed', 'failed', 'canceled', 'reverted'])
 const PRE_CONFIRM_UNDOABLE_STATES = new Set(['captured', 'extracted', 'classified', 'awaiting_confirm'])
@@ -39,6 +40,7 @@ function assertValidJobId(jobId: string): string {
 /** External side-effect dependencies required by `KbJobManager`. */
 export interface KbJobManagerDeps {
   trashItem: (absPath: string) => Promise<void>
+  onEntriesChanged?: (relativePaths: string[]) => void | Promise<void>
 }
 
 /**
@@ -311,11 +313,17 @@ export class KbJobManager {
         if (!job.writtenAt || Date.now() - job.writtenAt > UNDO_WINDOW_MS) {
           throw new Error('已超过 24 小时撤销窗口')
         }
-        if (job.writtenPath) {
+        if (job.writtenPath && !job.mergedIntoPath) {
           const abs = workspaceChild(this.rootDir, job.writtenPath, false)
           await this.deps.trashItem(abs)
         }
-        if (job.contentSha256) {
+        if (job.relationSnapshots && job.relationSnapshots.length > 0) {
+          const restored = await restoreRelationSnapshots(this.rootDir, job.relationSnapshots)
+          if (restored.length > 0) {
+            await this.deps.onEntriesChanged?.(restored)
+          }
+        }
+        if (job.contentSha256 && !job.mergedIntoPath) {
           await this.unregisterContentHash(job.contentSha256, job.writtenPath)
         }
         await this.cleanupInboxPayload(jobId)

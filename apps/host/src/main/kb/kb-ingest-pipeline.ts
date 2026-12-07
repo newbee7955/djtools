@@ -13,9 +13,14 @@ import {
   type KbFrontMatter,
   type KbJobRecord,
   type KbPrivacy,
+  type KbRelationAssessment,
+  type KbRelationUndoSnapshot,
+  type KbSearchRequest,
+  type KbSearchResponse,
   type KbSourceMeta,
   type KbSourceType
 } from '../../shared/kb.ts'
+import type { AiChatRequest, AiChatResult } from '../ai/openai-compat.ts'
 import type { KbConfigStore } from './kb-config.ts'
 import { initKbDirectory } from './kb-config.ts'
 import { detectSensitiveContent } from './sensitive.ts'
@@ -25,15 +30,23 @@ import {
   sanitizeCategoryPath,
   sanitizePathSegment,
   scanKbContext,
+  validateEditableEntryPath,
   writeKbEntryAtomic
 } from './entry-writer.ts'
 import { detectImageMime, prepareImageForVision, type ImageResizer } from './image-prep.ts'
 import { buildInboxFallback, classifyWithFallback, type ClassifyDeps } from './classify.ts'
+import {
+  applyRelationActions,
+  assessKnowledgeRelations,
+  findRelationCandidates,
+  mergeIntoExistingEntry
+} from './relations.ts'
 import { parseFileForKb } from './parsers/index.ts'
 import type { KbJobManager } from './jobs.ts'
 import { workspaceChild } from '../services/workspace-path.ts'
 
-export interface KbPipelineAiAdapter extends ClassifyDeps {
+export interface KbPipelineAiAdapter extends Omit<ClassifyDeps, 'chat'> {
+  chat: (purpose: 'classify' | 'vision-ingest' | 'relation', request: AiChatRequest) => Promise<AiChatResult>
   ensureCloudConsent: (options?: { isImage?: boolean }) => Promise<boolean>
 }
 
@@ -43,8 +56,10 @@ export interface KbIngestPipelineDeps {
   ai: KbPipelineAiAdapter
   confirmCard: (payload: KbCardPayload) => Promise<KbCardDecision>
   resizeImage?: ImageResizer
+  searchForRelations?: (req: KbSearchRequest) => Promise<KbSearchResponse>
   onOpenEntry?: (relativePath: string, heading?: string) => void | Promise<void>
   onEntryWritten?: (relativePath: string) => void | Promise<void>
+  onEntriesChanged?: (relativePaths: string[]) => void | Promise<void>
 }
 
 export interface ReprocessEntryResult {
@@ -287,6 +302,46 @@ export class KbIngestPipeline {
       const defaultFileIngestMode: KbFileIngestMode | undefined =
         job.sourceType === 'file' ? (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE) : undefined
 
+      let relations: KbRelationAssessment[] = []
+      if (
+        !duplicateOf &&
+        cfg.aiEnabled &&
+        suggestedPrivacy !== 'private' &&
+        classification.ai.status === 'done' &&
+        classification.space !== KB_RESERVED_INBOX_SPACE &&
+        this.deps.searchForRelations
+      ) {
+        try {
+          const candidates = await findRelationCandidates(cfg.rootDir, this.deps.searchForRelations, {
+            space: classification.space,
+            title: classification.title,
+            summary: classification.summary
+          })
+          if (candidates.length > 0) {
+            const assessed = await assessKnowledgeRelations(
+              this.deps.ai,
+              {
+                title: classification.title,
+                space: classification.space,
+                category: classification.category,
+                type: classification.type,
+                summary: classification.summary,
+                content: data.isImage ? (classification.content ?? '') : data.extractedText
+              },
+              candidates
+            )
+            relations = assessed.filter((r) => r.relation !== 'unrelated')
+          }
+        } catch {
+          relations = []
+        }
+      }
+
+      const semanticDuplicate = relations.find((r) => r.relation === 'duplicate')
+      const effectiveDuplicateOf =
+        duplicateOf ??
+        (semanticDuplicate ? { path: semanticDuplicate.targetPath, title: semanticDuplicate.targetTitle } : null)
+
       const decision = await this.deps.confirmCard({
         jobId: job.id,
         title: classification.title,
@@ -302,7 +357,8 @@ export class KbIngestPipeline {
         sourceType: job.sourceType,
         sourcePath: job.sourcePath,
         fileIngestMode: defaultFileIngestMode,
-        duplicateOf: duplicateOf ?? undefined,
+        duplicateOf: effectiveDuplicateOf ?? undefined,
+        relations: relations.length > 0 ? relations : undefined,
         sensitiveWarning: sensitive.sensitive ? sensitive.reasons : undefined,
         aiStatus: classification.ai.status,
         aiReason: classification.ai.reason,
@@ -310,8 +366,8 @@ export class KbIngestPipeline {
         queuedMoreCount: 0
       })
 
-      if (decision.action === 'open-existing' && duplicateOf) {
-        await this.deps.onOpenEntry?.(duplicateOf.path)
+      if (decision.action === 'open-existing' && effectiveDuplicateOf) {
+        await this.deps.onOpenEntry?.(effectiveDuplicateOf.path)
         await this.deps.jobManager.cleanupInboxPayload(job.id)
         return this.deps.jobManager.updateJob(job.id, { state: 'canceled' })
       }
@@ -319,6 +375,33 @@ export class KbIngestPipeline {
       if (decision.action === 'cancel') {
         await this.deps.jobManager.cleanupInboxPayload(job.id)
         return this.deps.jobManager.updateJob(job.id, { state: 'canceled' })
+      }
+
+      if (decision.action === 'merge-existing') {
+        const mergeTargetPath = decision.mergeTargetPath?.trim()
+        if (!mergeTargetPath) {
+          throw new Error('合并目标条目路径不能为空')
+        }
+        const { normalizedRel } = validateEditableEntryPath(cfg.rootDir, mergeTargetPath)
+        const rawContent = data.isImage ? (classification.content ?? '') : data.extractedText
+        const merged = await this.serializeWrite(() =>
+          mergeIntoExistingEntry(cfg.rootDir, normalizedRel, {
+            title: decision.overrides?.title?.trim() || classification.title,
+            summary: classification.summary,
+            rawContent
+          })
+        )
+        await this.deps.jobManager.cleanupInboxPayload(job.id)
+        const updated = await this.deps.jobManager.updateJob(job.id, {
+          state: 'written',
+          privacy: suggestedPrivacy,
+          writtenPath: merged.updatedPath,
+          mergedIntoPath: merged.updatedPath,
+          relationSnapshots: [merged.snapshot],
+          writtenAt: Date.now()
+        })
+        await this.deps.onEntryWritten?.(merged.updatedPath)
+        return updated
       }
 
       const finalTitle = decision.overrides?.title?.trim() || classification.title
@@ -346,7 +429,11 @@ export class KbIngestPipeline {
           : undefined
       const shouldOmitFileAttachment = job.sourceType === 'file' && effectiveFileIngestMode === 'link'
 
-      const written = await this.serializeWrite(async () => {
+      const actionableRelations = relations.filter(
+        (r) => r.relation === 'supplement' || r.relation === 'update' || r.relation === 'conflict'
+      )
+
+      const { written, relationSnapshots, relationUpdatedPaths } = await this.serializeWrite(async () => {
         const result = await writeKbEntryAtomic(cfg.rootDir, {
           title: finalTitle,
           space: finalSpace,
@@ -379,7 +466,14 @@ export class KbIngestPipeline {
             result.frontMatter.title
           )
         }
-        return result
+        let snapshots: KbRelationUndoSnapshot[] = []
+        let updatedPaths: string[] = []
+        if (finalPrivacy !== 'private' && actionableRelations.length > 0) {
+          const applied = await applyRelationActions(cfg.rootDir, result.relativePath, actionableRelations)
+          snapshots = applied.snapshots
+          updatedPaths = applied.updatedPaths
+        }
+        return { written: result, relationSnapshots: snapshots, relationUpdatedPaths: updatedPaths }
       })
 
       await this.deps.jobManager.cleanupInboxPayload(job.id)
@@ -388,11 +482,23 @@ export class KbIngestPipeline {
         privacy: finalPrivacy,
         writtenPath: written.relativePath,
         attachmentPath: written.attachmentRelPath,
+        ...(relationSnapshots.length > 0 ? { relationSnapshots } : {}),
         ...(effectiveFileIngestMode !== undefined ? { fileIngestMode: effectiveFileIngestMode } : {}),
         ...(data.sourceMtime !== undefined ? { sourceMtime: data.sourceMtime } : {}),
         writtenAt: Date.now()
       })
       await this.deps.onEntryWritten?.(written.relativePath)
+      if (relationUpdatedPaths.length > 0) {
+        if (this.deps.onEntriesChanged) {
+          await this.deps.onEntriesChanged(relationUpdatedPaths)
+        } else if (this.deps.onEntryWritten) {
+          for (const rel of relationUpdatedPaths) {
+            if (rel !== written.relativePath) {
+              await this.deps.onEntryWritten(rel)
+            }
+          }
+        }
+      }
       return updated
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -576,6 +682,33 @@ export class KbIngestPipeline {
   }
 
   public async undoJob(jobId: string): Promise<KbJobRecord> {
-    return this.deps.jobManager.undoJob(jobId)
+    const before = await this.deps.jobManager.getJob(jobId)
+    const reverted = await this.deps.jobManager.undoJob(jobId)
+    if (reverted.state === 'reverted' && before?.relationSnapshots && before.relationSnapshots.length > 0) {
+      const cfg = this.deps.configStore.getConfig()
+      const restoredPaths = [
+        ...new Set(
+          before.relationSnapshots
+            .map((snap) => snap.relativePath)
+            .filter((rel) => {
+              try {
+                return existsSync(workspaceChild(cfg.rootDir, rel, false))
+              } catch {
+                return false
+              }
+            })
+        )
+      ]
+      if (restoredPaths.length > 0) {
+        if (this.deps.onEntriesChanged) {
+          await this.deps.onEntriesChanged(restoredPaths)
+        } else if (this.deps.onEntryWritten) {
+          for (const rel of restoredPaths) {
+            await this.deps.onEntryWritten(rel)
+          }
+        }
+      }
+    }
+    return reverted
   }
 }

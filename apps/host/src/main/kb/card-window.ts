@@ -202,13 +202,19 @@ function buildCardHtml(): string {
   input.cat, input.tags { flex: 1; }
   input:focus, select:focus { outline: 1px solid #10b981; border-color: #10b981; }
   .warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.28); border-radius: 6px; padding: 4px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.35; }
+  .rel-box { background: rgba(56, 189, 248, 0.12); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.26); border-radius: 6px; padding: 5px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.35; display: flex; flex-direction: column; gap: 3px; }
+  .rel-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .file-mode-row { display: flex; align-items: center; margin-bottom: 6px; font-size: 11px; color: #cbd5e1; }
+  .file-mode-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; }
   .summary { color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; font-size: 11px; }
   .actions { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .cd { color: #94a3b8; font-size: 11px; }
-  .btn-group { display: flex; gap: 6px; align-items: center; }
+  .btn-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
   button { border: none; border-radius: 6px; padding: 5px 10px; font-size: 11px; cursor: pointer; font-weight: 500; }
   .save { background: #10b981; color: #fff; }
   .save:hover { background: #059669; }
+  .merge-btn { background: rgba(56, 189, 248, 0.2); color: #e0f2fe; }
+  .merge-btn:hover { background: rgba(56, 189, 248, 0.34); }
   .cancel { background: rgba(148, 163, 184, 0.2); color: #e2e8f0; }
   .cancel:hover { background: rgba(148, 163, 184, 0.32); }
   .more { text-align: center; font-size: 11px; color: #cbd5e1; background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 999px; padding: 3px 10px; align-self: flex-end; }
@@ -228,6 +234,12 @@ function buildCardHtml(): string {
     { value: 'idea', label: '灵感想法' }
   ];
   const VALID_ENTRY_TYPES = new Set(ENTRY_TYPE_OPTIONS.map((t) => t.value));
+  const RELATION_LABELS = {
+    duplicate: '语义重复',
+    supplement: '补充现有条目',
+    update: '更新（保存后将旧条目标记为已过时）',
+    conflict: '冲突（保存后将旧条目标记为已过时）'
+  };
 
   const cardNodes = new Map();
   const hovered = new Set();
@@ -273,13 +285,20 @@ function buildCardHtml(): string {
     domSeq += 1;
     const listId = 'cat-list-' + domSeq;
     const initType = VALID_ENTRY_TYPES.has(c.type) ? c.type : 'knowledge';
+    const isFileSource = c.sourceType === 'file';
+    const meaningfulRelations = Array.isArray(c.relations)
+      ? c.relations.filter((r) => r && r.relation !== 'unrelated' && typeof r.targetPath === 'string' && r.targetPath)
+      : [];
+    const hasDuplicateRelation = meaningfulRelations.some((r) => r.relation === 'duplicate');
+    const mergeTargetPath = meaningfulRelations.length > 0 ? meaningfulRelations[0].targetPath : '';
     const state = {
       title: String(c.title || ''),
       space: String(c.space || ''),
       category: String(c.category || ''),
       type: initType,
       tags: Array.isArray(c.tags) ? c.tags.slice() : [],
-      privacy: c.privacy === 'private' ? 'private' : 'normal'
+      privacy: c.privacy === 'private' ? 'private' : 'normal',
+      fileIngestMode: isFileSource ? (c.fileIngestMode === 'copy' ? 'copy' : 'link') : undefined
     };
 
     const el = document.createElement('div');
@@ -297,6 +316,21 @@ function buildCardHtml(): string {
       sensWarn.className = 'warn warn-sens';
       sensWarn.textContent = '敏感内容（' + c.sensitiveWarning.join('、') + '），已跳过云端 AI 放入收件箱';
       el.appendChild(sensWarn);
+    }
+
+    if (meaningfulRelations.length > 0) {
+      const relBox = document.createElement('div');
+      relBox.className = 'rel-box';
+      for (const rel of meaningfulRelations) {
+        const relItem = document.createElement('div');
+        relItem.className = 'rel-item';
+        const badge = RELATION_LABELS[rel.relation] || rel.relation;
+        const targetLabel = rel.targetTitle || rel.targetPath;
+        const reasonPart = rel.reason ? '：' + rel.reason : '';
+        relItem.textContent = '[' + badge + '] 《' + targetLabel + '》' + reasonPart;
+        relBox.appendChild(relItem);
+      }
+      el.appendChild(relBox);
     }
 
     const rowTitle = document.createElement('div');
@@ -400,6 +434,26 @@ function buildCardHtml(): string {
       el.appendChild(summaryEl);
     }
 
+    if (isFileSource) {
+      const fileRow = document.createElement('div');
+      fileRow.className = 'file-mode-row';
+      const label = document.createElement('label');
+      label.className = 'file-mode-label';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'file-copy-chk';
+      chk.checked = state.fileIngestMode === 'copy';
+      chk.onchange = () => {
+        state.fileIngestMode = chk.checked ? 'copy' : 'link';
+      };
+      const labelText = document.createElement('span');
+      labelText.textContent = '同时归档副本到 assets/';
+      label.appendChild(chk);
+      label.appendChild(labelText);
+      fileRow.appendChild(label);
+      el.appendChild(fileRow);
+    }
+
     const actionsEl = document.createElement('div');
     actionsEl.className = 'actions';
     const cdEl = document.createElement('span');
@@ -411,6 +465,7 @@ function buildCardHtml(): string {
     let submitted = false;
     let timerId = null;
     let openBtn = null;
+    let mergeBtn = null;
 
     const cleanup = () => {
       if (timerId !== null) {
@@ -428,20 +483,34 @@ function buildCardHtml(): string {
       cancelBtn.disabled = true;
       saveBtn.disabled = true;
       if (openBtn) openBtn.disabled = true;
-      const payload = action === 'save'
-        ? {
-            jobId: c.jobId,
-            action,
-            overrides: {
-              title: state.title,
-              space: state.space,
-              category: state.category,
-              type: state.type,
-              tags: state.tags.slice(),
-              privacy: state.privacy
-            }
-          }
-        : { jobId: c.jobId, action };
+      if (mergeBtn) mergeBtn.disabled = true;
+      let payload;
+      if (action === 'save') {
+        const overrides = {
+          title: state.title,
+          space: state.space,
+          category: state.category,
+          type: state.type,
+          tags: state.tags.slice(),
+          privacy: state.privacy
+        };
+        if (isFileSource) {
+          overrides.fileIngestMode = state.fileIngestMode === 'copy' ? 'copy' : 'link';
+        }
+        payload = {
+          jobId: c.jobId,
+          action,
+          overrides
+        };
+      } else if (action === 'merge-existing') {
+        payload = {
+          jobId: c.jobId,
+          action,
+          mergeTargetPath
+        };
+      } else {
+        payload = { jobId: c.jobId, action };
+      }
       window.kbCardAPI.decide(payload);
     };
 
@@ -452,6 +521,15 @@ function buildCardHtml(): string {
       openBtn.textContent = '打开已有';
       openBtn.onclick = () => decide('open-existing');
       btnGroup.appendChild(openBtn);
+    }
+
+    if (mergeTargetPath) {
+      mergeBtn = document.createElement('button');
+      mergeBtn.type = 'button';
+      mergeBtn.className = 'merge-btn';
+      mergeBtn.textContent = '合并到旧条目';
+      mergeBtn.onclick = () => decide('merge-existing');
+      btnGroup.appendChild(mergeBtn);
     }
 
     const cancelBtn = document.createElement('button');
@@ -473,7 +551,7 @@ function buildCardHtml(): string {
     el.appendChild(actionsEl);
 
     let remaining = Math.ceil((c.autoSaveMs || 5000) / 1000);
-    const pauseAuto = Boolean(c.duplicateOf);
+    const pauseAuto = Boolean(c.duplicateOf || hasDuplicateRelation);
     const isPaused = () => hovered.has(c.jobId) || focused.has(c.jobId);
     const updateCdLabel = () => {
       if (pauseAuto) {
