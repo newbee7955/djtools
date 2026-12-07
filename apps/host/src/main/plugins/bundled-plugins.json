@@ -45,10 +45,10 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "publisher": "doujiao-official",
     "name": "知识库",
-    "description": "AI 个人知识库：支持多入口自动归类收录、本地 bge-base 向量与中文全文混合检索、条目管理与一键跳转编辑",
+    "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步",
     "icon": "📚",
     "permissions": [
       {
@@ -59,8 +59,8 @@
       "doujiao": ">=1.4.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 61897,
-    "sha256": "058d5f495134d7311cfd1673447102a5449efa374bb1240b1c4e205d9172a60d"
+    "size": 76672,
+    "sha256": "21e6c42c0fbfc28dca036d066f28a7f93c674e87c4b611375b84609871f65a0e"
   },
   {
     "id": "lan-transfer",
