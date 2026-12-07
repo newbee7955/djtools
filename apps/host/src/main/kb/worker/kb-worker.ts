@@ -1,0 +1,362 @@
+import { randomUUID } from 'node:crypto'
+import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from '../embedding-models.ts'
+import type {
+  KbHostEmbedReply,
+  KbHostEmbedRequest,
+  KbReloadModelParams,
+  KbWorkerInitParams,
+  KbWorkerProgressEvent,
+  KbWorkerRpcRequest,
+  KbWorkerRpcResponse
+} from '../worker-client-core.ts'
+import { LocalBgeEmbedder, type EmbedderLike } from './embedder.ts'
+import { l2Normalize } from './quantize.ts'
+import type { KbSearchFilters } from './search.ts'
+import { KbIndexCoordinator, type KbTaskPriority } from './watcher.ts'
+
+export interface WorkerPortLike {
+  postMessage(message: unknown): void
+  on(event: 'message', listener: (messageEvent: { data: unknown }) => void): unknown
+}
+
+interface PendingHostEmbed {
+  resolve: (vectors: Float32Array[]) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+const HOST_EMBED_TIMEOUT_MS = 60_000
+
+/**
+ * Embedder proxy inside `kb-worker` that delegates remote embedding calls over `parentPort`
+ * so the worker process itself never opens direct network connections.
+ */
+class HostBridgedEmbedder implements EmbedderLike {
+  public readonly modelId: string
+  public readonly dims: number
+
+  private readonly port: WorkerPortLike
+  private readonly pending = new Map<string, PendingHostEmbed>()
+  private disposed = false
+
+  constructor(port: WorkerPortLike, modelId: string, dims: number) {
+    this.port = port
+    this.modelId = modelId
+    this.dims = dims
+  }
+
+  public handleReply(reply: KbHostEmbedReply): void {
+    const entry = this.pending.get(reply.reqId)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.pending.delete(reply.reqId)
+
+    if (reply.error) {
+      entry.reject(new Error(reply.error))
+      return
+    }
+    if (!Array.isArray(reply.vectors)) {
+      entry.reject(new Error('Host embed reply missing vectors'))
+      return
+    }
+
+    const normalized = reply.vectors.map((vec) => {
+      const f32 = vec instanceof Float32Array ? new Float32Array(vec) : Float32Array.from(vec)
+      return l2Normalize(f32)
+    })
+    entry.resolve(normalized)
+  }
+
+  public async embedDocuments(texts: string[]): Promise<Float32Array[]> {
+    if (texts.length === 0) return []
+    return this.request('documents', texts)
+  }
+
+  public async embedQuery(query: string): Promise<Float32Array> {
+    const vectors = await this.request('query', [query])
+    if (!vectors[0]) {
+      throw new Error('Host embed returned empty query vector')
+    }
+    return vectors[0]
+  }
+
+  public async dispose(): Promise<void> {
+    this.disposed = true
+    for (const [reqId, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer)
+      this.pending.delete(reqId)
+      entry.reject(new Error('HostBridgedEmbedder disposed'))
+    }
+  }
+
+  private request(kind: 'documents' | 'query', texts: string[]): Promise<Float32Array[]> {
+    if (this.disposed) {
+      return Promise.reject(new Error('HostBridgedEmbedder is disposed'))
+    }
+    const reqId = randomUUID()
+    return new Promise<Float32Array[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId)
+        reject(new Error(`Host embed request "${kind}" timed out after ${HOST_EMBED_TIMEOUT_MS}ms`))
+      }, HOST_EMBED_TIMEOUT_MS)
+      timer.unref?.()
+
+      this.pending.set(reqId, { resolve, reject, timer })
+      try {
+        this.port.postMessage({
+          event: 'host-embed',
+          reqId,
+          kind,
+          texts
+        } satisfies KbHostEmbedRequest)
+      } catch (err) {
+        clearTimeout(timer)
+        this.pending.delete(reqId)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+}
+
+/**
+ * Runtime controller attached to Electron's `process.parentPort` (or a mock port in tests).
+ */
+export class KbWorkerRuntime {
+  private readonly port: WorkerPortLike
+  private coordinator: KbIndexCoordinator | null = null
+  private embedder: EmbedderLike | null = null
+  private bridgedEmbedder: HostBridgedEmbedder | null = null
+  private lastInitParams: KbWorkerInitParams | null = null
+  private unsubscribeProgress: (() => void) | null = null
+
+  constructor(port: WorkerPortLike) {
+    this.port = port
+    this.port.on('message', (event) => {
+      this.onMessage(event?.data)
+    })
+  }
+
+  private onMessage(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return
+
+    const maybeReply = raw as Partial<KbHostEmbedReply>
+    if (maybeReply.event === 'host-embed-reply' && typeof maybeReply.reqId === 'string') {
+      this.bridgedEmbedder?.handleReply(maybeReply as KbHostEmbedReply)
+      return
+    }
+
+    const req = raw as Partial<KbWorkerRpcRequest>
+    if (typeof req.id === 'string' && typeof req.method === 'string') {
+      void this.dispatchRpc(req as KbWorkerRpcRequest)
+    }
+  }
+
+  private async dispatchRpc(req: KbWorkerRpcRequest): Promise<void> {
+    try {
+      const result = await this.handleMethod(req.method, req.params)
+      this.port.postMessage({
+        id: req.id,
+        ok: true,
+        result
+      } satisfies KbWorkerRpcResponse)
+    } catch (err) {
+      this.port.postMessage({
+        id: req.id,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      } satisfies KbWorkerRpcResponse)
+    }
+  }
+
+  private async resolveEmbedder(params: {
+    modelsBaseDir?: string
+    embeddingMode?: 'local' | 'remote' | 'none'
+    embeddingModel?: string
+    dims?: number
+  }): Promise<EmbedderLike | null> {
+    const mode = params.embeddingMode ?? (params.modelsBaseDir ? 'local' : 'none')
+
+    if (mode === 'none') {
+      return null
+    }
+
+    if (mode === 'remote') {
+      const bridge = new HostBridgedEmbedder(
+        this.port,
+        params.embeddingModel ?? 'remote',
+        params.dims ?? BGE_DIMS
+      )
+      this.bridgedEmbedder = bridge
+      return bridge
+    }
+
+    // Local mode: strictly check disk files only (never download inside kb-worker)
+    if (!params.modelsBaseDir) {
+      return null
+    }
+    const manager = new EmbeddingModelManager(params.modelsBaseDir)
+    const ready = await manager.isReady()
+    if (!ready) {
+      return null
+    }
+    return new LocalBgeEmbedder({
+      modelsBaseDir: params.modelsBaseDir
+    })
+  }
+
+  private async disposeEmbedder(): Promise<void> {
+    this.bridgedEmbedder = null
+    if (this.embedder) {
+      const current = this.embedder
+      this.embedder = null
+      await current.dispose().catch(() => {})
+    }
+  }
+
+  private async handleMethod(method: KbWorkerRpcRequest['method'], rawParams: unknown): Promise<unknown> {
+    switch (method) {
+      case 'init': {
+        const params = (rawParams ?? {}) as KbWorkerInitParams
+        if (!params.rootDir || typeof params.rootDir !== 'string') {
+          throw new Error('kb-worker init requires rootDir')
+        }
+
+        if (this.coordinator) {
+          this.unsubscribeProgress?.()
+          this.unsubscribeProgress = null
+          await this.coordinator.stop()
+          this.coordinator = null
+        }
+        await this.disposeEmbedder()
+
+        this.lastInitParams = { ...params }
+        this.embedder = await this.resolveEmbedder(params)
+
+        const coordinator = new KbIndexCoordinator({
+          rootDir: params.rootDir,
+          dbPath: params.dbPath,
+          kbId: params.kbId,
+          embedder: this.embedder,
+          debounceMs: params.debounceMs,
+          embeddingModel: params.embeddingModel ?? this.embedder?.modelId ?? BGE_MODEL_ID,
+          dims: params.dims ?? this.embedder?.dims ?? BGE_DIMS
+        })
+
+        this.unsubscribeProgress = coordinator.onProgress((payload) => {
+          this.port.postMessage({
+            event: 'progress',
+            payload
+          } satisfies KbWorkerProgressEvent)
+        })
+
+        this.coordinator = coordinator
+        await coordinator.start({ backgroundScan: true })
+        return coordinator.getStatus()
+      }
+
+      case 'search': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as {
+          query: string
+          filters?: KbSearchFilters
+          limit?: number
+        }
+        return coordinator.search({
+          query: String(params.query ?? ''),
+          filters: params.filters,
+          limit: params.limit
+        })
+      }
+
+      case 'enqueue': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as { relPath: string; priority?: KbTaskPriority }
+        if (!params.relPath || typeof params.relPath !== 'string') {
+          throw new Error('kb-worker enqueue requires relPath')
+        }
+        await coordinator.enqueue(params.relPath, params.priority ?? 'ingest')
+        return { ok: true }
+      }
+
+      case 'rebuild': {
+        const coordinator = this.requireCoordinator()
+        await coordinator.rebuildAll()
+        return { ok: true }
+      }
+
+      case 'pause': {
+        const coordinator = this.requireCoordinator()
+        coordinator.pause()
+        return coordinator.getStatus()
+      }
+
+      case 'resume': {
+        const coordinator = this.requireCoordinator()
+        coordinator.resume()
+        return coordinator.getStatus()
+      }
+
+      case 'status': {
+        if (!this.coordinator) {
+          return {
+            state: 'idle',
+            processed: 0,
+            total: 0,
+            queued: 0,
+            modelReady: false,
+            needsRebuild: false,
+            docCount: 0,
+            chunkCount: 0,
+            vectorCount: 0
+          }
+        }
+        return this.coordinator.getStatus()
+      }
+
+      case 'reload-model': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as KbReloadModelParams
+        const merged = {
+          modelsBaseDir: params.modelsBaseDir ?? this.lastInitParams?.modelsBaseDir,
+          embeddingMode: params.embeddingMode ?? this.lastInitParams?.embeddingMode,
+          embeddingModel: params.embeddingModel ?? this.lastInitParams?.embeddingModel,
+          dims: params.dims ?? this.lastInitParams?.dims
+        }
+        if (this.lastInitParams) {
+          this.lastInitParams = { ...this.lastInitParams, ...merged }
+        }
+        await this.disposeEmbedder()
+        this.embedder = await this.resolveEmbedder(merged)
+        await coordinator.setEmbedder(this.embedder)
+        return coordinator.getStatus()
+      }
+
+      case 'shutdown': {
+        this.unsubscribeProgress?.()
+        this.unsubscribeProgress = null
+        if (this.coordinator) {
+          await this.coordinator.stop()
+          this.coordinator = null
+        }
+        await this.disposeEmbedder()
+        return { ok: true }
+      }
+
+      default:
+        throw new Error(`Unsupported kb-worker method: ${String(method)}`)
+    }
+  }
+
+  private requireCoordinator(): KbIndexCoordinator {
+    if (!this.coordinator) {
+      throw new Error('kb-worker is not initialized')
+    }
+    return this.coordinator
+  }
+}
+
+// Attach automatically when running inside an Electron utilityProcess
+const parentPort = (process as NodeJS.Process & { parentPort?: WorkerPortLike }).parentPort
+if (parentPort) {
+  new KbWorkerRuntime(parentPort)
+}

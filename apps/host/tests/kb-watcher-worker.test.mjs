@@ -1,0 +1,608 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, utimesSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+import { KbIndexCoordinator } from '../src/main/kb/worker/watcher.ts'
+import { KbWorkerRuntime } from '../src/main/kb/worker/kb-worker.ts'
+import { KbWorkerClientCore } from '../src/main/kb/worker-client-core.ts'
+import { l2Normalize } from '../src/main/kb/worker/quantize.ts'
+
+function makeDeterministicVector(text, dims = 16) {
+  const vec = new Float32Array(dims)
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    vec[(i + code) % dims] += 1 + (code % 7) * 0.1
+  }
+  if (vec.every((v) => v === 0)) {
+    vec[0] = 1
+  }
+  return l2Normalize(vec)
+}
+
+function createTrackingEmbedder(dims = 16, options = {}) {
+  const docCalls = []
+  const queryCalls = []
+  let disposed = false
+
+  return {
+    modelId: options.modelId ?? 'test-bge-model',
+    dims,
+    docCalls,
+    queryCalls,
+    get disposed() {
+      return disposed
+    },
+    async embedDocuments(texts) {
+      docCalls.push([...texts])
+      if (options.delayMs) {
+        await delay(options.delayMs)
+      }
+      return texts.map((t) => makeDeterministicVector(t, dims))
+    },
+    async embedQuery(query) {
+      queryCalls.push(query)
+      if (options.failQuery) {
+        throw new Error('query embed failed')
+      }
+      return makeDeterministicVector(query, dims)
+    },
+    async dispose() {
+      disposed = true
+    }
+  }
+}
+
+function makeMd({ title, space, category = '', type = 'knowledge', updatedAt = '2026-12-01T00:00:00.000Z', summary = '', sections = [] }) {
+  const fm = [
+    '---',
+    `title: ${title}`,
+    `space: ${space}`,
+    `category: ${category}`,
+    `type: ${type}`,
+    'tags: [测试]',
+    'privacy: normal',
+    'status: active',
+    `capturedAt: 2026-12-01T00:00:00.000Z`,
+    `updatedAt: ${updatedAt}`,
+    '---',
+    ''
+  ]
+  const body = []
+  if (summary) {
+    body.push(`> **摘要**：${summary}`, '')
+  }
+  for (const sec of sections) {
+    body.push(`## ${sec.heading}`, sec.body, '')
+  }
+  return [...fm, ...body].join('\n')
+}
+
+test('KbIndexCoordinator startup scan excludes .kb/, assets/, hidden dirs, symlinks, and skips unchanged files on re-scan', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-watch-scan-'))
+  const embedder = createTrackingEmbedder(16)
+  const coordinator = new KbIndexCoordinator({
+    rootDir,
+    embedder,
+    watchEnabled: false
+  })
+
+  try {
+    mkdirSync(join(rootDir, '开发', '前端'), { recursive: true })
+    mkdirSync(join(rootDir, '工作'), { recursive: true })
+    mkdirSync(join(rootDir, '.kb', 'jobs'), { recursive: true })
+    mkdirSync(join(rootDir, 'assets', '2026', '12'), { recursive: true })
+    mkdirSync(join(rootDir, '.git'), { recursive: true })
+    mkdirSync(join(rootDir, '.obsidian'), { recursive: true })
+
+    const doc1Abs = join(rootDir, '开发', '前端', 'react-notes.md')
+    const doc2Abs = join(rootDir, '工作', 'weekly.md')
+
+    // doc1 has frontMatter.updatedAt in the future relative to mtime, so index updatedAt should use frontMatter.updatedAt
+    writeFileSync(
+      doc1Abs,
+      makeMd({
+        title: 'React 笔记',
+        space: '开发',
+        category: '前端',
+        updatedAt: '2099-01-01T00:00:00.000Z',
+        summary: 'React 并发更新',
+        sections: [{ heading: '要点', body: '使用 startTransition。' }]
+      }),
+      'utf8'
+    )
+
+    // doc2 has older frontMatter.updatedAt, so index updatedAt should use file mtime ISO
+    writeFileSync(
+      doc2Abs,
+      makeMd({
+        title: '周报总结',
+        space: '工作',
+        updatedAt: '2020-01-01T00:00:00.000Z',
+        summary: '本周工作总结',
+        sections: [{ heading: '事项', body: '完成知识库索引模块开发。' }]
+      }),
+      'utf8'
+    )
+    const doc2Mtime = new Date('2026-12-05T12:00:00.000Z')
+    utimesSync(doc2Abs, doc2Mtime, doc2Mtime)
+
+    // Excluded files
+    writeFileSync(join(rootDir, '.kb', 'internal.md'), '# 内部文件不应被索引\n', 'utf8')
+    writeFileSync(join(rootDir, 'assets', '2026', '12', 'attachment.md'), '# 附件目录不应被索引\n', 'utf8')
+    writeFileSync(join(rootDir, '.git', 'commit.md'), '# 隐藏目录不应被索引\n', 'utf8')
+    writeFileSync(join(rootDir, '.obsidian', 'config.md'), '# 隐藏目录不应被索引\n', 'utf8')
+    writeFileSync(join(rootDir, '工作', '.hidden-file.md'), '# 隐藏文件不应被索引\n', 'utf8')
+    writeFileSync(join(rootDir, '工作', 'ignore.txt'), '非 Markdown 文件\n', 'utf8')
+
+    // Optional symlink check (may fail on unprivileged Windows, so skip gracefully if EPERM)
+    try {
+      symlinkSync(doc1Abs, join(rootDir, '工作', 'symlink-doc.md'))
+    } catch {
+      // Symlink creation might require elevation on some Windows setups
+    }
+
+    await coordinator.start()
+
+    const status1 = coordinator.getStatus()
+    assert.equal(status1.state, 'idle')
+    assert.equal(status1.modelReady, true)
+    assert.equal(status1.docCount, 2)
+    assert.ok(status1.chunkCount >= 4)
+    assert.equal(status1.vectorCount, status1.chunkCount)
+    assert.ok(embedder.docCalls.length >= 1)
+
+    const stored1 = coordinator.getStore().getDocumentByPath('开发/前端/react-notes.md')
+    const stored2 = coordinator.getStore().getDocumentByPath('工作/weekly.md')
+    assert.ok(stored1)
+    assert.ok(stored2)
+    assert.equal(stored1.updatedAt, '2099-01-01T00:00:00.000Z')
+    assert.equal(stored2.updatedAt, doc2Mtime.toISOString())
+
+    assert.equal(coordinator.getStore().getDocumentByPath('.kb/internal.md'), null)
+    assert.equal(coordinator.getStore().getDocumentByPath('assets/2026/12/attachment.md'), null)
+    assert.equal(coordinator.getStore().getDocumentByPath('.git/commit.md'), null)
+    assert.equal(coordinator.getStore().getDocumentByPath('工作/.hidden-file.md'), null)
+    assert.equal(coordinator.getStore().getDocumentByPath('工作/symlink-doc.md'), null)
+
+    // Re-running scan with unchanged files MUST call embedDocuments 0 times!
+    embedder.docCalls.length = 0
+    await coordinator.scanAndSync()
+    assert.equal(embedder.docCalls.length, 0)
+    assert.equal(coordinator.getStatus().docCount, 2)
+
+    // Deleting a file removes it from the index on scan
+    unlinkSync(doc2Abs)
+    await coordinator.scanAndSync()
+    assert.equal(embedder.docCalls.length, 0)
+    assert.equal(coordinator.getStatus().docCount, 1)
+    assert.equal(coordinator.getStore().getDocumentByPath('工作/weekly.md'), null)
+
+    // Hybrid search works
+    const searchRes = await coordinator.search({ query: 'startTransition' })
+    assert.equal(searchRes.mode, 'hybrid')
+    assert.equal(searchRes.hits[0]?.path, '开发/前端/react-notes.md')
+  } finally {
+    await coordinator.stop()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbIndexCoordinator reuses unchanged chunk vectors by textHash and only embeds modified paragraph chunks', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-watch-reuse-'))
+  const embedder = createTrackingEmbedder(16)
+  const coordinator = new KbIndexCoordinator({
+    rootDir,
+    embedder,
+    watchEnabled: false
+  })
+
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    const relPath = '开发/guide.md'
+    const absPath = join(rootDir, relPath)
+
+    // Note: 摘要 uses > **摘要** and 要点; 详细内容 is NOT included in summary chunk!
+    writeFileSync(
+      absPath,
+      makeMd({
+        title: 'SQLite 索引指南',
+        space: '开发',
+        summary: '本地向量与全文索引设计',
+        sections: [
+          { heading: '要点', body: '第一段核心要点保持不变。' },
+          { heading: '详细内容', body: '旧版详细内容将在下一步被单独修改。' }
+        ]
+      }),
+      'utf8'
+    )
+
+    await coordinator.start()
+    const initialEmbeddedChunks = embedder.docCalls.flat()
+    assert.equal(initialEmbeddedChunks.length, 4) // 摘要 + 摘要引文块 + 要点 + 详细内容
+
+    // Modify ONLY 详细内容
+    embedder.docCalls.length = 0
+    writeFileSync(
+      absPath,
+      makeMd({
+        title: 'SQLite 索引指南',
+        space: '开发',
+        summary: '本地向量与全文索引设计',
+        sections: [
+          { heading: '要点', body: '第一段核心要点保持不变。' },
+          { heading: '详细内容', body: '新版详细内容已更新为增量重算策略。' }
+        ]
+      }),
+      'utf8'
+    )
+
+    await coordinator.enqueue(relPath, 'edit')
+    const reembeddedChunks = embedder.docCalls.flat()
+    assert.equal(reembeddedChunks.length, 1, `expected only 1 changed chunk embedded, got ${reembeddedChunks.length}`)
+    assert.match(reembeddedChunks[0], /增量重算策略/)
+    assert.equal(reembeddedChunks[0].includes('第一段核心要点保持不变'), false)
+
+    // Search reflects new content and no longer matches removed phrase
+    const newHits = await coordinator.search({ query: '增量重算策略' })
+    assert.equal(newHits.hits.length, 1)
+    const oldHits = await coordinator.search({ query: '旧版详细内容将在下一步' })
+    assert.equal(oldHits.hits.some((h) => h.ftsHit), false)
+  } finally {
+    await coordinator.stop()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbIndexCoordinator priority queue preempts rebuild with ingest, supports pause/resume, and upgrades FTS-only on setEmbedder', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-watch-prio-'))
+  const coordinator = new KbIndexCoordinator({
+    rootDir,
+    embedder: null,
+    watchEnabled: false
+  })
+  let offProgress = () => {}
+
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    const files = ['开发/a.md', '开发/b.md', '开发/c.md']
+    for (const rel of files) {
+      writeFileSync(
+        join(rootDir, rel),
+        makeMd({
+          title: rel,
+          space: '开发',
+          sections: [{ heading: '内容', body: `正文内容 ${rel}` }]
+        }),
+        'utf8'
+      )
+    }
+
+    // 1. Start in FTS-only mode (embedder === null)
+    await coordinator.start()
+    const ftsStatus = coordinator.getStatus()
+    assert.equal(ftsStatus.modelReady, false)
+    assert.equal(ftsStatus.docCount, 3)
+    assert.equal(ftsStatus.vectorCount, 0)
+
+    const ftsRes = await coordinator.search({ query: '正文内容' })
+    assert.equal(ftsRes.mode, 'fts-only')
+    assert.equal(ftsRes.hits.length, 3)
+
+    // 2. Attach embedder -> upgrades missing vectors automatically
+    const embedder = createTrackingEmbedder(16, { delayMs: 25 })
+    await coordinator.setEmbedder(embedder)
+    await coordinator.waitForIdle()
+    assert.equal(coordinator.getStatus().modelReady, true)
+    assert.equal(coordinator.getStatus().vectorCount, coordinator.getStatus().chunkCount)
+
+    // 3. Pause -> queue rebuild -> enqueue ingest -> ingest runs immediately while rebuild stays paused -> resume completes rebuild
+    embedder.docCalls.length = 0
+    const progressEvents = []
+    offProgress = coordinator.onProgress((p) => progressEvents.push(p))
+
+    coordinator.pause()
+    assert.equal(coordinator.getStatus().state, 'paused')
+
+    await coordinator.rebuildAll()
+    // While paused, rebuild tasks remain queued and embedDocuments is not called for rebuild
+    await delay(40)
+    assert.equal(embedder.docCalls.length, 0)
+    assert.equal(coordinator.getStatus().state, 'paused')
+    assert.ok(coordinator.getStatus().queued >= 3)
+
+    // Write a brand new urgent ingest file and enqueue with priority 'ingest'
+    const urgentRel = '开发/urgent.md'
+    writeFileSync(
+      join(rootDir, urgentRel),
+      makeMd({
+        title: '紧急收录',
+        space: '开发',
+        sections: [{ heading: '内容', body: '高优先级立即收录内容' }]
+      }),
+      'utf8'
+    )
+
+    await coordinator.enqueue(urgentRel, 'ingest')
+    assert.ok(embedder.docCalls.length >= 1)
+    assert.ok(embedder.docCalls.flat().some((txt) => txt.includes('高优先级立即收录内容')))
+    // Rebuild items are still paused and have not run yet
+    assert.equal(embedder.docCalls.flat().some((txt) => txt.includes('正文内容 开发/a.md')), false)
+    assert.equal(coordinator.getStatus().state, 'paused')
+
+    // Resume completes the remaining queued rebuild tasks
+    embedder.docCalls.length = 0
+    coordinator.resume()
+    await coordinator.waitForIdle()
+    assert.equal(coordinator.getStatus().state, 'idle')
+    assert.equal(coordinator.getStatus().queued, 0)
+    assert.ok(embedder.docCalls.flat().some((txt) => txt.includes('正文内容 开发/a.md')))
+    assert.ok(progressEvents.some((e) => e.state === 'paused'))
+    assert.equal(progressEvents.at(-1)?.state, 'idle')
+  } finally {
+    offProgress()
+    await coordinator.stop()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbIndexCoordinator fs.watch debounces edits and triggers incremental re-index', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-watch-fs-'))
+  const embedder = createTrackingEmbedder(16)
+  const coordinator = new KbIndexCoordinator({
+    rootDir,
+    embedder,
+    debounceMs: 60,
+    watchEnabled: true
+  })
+
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    const rel = '开发/live.md'
+    const abs = join(rootDir, rel)
+    writeFileSync(
+      abs,
+      makeMd({
+        title: '实时监听',
+        space: '开发',
+        sections: [{ heading: '内容', body: '初始监听内容' }]
+      }),
+      'utf8'
+    )
+
+    await coordinator.start()
+    embedder.docCalls.length = 0
+
+    // Rapid consecutive edits should debounce into one indexing pass
+    writeFileSync(
+      abs,
+      makeMd({
+        title: '实时监听',
+        space: '开发',
+        sections: [{ heading: '内容', body: '第一次编辑' }]
+      }),
+      'utf8'
+    )
+    await delay(15)
+    writeFileSync(
+      abs,
+      makeMd({
+        title: '实时监听',
+        space: '开发',
+        sections: [{ heading: '内容', body: '最终稳定监听内容' }]
+      }),
+      'utf8'
+    )
+
+    // Poll up to 1.5s for fs.watch + 60ms debounce
+    const deadline = Date.now() + 1500
+    let found = false
+    while (Date.now() < deadline) {
+      const res = await coordinator.search({ query: '最终稳定监听内容' })
+      if (res.hits.length === 1 && res.hits[0].ftsHit) {
+        found = true
+        break
+      }
+      await delay(40)
+    }
+    assert.equal(found, true)
+    assert.equal(embedder.docCalls.length, 1)
+  } finally {
+    await coordinator.stop()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+function createMockWorkerProcess() {
+  const proc = new EventEmitter()
+  const sentToWorker = []
+  let killed = false
+  proc.postMessage = (msg) => {
+    sentToWorker.push(msg)
+  }
+  proc.kill = () => {
+    killed = true
+    return true
+  }
+  proc.sentToWorker = sentToWorker
+  proc.isKilled = () => killed
+  return proc
+}
+
+test('KbWorkerClientCore handles RPC correlation, host-embed bridge, and trips circuit breaker after 3 crashes within 5 minutes', async () => {
+  const processes = []
+  let fakeNow = 1_000_000
+
+  const embedBridgeCalls = []
+  const client = new KbWorkerClientCore({
+    workerEntryPath: '/virtual/kbWorker.js',
+    forkProcess: () => {
+      const proc = createMockWorkerProcess()
+      processes.push(proc)
+      return proc
+    },
+    remoteEmbed: async ({ kind, texts }) => {
+      embedBridgeCalls.push({ kind, texts })
+      return texts.map((txt) => makeDeterministicVector(txt, 16))
+    },
+    crashWindowMs: 5 * 60_000,
+    maxCrashesInWindow: 3,
+    baseBackoffMs: 15,
+    requestTimeoutMs: 500,
+    now: () => fakeNow
+  })
+
+  try {
+    const progressLog = []
+    client.onProgress((p) => progressLog.push(p))
+
+    // Start client -> spawns process 0 and sends init RPC
+    const startPromise = client.start({ rootDir: '/tmp/kb', embeddingMode: 'remote' })
+    assert.equal(processes.length, 1)
+    const p0 = processes[0]
+    const initMsg = p0.sentToWorker.find((m) => m.method === 'init')
+    assert.ok(initMsg)
+    p0.emit('message', { id: initMsg.id, ok: true, result: { state: 'idle', docCount: 0 } })
+    await startPromise
+
+    // Test host-embed bridge roundtrip
+    p0.emit('message', { event: 'host-embed', reqId: 'req-embed-1', kind: 'documents', texts: ['段落一', '段落二'] })
+    await delay(10)
+    assert.equal(embedBridgeCalls.length, 1)
+    const embedReply = p0.sentToWorker.find((m) => m.event === 'host-embed-reply' && m.reqId === 'req-embed-1')
+    assert.ok(embedReply)
+    assert.equal(embedReply.vectors.length, 2)
+
+    // Crash #1 -> restarts after baseBackoffMs (15ms)
+    p0.emit('exit', 1)
+    await delay(40)
+    assert.equal(processes.length, 2)
+    const p1 = processes[1]
+    const init1 = p1.sentToWorker.find((m) => m.method === 'init')
+    assert.ok(init1)
+    p1.emit('message', { id: init1.id, ok: true, result: { state: 'idle' } })
+
+    // Crash #2 at +10s -> still within 5m, restarts after 2 * baseBackoffMs (30ms)
+    fakeNow += 10_000
+    p1.emit('exit', 1)
+    await delay(60)
+    assert.equal(processes.length, 3)
+    const p2 = processes[2]
+    const init2 = p2.sentToWorker.find((m) => m.method === 'init')
+    assert.ok(init2)
+    p2.emit('message', { id: init2.id, ok: true, result: { state: 'idle' } })
+
+    // Crash #3 at +20s -> 3 crashes within 5 minutes -> circuit breaker TRIPS!
+    fakeNow += 20_000
+    p2.emit('exit', 1)
+    await delay(80)
+
+    // Must NOT spawn a 4th process!
+    assert.equal(processes.length, 3)
+    assert.equal(client.isCircuitBroken(), true)
+    const status = await client.getStatus()
+    assert.equal(status.state, 'error')
+    assert.equal(status.error, '索引进程连续异常退出，已暂停后台索引')
+    assert.equal(progressLog.at(-1)?.error, '索引进程连续异常退出，已暂停后台索引')
+
+    // Ingestion enqueueFile must NOT block, throw, or spawn a crash-looping worker
+    await client.enqueueFile('开发/new-note.md', 'ingest')
+    assert.equal(processes.length, 3)
+  } finally {
+    await client.dispose()
+  }
+})
+
+test('KbWorkerRuntime and KbWorkerClientCore integrate over parentPort RPC with host-bridged remote embeddings', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-worker-e2e-'))
+  mkdirSync(join(rootDir, '开发'), { recursive: true })
+  writeFileSync(
+    join(rootDir, '开发', 'worker-doc.md'),
+    makeMd({
+      title: 'Worker 联调',
+      space: '开发',
+      sections: [{ heading: '内容', body: '通过 utilityProcess RPC 完成向量与全文检索。' }]
+    }),
+    'utf8'
+  )
+
+  const client = new KbWorkerClientCore({
+    workerEntryPath: '/virtual/kbWorker.js',
+    forkProcess: () => {
+      const proc = new EventEmitter()
+      const port = new EventEmitter()
+      let killed = false
+      port.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) proc.emit('message', msg)
+        })
+      }
+      proc.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) port.emit('message', { data: msg })
+        })
+      }
+      proc.kill = () => {
+        killed = true
+        return true
+      }
+      new KbWorkerRuntime(port)
+      return proc
+    },
+    remoteEmbed: async ({ texts }) => texts.map((txt) => makeDeterministicVector(txt, 16)),
+    requestTimeoutMs: 2000
+  })
+
+  try {
+    await client.start({
+      rootDir,
+      embeddingMode: 'remote',
+      embeddingModel: 'remote-test-16',
+      dims: 16,
+      debounceMs: 100
+    })
+
+    // Wait briefly for backgroundScan to index worker-doc.md
+    const deadline = Date.now() + 2000
+    let searchRes = null
+    while (Date.now() < deadline) {
+      const res = await client.search({ query: 'utilityProcess RPC' })
+      if (res.mode === 'hybrid' && res.hits.length === 1) {
+        searchRes = res
+        break
+      }
+      await delay(30)
+    }
+    assert.ok(searchRes, 'expected hybrid search hit from KbWorkerRuntime')
+    assert.equal(searchRes.hits[0].path, '开发/worker-doc.md')
+
+    // Enqueue a new file via RPC
+    writeFileSync(
+      join(rootDir, '开发', 'second.md'),
+      makeMd({
+        title: '第二篇',
+        space: '开发',
+        sections: [{ heading: '内容', body: '远程向量桥接新增文档。' }]
+      }),
+      'utf8'
+    )
+    await client.enqueueFile('开发/second.md', 'ingest')
+    const secondRes = await client.search({ query: '远程向量桥接新增文档' })
+    assert.equal(secondRes.mode, 'hybrid')
+    assert.equal(secondRes.hits[0]?.path, '开发/second.md')
+
+    // Pause, resume, status
+    await client.pause()
+    assert.equal((await client.getStatus()).state, 'paused')
+    await client.resume()
+    const resumedStatus = await client.getStatus()
+    assert.equal(resumedStatus.docCount, 2)
+    assert.equal(resumedStatus.modelReady, true)
+  } finally {
+    await client.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
