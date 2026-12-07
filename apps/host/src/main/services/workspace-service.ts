@@ -229,13 +229,16 @@ export class WorkspaceService {
     onBatch?: (files: WorkspaceFileItem[]) => void
   ): Promise<WorkspaceFileItem[]> {
     const baseDir = this.getDirectory(scope)
+    const targetDir = subPath ? await workspaceChildForRead(baseDir, subPath) : baseDir
     if (scope === 'knowledge-base' && subPath) {
-      const firstSeg = subPath.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0]?.toLowerCase()
-      if (firstSeg === '.kb' || firstSeg === 'assets') {
+      const canonicalBase = await fs.promises.realpath(baseDir)
+      const canonicalTarget = await fs.promises.realpath(targetDir)
+      const relFromBase = path.relative(canonicalBase, canonicalTarget)
+      const segments = relFromBase.split(/[\\/]/).filter(Boolean)
+      if (segments.some((seg) => seg.startsWith('.') || seg.toLowerCase() === 'assets')) {
         return []
       }
     }
-    const targetDir = subPath ? await workspaceChildForRead(baseDir, subPath) : baseDir
     const extSet = extensions && extensions.length > 0
       ? new Set(extensions.map((e) => (e.startsWith('.') ? e.toLowerCase() : `.${e.toLowerCase()}`)))
       : null

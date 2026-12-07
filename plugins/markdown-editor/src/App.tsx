@@ -12,6 +12,7 @@ interface MarkdownDoc {
   content: string
   updatedAt: number
   fileName?: string
+  scope?: WorkspaceScope
 }
 
 const DEFAULT_DOCS: MarkdownDoc[] = [
@@ -55,9 +56,14 @@ export default function App(): JSX.Element {
   const [docs, setDocs] = useState<MarkdownDoc[]>(() => {
     try {
       const saved = localStorage.getItem('doujiao_markdown_docs')
-      if (saved) return JSON.parse(saved)
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed)) {
+          return parsed.map((d: MarkdownDoc) => ({ ...d, scope: d.scope ?? 'markdown-editor' }))
+        }
+      }
     } catch {}
-    return DEFAULT_DOCS
+    return DEFAULT_DOCS.map((d) => ({ ...d, scope: 'markdown-editor' as const }))
   })
 
   const [activeDocId, setActiveDocId] = useState<string>(() => docs[0]?.id || 'welcome-doc')
@@ -112,6 +118,7 @@ export default function App(): JSX.Element {
   viewModeRef.current = viewMode
   const diskContentsMapRef = useRef<Map<string, string>>(new Map())
   const lastKnownDiskContentRef = useRef<string | null>(null)
+  const loadedScopeRef = useRef<WorkspaceScope | null>('markdown-editor')
   const pendingHeadingRef = useRef<string | null>(null)
   const loadSeqRef = useRef(0)
 
@@ -165,6 +172,9 @@ export default function App(): JSX.Element {
     preferredDocId?: string
   ) => {
     const seq = ++loadSeqRef.current
+    if (loadedScopeRef.current !== targetScope) {
+      loadedScopeRef.current = null
+    }
     try {
       const sdk = getSDK()
       if (sdk?.workspace) {
@@ -197,10 +207,12 @@ export default function App(): JSX.Element {
               fileName: f.relativePath,
               title: f.name.replace(/\.(md|markdown)$/i, ''),
               content,
-              updatedAt: f.updatedAt
+              updatedAt: f.updatedAt,
+              scope: targetScope
             })
           }
           if (seq !== loadSeqRef.current) return
+          loadedScopeRef.current = targetScope
           if (loaded.length > 0) {
             setDocs(loaded)
             lastKnownDiskContentRef.current = loaded[0].content
@@ -216,7 +228,8 @@ export default function App(): JSX.Element {
               fileName: f.relativePath,
               title: f.name.replace(/\.(md|markdown)$/i, ''),
               content,
-              updatedAt: f.updatedAt
+              updatedAt: f.updatedAt,
+              scope: targetScope
             })
           }
           if (seq !== loadSeqRef.current) return
@@ -232,7 +245,8 @@ export default function App(): JSX.Element {
                 fileName: preferredDocId,
                 title: baseName.replace(/\.(md|markdown|txt)$/i, ''),
                 content: directContent,
-                updatedAt: Date.now()
+                updatedAt: Date.now(),
+                scope: targetScope
               })
             } catch {
               if (seq !== loadSeqRef.current) return
@@ -241,6 +255,7 @@ export default function App(): JSX.Element {
             }
           }
 
+          loadedScopeRef.current = targetScope
           setDocs(loaded)
           if (loaded.length > 0) {
             const nextDoc =
@@ -261,6 +276,13 @@ export default function App(): JSX.Element {
         }
       }
     } catch (err) {
+      if (seq === loadSeqRef.current && targetScope === 'knowledge-base') {
+        loadedScopeRef.current = null
+        setDocs([])
+        setFolders([])
+        setActiveDocId('')
+        lastKnownDiskContentRef.current = null
+      }
       console.warn('[MarkdownEditor] 读取工作目录失败，降级为本地缓存模式:', err)
     }
   }
@@ -268,7 +290,12 @@ export default function App(): JSX.Element {
   const handleSwitchScope = (nextScope: WorkspaceScope) => {
     if (nextScope === activeScope) return
     pendingHeadingRef.current = null
+    loadedScopeRef.current = null
     setExternalModBanner(null)
+    setDocs([])
+    setFolders([])
+    setActiveDocId('')
+    lastKnownDiskContentRef.current = null
     setActiveScope(nextScope)
     activeScopeRef.current = nextScope
     setCurrentDir('')
@@ -408,6 +435,13 @@ export default function App(): JSX.Element {
 
         pendingHeadingRef.current = heading
         setExternalModBanner(null)
+        if (targetScope !== loadedScopeRef.current) {
+          loadedScopeRef.current = null
+          setDocs([])
+          setFolders([])
+          setActiveDocId('')
+          lastKnownDiskContentRef.current = null
+        }
         setActiveScope(targetScope)
         activeScopeRef.current = targetScope
         setCurrentDir(parentDir)
@@ -425,7 +459,8 @@ export default function App(): JSX.Element {
 
   // 2. 双重持久化：仅个人笔记工作区实时备份到本地缓存
   useEffect(() => {
-    if (activeScope !== 'markdown-editor') return
+    if (activeScope !== 'markdown-editor' || loadedScopeRef.current !== 'markdown-editor') return
+    if (!docs.every((d) => (d.scope ?? 'markdown-editor') === 'markdown-editor')) return
     try {
       localStorage.setItem('doujiao_markdown_docs', JSON.stringify(docs))
     } catch (err) {
@@ -437,6 +472,10 @@ export default function App(): JSX.Element {
   useEffect(() => {
     if (!activeDoc) return
     const scope = activeScope
+    const docScope = activeDoc.scope ?? 'markdown-editor'
+    if (docScope !== scope || loadedScopeRef.current !== scope) {
+      return
+    }
     const targetName = activeDoc.fileName || `${(activeDoc.title || '文档').replace(/[\\/:*?"<>|]/g, '_')}.md`
     const key = diskKey(scope, targetName)
     const knownDisk = diskContentsMapRef.current.get(key)
@@ -444,6 +483,7 @@ export default function App(): JSX.Element {
       return
     }
     const timer = setTimeout(async () => {
+      if (activeScopeRef.current !== scope || loadedScopeRef.current !== scope) return
       try {
         const sdk = getSDK()
         if (sdk?.workspace) {
@@ -463,7 +503,7 @@ export default function App(): JSX.Element {
       }
     }, 1000)
     return () => clearTimeout(timer)
-  }, [activeDoc?.id, activeDoc?.content, activeScope])
+  }, [activeDoc?.id, activeDoc?.content, activeDoc?.scope, activeScope])
 
   // 快捷键 Ctrl+S / Cmd+S 立即存盘并打快照
   useEffect(() => {
@@ -473,6 +513,10 @@ export default function App(): JSX.Element {
         const doc = activeDocRef.current
         if (!doc) return
         const scope = activeScopeRef.current
+        const docScope = doc.scope ?? 'markdown-editor'
+        if (docScope !== scope || loadedScopeRef.current !== scope) {
+          return
+        }
         const currentContent =
           vditorRef.current && isVditorReadyRef.current
             ? vditorRef.current.getValue()
@@ -600,7 +644,8 @@ export default function App(): JSX.Element {
               fileName: targetPath,
               title,
               content: res.content,
-              updatedAt: Date.now()
+              updatedAt: Date.now(),
+              scope
             }
             if (sdk.workspace.writeFile) {
               await sdk.workspace.writeFile(targetPath, res.content, scope)
@@ -1050,12 +1095,14 @@ export default function App(): JSX.Element {
       }
     } catch {}
 
+    const scope = activeScopeRef.current
     const newDoc: MarkdownDoc = {
       id: relFileName,
       fileName: relFileName,
       title,
       content: defaultContent,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      scope
     }
     setDocs((prev) => [newDoc, ...prev])
     setActiveDocId(newDoc.id)
@@ -1122,7 +1169,8 @@ export default function App(): JSX.Element {
         id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         title,
         content,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        scope: activeScopeRef.current
       }
       setDocs((prev) => [newDoc, ...prev])
       setActiveDocId(newDoc.id)
@@ -1471,7 +1519,10 @@ export default function App(): JSX.Element {
             return (
               <div
                 key={doc.id}
-                onClick={() => setActiveDocId(doc.id)}
+                onClick={() => {
+                  pendingHeadingRef.current = null
+                  setActiveDocId(doc.id)
+                }}
                 className={`group p-2.5 rounded-xl border text-xs cursor-pointer transition-all flex items-start justify-between ${
                   isActive
                     ? 'bg-indigo-600/15 border-indigo-500/40 text-white shadow-sm'

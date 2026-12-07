@@ -86,11 +86,13 @@ test('WorkspaceService supports knowledge-base scope, dynamic resolver, read-onl
   await mkdir(join(activeKbRoot, 'assets'), { recursive: true })
   await mkdir(join(activeKbRoot, '.hidden'), { recursive: true })
   await mkdir(join(activeKbRoot, '开发', '前端'), { recursive: true })
+  await mkdir(join(activeKbRoot, '开发', 'assets'), { recursive: true })
   await writeFile(join(activeKbRoot, '.kb', 'kb.json'), '{}', 'utf8')
   await writeFile(join(activeKbRoot, '.kb', 'secret.md'), '# internal', 'utf8')
   await writeFile(join(activeKbRoot, 'assets', 'pic.png'), 'png', 'utf8')
   await writeFile(join(activeKbRoot, 'assets', 'note.md'), '# asset note', 'utf8')
   await writeFile(join(activeKbRoot, '.hidden', 'dot.md'), '# dot', 'utf8')
+  await writeFile(join(activeKbRoot, '开发', 'assets', 'nested-asset.md'), '# nested', 'utf8')
   await writeFile(join(activeKbRoot, '开发', '前端', 'react.md'), '# React', 'utf8')
   await writeFile(join(activeKbRoot, 'root-note.md'), '# Root', 'utf8')
 
@@ -107,6 +109,12 @@ test('WorkspaceService supports knowledge-base scope, dynamic resolver, read-onl
   const recursiveItems = await service.listFiles('knowledge-base', ['.md', '.markdown'], '', true)
   const recursivePaths = Array.from(recursiveItems, (item) => item.relativePath).sort()
   assert.deepEqual(recursivePaths, ['开发/前端/react.md', 'root-note.md'].sort())
+
+  // Direct subPath targeting .kb, assets, nested assets, or ./.kb returns [] or is rejected
+  assert.deepEqual(Array.from(await service.listFiles('knowledge-base', ['.md'], '.kb')), [])
+  assert.deepEqual(Array.from(await service.listFiles('knowledge-base', ['.md'], 'assets')), [])
+  assert.deepEqual(Array.from(await service.listFiles('knowledge-base', ['.md'], '开发/assets')), [])
+  await assert.rejects(service.listFiles('knowledge-base', ['.md'], './.kb'), /无效的工作区相对路径/)
 
   // KB root cannot be overwritten or reset via WorkspaceService
   assert.throws(() => service.setDirectory('knowledge-base', join(home, 'hijack')))
