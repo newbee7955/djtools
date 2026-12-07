@@ -10,8 +10,10 @@ import { parseXlsxFile } from './xlsx-parser.ts'
 import { parsePptxFile } from './pptx-parser.ts'
 
 const TEXT_EXTENSIONS = new Set([
-  '.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.yaml', '.yml', '.toml', '.ini', '.xml', '.html', '.css',
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.java', '.go', '.rs', '.c', '.cpp', '.h', '.cs', '.sql', '.sh', '.ps1', '.log'
+  '.txt', '.md', '.markdown', '.json', '.csv', '.tsv', '.yaml', '.yml', '.toml', '.ini', '.xml',
+  '.html', '.htm', '.css', '.scss', '.vue', '.svelte',
+  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.java', '.go', '.rs', '.c', '.cpp', '.h', '.hpp',
+  '.cs', '.rb', '.php', '.sql', '.sh', '.ps1', '.log'
 ])
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
@@ -56,7 +58,7 @@ export async function parseFileForKb(
   const ext = path.extname(filePath).toLowerCase()
   const isText = TEXT_EXTENSIONS.has(ext)
   const isImage = IMAGE_EXTENSIONS.has(ext)
-  const isOfficeOrPdf = ext === '.pdf' || ext === '.docx' || ext === '.xlsx' || ext === '.pptx'
+  const isOfficeOrPdf = ext === '.pdf' || ext === '.docx' || ext === '.xlsx' || ext === '.xls' || ext === '.pptx'
   if (!isText && !isImage && !isOfficeOrPdf) {
     throw new Error(`不支持的文件格式：${ext || '(无扩展名)'}`)
   }
@@ -82,7 +84,7 @@ export async function parseFileForKb(
     textPromise = parsePdfFile(filePath, rawBytes)
   } else if (ext === '.docx') {
     textPromise = parseDocxFile(filePath, rawBytes)
-  } else if (ext === '.xlsx') {
+  } else if (ext === '.xlsx' || ext === '.xls') {
     textPromise = parseXlsxFile(filePath, rawBytes)
   } else {
     textPromise = parsePptxFile(filePath, rawBytes)

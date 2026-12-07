@@ -49,12 +49,20 @@ export function extractKbIngestArgs(argv: string[]): string[] {
   return paths
 }
 
+export interface RejectedIngestPath {
+  path: string
+  reason: string
+}
+
 export interface IngestArgBatcherOptions {
   windowMs?: number
   maxBatchSize?: number
-  onBatch: (validPaths: string[], rejected: Array<{ path: string; reason: string }>) => void | Promise<void>
+  onBatch: (validPaths: string[], rejected: RejectedIngestPath[]) => void | Promise<void>
+  onDirectories?: (validDirs: string[]) => void | Promise<void>
   onError?: (err: unknown) => void
 }
+
+const MAX_INGEST_BATCH_DIRS = 10
 
 function normalizeDedupeKey(filePath: string): string {
   const resolved = path.resolve(filePath)
@@ -63,12 +71,13 @@ function normalizeDedupeKey(filePath: string): string {
 
 /**
  * Debounces Explorer multi-select `--kb-ingest` invocations into a single validated batch,
- * filtering symlinks/directories/missing files and enforcing the per-batch file limit.
+ * filtering symlinks/missing files, optionally routing directories to `onDirectories`, and enforcing per-batch limits.
  */
 export class IngestArgBatcher {
   private readonly windowMs: number
   private readonly maxBatchSize: number
   private readonly onBatch: IngestArgBatcherOptions['onBatch']
+  private readonly onDirectories?: IngestArgBatcherOptions['onDirectories']
   private readonly onError?: IngestArgBatcherOptions['onError']
   private pending: string[] = []
   private pendingKeys = new Set<string>()
@@ -79,6 +88,7 @@ export class IngestArgBatcher {
     this.windowMs = options.windowMs ?? 500
     this.maxBatchSize = options.maxBatchSize ?? MAX_INGEST_BATCH_FILES
     this.onBatch = options.onBatch
+    this.onDirectories = options.onDirectories
     this.onError = options.onError
   }
 
@@ -111,19 +121,33 @@ export class IngestArgBatcher {
     if (batch.length === 0) return
 
     const validPaths: string[] = []
-    const rejected: Array<{ path: string; reason: string }> = []
+    const validDirs: string[] = []
+    const seenDirKeys = new Set<string>()
+    const rejected: RejectedIngestPath[] = []
 
     for (const filePath of batch) {
-      if (validPaths.length >= this.maxBatchSize) {
-        rejected.push({ path: filePath, reason: `单批最多收录 ${this.maxBatchSize} 个文件` })
-        continue
-      }
       try {
         const info = await lstat(filePath)
         if (info.isSymbolicLink()) {
           rejected.push({ path: filePath, reason: '不支持符号链接' })
+        } else if (info.isDirectory()) {
+          if (this.onDirectories) {
+            const dirKey = normalizeDedupeKey(filePath)
+            if (!seenDirKeys.has(dirKey)) {
+              if (validDirs.length >= MAX_INGEST_BATCH_DIRS) {
+                rejected.push({ path: filePath, reason: `单批最多收录 ${MAX_INGEST_BATCH_DIRS} 个目录` })
+              } else {
+                seenDirKeys.add(dirKey)
+                validDirs.push(filePath)
+              }
+            }
+          } else {
+            rejected.push({ path: filePath, reason: '暂不支持直接收录目录' })
+          }
         } else if (!info.isFile()) {
           rejected.push({ path: filePath, reason: '仅支持普通文件' })
+        } else if (validPaths.length >= this.maxBatchSize) {
+          rejected.push({ path: filePath, reason: `单批最多收录 ${this.maxBatchSize} 个文件` })
         } else {
           validPaths.push(filePath)
         }
@@ -133,7 +157,13 @@ export class IngestArgBatcher {
     }
 
     if (this.disposed) return
-    await this.onBatch(validPaths, rejected)
+    if (validPaths.length > 0 || rejected.length > 0 || validDirs.length === 0) {
+      await this.onBatch(validPaths, rejected)
+    }
+    if (this.disposed) return
+    if (validDirs.length > 0 && this.onDirectories) {
+      await this.onDirectories(validDirs)
+    }
   }
 
   public dispose(): void {

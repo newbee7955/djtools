@@ -8,7 +8,11 @@ import {
   buildContextMenuRegCommands,
   syncContextMenuRegistry,
   KB_SHELL_REG_KEY,
-  KB_SHELL_CMD_KEY
+  KB_SHELL_CMD_KEY,
+  KB_SHELL_DIR_REG_KEY,
+  KB_SHELL_DIR_CMD_KEY,
+  KB_SHELL_BG_REG_KEY,
+  KB_SHELL_BG_CMD_KEY
 } from '../src/main/kb/shell-menu-core.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from '../src/main/kb/capture-core.ts'
 import { sanitizeDecision, computeBounds, resolveUnexpectedCloseAction } from '../src/main/kb/card-logic.ts'
@@ -29,28 +33,56 @@ test('buildContextMenuRegCommands constructs HKCU reg.exe args safely without sh
     '"C:\\Program Files\\Doujiao\\doujiao.exe",0'
   )
 
+  // Directory & directory background registry commands
+  assert.equal(cmds.addDirLabel[1], KB_SHELL_DIR_REG_KEY)
+  assert.equal(cmds.addDirCommand[1], KB_SHELL_DIR_CMD_KEY)
+  assert.equal(
+    cmds.addDirCommand[cmds.addDirCommand.indexOf('/d') + 1],
+    '"C:\\Program Files\\Doujiao\\doujiao.exe" --kb-ingest="%1"'
+  )
+  assert.equal(cmds.addBgLabel[1], KB_SHELL_BG_REG_KEY)
+  assert.equal(cmds.addBgCommand[1], KB_SHELL_BG_CMD_KEY)
+  assert.equal(
+    cmds.addBgCommand[cmds.addBgCommand.indexOf('/d') + 1],
+    '"C:\\Program Files\\Doujiao\\doujiao.exe" --kb-ingest="%V"'
+  )
+  assert.deepEqual(cmds.deleteDirKey, ['delete', KB_SHELL_DIR_REG_KEY, '/f'])
+  assert.deepEqual(cmds.deleteBgKey, ['delete', KB_SHELL_BG_REG_KEY, '/f'])
+
   const dangerous = buildContextMenuRegCommands('C:\\app\\"doujiao\n.exe"')
   assert.equal(
     dangerous.addCommand[dangerous.addCommand.indexOf('/d') + 1],
     '"C:\\app\\doujiao.exe" --kb-ingest="%1"'
+  )
+  assert.equal(
+    dangerous.addBgCommand[dangerous.addBgCommand.indexOf('/d') + 1],
+    '"C:\\app\\doujiao.exe" --kb-ingest="%V"'
   )
 
   const ran = []
   await syncContextMenuRegistry(true, 'C:\\app\\doujiao.exe', async (file, args) => {
     ran.push({ file, args })
   })
-  assert.equal(ran.length, 3)
-  assert.equal(ran[0].file, 'reg')
-  assert.equal(ran[1].file, 'reg')
-  assert.equal(ran[2].file, 'reg')
+  assert.equal(ran.length, 9)
+  assert.ok(ran.every((r) => r.file === 'reg' && r.args[0] === 'add'))
+  assert.ok(ran.some((r) => r.args[1] === KB_SHELL_CMD_KEY))
+  assert.ok(ran.some((r) => r.args[1] === KB_SHELL_DIR_CMD_KEY))
+  assert.ok(ran.some((r) => r.args[1] === KB_SHELL_BG_CMD_KEY))
 
   ran.length = 0
   await syncContextMenuRegistry(false, 'C:\\app\\doujiao.exe', async (file, args) => {
     ran.push({ file, args })
     throw new Error('registry key not found')
   })
-  assert.equal(ran.length, 1)
-  assert.equal(ran[0].args[0], 'delete')
+  assert.equal(ran.length, 3)
+  assert.deepEqual(
+    ran.map((r) => r.args),
+    [
+      ['delete', KB_SHELL_REG_KEY, '/f'],
+      ['delete', KB_SHELL_DIR_REG_KEY, '/f'],
+      ['delete', KB_SHELL_BG_REG_KEY, '/f']
+    ]
+  )
 
   await assert.rejects(() => syncContextMenuRegistry(true, '   ', async () => {}), /可执行文件路径/)
 })
@@ -109,9 +141,44 @@ test('IngestArgBatcher merges paths within debounce window, filters non-files/sy
     assert.equal(batches.length, 1)
     assert.deepEqual(batches[0].validPaths, [f1, f2])
     assert.equal(batches[0].rejected.length, symlinkCreated ? 3 : 2)
+    assert.ok(batches[0].rejected.some((r) => r.path === dir && /目录/.test(r.reason)))
     if (symlinkCreated) {
       assert.ok(batches[0].rejected.some((r) => r.path === junctionPath && /符号链接/.test(r.reason)))
     }
+
+    // With onDirectories callback, non-symlink directories are routed to onDirectories (deduped & capped at 10)
+    const dirBatches = []
+    const dirFileBatches = []
+    let resolveDirBatch
+    const dirBatchDone = new Promise((resolve) => {
+      resolveDirBatch = resolve
+    })
+    const extraDirs = []
+    for (let i = 0; i < 12; i += 1) {
+      const d = join(dir, `dir-${i}`)
+      mkdirSync(d)
+      extraDirs.push(d)
+    }
+    const dirBatcher = new IngestArgBatcher({
+      windowMs: 30,
+      onBatch: (validPaths, rejected) => {
+        dirFileBatches.push({ validPaths, rejected })
+      },
+      onDirectories: (validDirs) => {
+        dirBatches.push(validDirs)
+        resolveDirBatch()
+      }
+    })
+    dirBatcher.push([f1, extraDirs[0], extraDirs[0], ...extraDirs, ...(symlinkCreated ? [junctionPath] : [])])
+    await dirBatchDone
+
+    assert.equal(dirBatches.length, 1)
+    assert.equal(dirBatches[0].length, 10)
+    assert.deepEqual(dirBatches[0], extraDirs.slice(0, 10))
+    assert.equal(dirFileBatches.length, 1)
+    assert.deepEqual(dirFileBatches[0].validPaths, [f1])
+    assert.equal(dirFileBatches[0].rejected.length, symlinkCreated ? 3 : 2)
+    assert.ok(dirFileBatches[0].rejected.some((r) => r.path === extraDirs[10] && /10/.test(r.reason)))
 
     // Enforce 50-file cap
     const manyFiles = []

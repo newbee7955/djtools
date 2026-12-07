@@ -1,13 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, realpath, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import {
   DEFAULT_FILE_INGEST_MODE,
   KB_RESERVED_INBOX_SPACE,
+  MAX_DIRECTORY_INGEST_FILES,
+  type KbBatchIngestProgress,
   type KbCardDecision,
   type KbCardPayload,
   type KbClassifyResult,
+  type KbDirectoryBatchIngestItemResult,
+  type KbDirectoryBatchIngestResult,
   type KbEntryStatus,
   type KbFileIngestMode,
   type KbFrontMatter,
@@ -42,6 +46,12 @@ import {
   mergeIntoExistingEntry
 } from './relations.ts'
 import { parseFileForKb } from './parsers/index.ts'
+import {
+  isKbImageExtension,
+  isSafeLocalPath,
+  isSameOrInsidePath,
+  validateSafeTargetDirectory
+} from './directory-ingest.ts'
 import type { KbJobManager } from './jobs.ts'
 import { workspaceChild } from '../services/workspace-path.ts'
 
@@ -222,6 +232,305 @@ export class KbIngestPipeline {
       sourceSize: parsed.size,
       sourceMtime
     })
+  }
+
+  /**
+   * Silently batch-ingest confirmed files within `dirPath` without popping confirmation cards,
+   * validating containment inside `realpath(dirPath)`, checking cloud consent once per modality,
+   * skipping duplicates when requested, enforcing sensitive-content privacy, and recording jobs for 24h undo.
+   */
+  public async ingestFilesSilentBatch(input: {
+    batchId?: string
+    dirPath: string
+    filePaths: string[]
+    preferredSpace?: string
+    fileIngestMode?: KbFileIngestMode
+    skipDuplicates?: boolean
+    onProgress?: (progress: KbBatchIngestProgress) => void
+  }): Promise<KbDirectoryBatchIngestResult> {
+    const cfg = this.deps.configStore.getConfig()
+    const { resolvedDir, realDir } = await validateSafeTargetDirectory(cfg.rootDir, input.dirPath)
+    await initKbDirectory(cfg.rootDir, cfg.spaces)
+
+    const batchId =
+      typeof input.batchId === 'string' && input.batchId.trim()
+        ? input.batchId.trim()
+        : `batch-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
+
+    const dedupedPaths: string[] = []
+    const seenKeys = new Set<string>()
+    for (const raw of Array.isArray(input.filePaths) ? input.filePaths : []) {
+      const trimmed = typeof raw === 'string' ? raw.trim() : ''
+      if (!trimmed) continue
+      const key = process.platform === 'win32' ? path.resolve(trimmed).toLowerCase() : path.resolve(trimmed)
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      dedupedPaths.push(trimmed)
+      if (dedupedPaths.length >= MAX_DIRECTORY_INGEST_FILES) break
+    }
+
+    const spaceNames = cfg.spaces.map((s) => s.name)
+    const rawPreferredSpace =
+      typeof input.preferredSpace === 'string' && input.preferredSpace.trim() ? input.preferredSpace.trim() : undefined
+    const validPreferredSpace =
+      rawPreferredSpace && rawPreferredSpace !== KB_RESERVED_INBOX_SPACE && spaceNames.includes(rawPreferredSpace)
+        ? rawPreferredSpace
+        : undefined
+    const preferredSpaceCfg = validPreferredSpace ? cfg.spaces.find((s) => s.name === validPreferredSpace) : undefined
+    const isPrivatePreferredSpace = preferredSpaceCfg?.defaultPrivacy === 'private'
+    const effectiveFileMode: KbFileIngestMode =
+      input.fileIngestMode === 'copy' || input.fileIngestMode === 'link'
+        ? input.fileIngestMode
+        : (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE)
+    const skipDuplicates = input.skipDuplicates !== false
+
+    // Cache cloud consent once per modality (text / image) to avoid repeated prompts across the batch.
+    let textCloudConsented: boolean | null = null
+    let imageCloudConsented: boolean | null = null
+    if (cfg.aiEnabled && !isPrivatePreferredSpace && dedupedPaths.length > 0) {
+      const hasTextCandidate = dedupedPaths.some((p) => !isKbImageExtension(path.extname(p)))
+      const hasImageCandidate = dedupedPaths.some((p) => isKbImageExtension(path.extname(p)))
+      if (hasTextCandidate) {
+        textCloudConsented = await this.deps.ai.ensureCloudConsent({ isImage: false })
+      }
+      if (hasImageCandidate && this.deps.ai.hasVisionProvider()) {
+        imageCloudConsented = await this.deps.ai.ensureCloudConsent({ isImage: true })
+      }
+    }
+
+    const total = dedupedPaths.length
+    let processed = 0
+    let succeeded = 0
+    let skipped = 0
+    let failed = 0
+    const items: KbDirectoryBatchIngestItemResult[] = []
+
+    for (const filePath of dedupedPaths) {
+      const currentFile = path.basename(filePath)
+      let jobId: string | null = null
+      try {
+        if (!isSafeLocalPath(filePath)) {
+          throw new Error('仅支持本地绝对路径文件')
+        }
+        const resolvedFile = path.resolve(filePath)
+        if (/^(?:\\\\|\/\/)/.test(resolvedFile)) {
+          throw new Error('仅支持本地绝对路径文件')
+        }
+        const st = await lstat(resolvedFile)
+        if (st.isSymbolicLink()) {
+          throw new Error('不支持符号链接文件')
+        }
+        if (!st.isFile()) {
+          throw new Error('仅支持普通文件')
+        }
+        const realFile = await realpath(resolvedFile)
+        if (/^(?:\\\\|\/\/)/.test(realFile)) {
+          throw new Error('仅支持本地绝对路径文件')
+        }
+        if (!isSameOrInsidePath(realFile, realDir) || realFile === realDir) {
+          throw new Error('文件不在指定收录目录内')
+        }
+
+        const sourceMtime = Math.round(st.mtimeMs)
+        const parsed = await parseFileForKb(resolvedFile)
+
+        let isImage = false
+        let sha256 = parsed.sha256
+        let extractedText = ''
+        let imageDataUrl: string | undefined
+        let attachmentBytes: Buffer
+        const attachmentName = parsed.fileName
+        const sourceSize = parsed.size
+        let mimeType: string | undefined
+
+        if (parsed.kind === 'image') {
+          isImage = true
+          const prepped = await prepareImageForVision(parsed.bytes, this.deps.resizeImage)
+          sha256 = prepped.sha256
+          imageDataUrl = prepped.dataUrl
+          attachmentBytes = parsed.bytes
+          mimeType = prepped.mimeType
+        } else {
+          extractedText = parsed.text
+          attachmentBytes = parsed.rawBytes
+        }
+
+        const duplicateOf = await this.deps.jobManager.findDuplicateBySha256(sha256)
+        if (duplicateOf && skipDuplicates) {
+          skipped += 1
+          items.push({ path: filePath, status: 'skipped', writtenPath: duplicateOf.path })
+          continue
+        }
+
+        const sensitive = isImage ? { sensitive: false, reasons: [] } : detectSensitiveContent(extractedText)
+        const job = await this.deps.jobManager.createJob({
+          sourceType: 'file',
+          sourceName: parsed.fileName,
+          sourcePath: resolvedFile,
+          sourceSize,
+          isImage,
+          mimeType,
+          privacy: sensitive.sensitive || isPrivatePreferredSpace ? 'private' : 'normal'
+        })
+        jobId = job.id
+
+        const fallbackInput = {
+          sourceType: 'file' as const,
+          sourceName: parsed.fileName,
+          text: extractedText,
+          isImage,
+          titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : undefined
+        }
+
+        let classification: KbClassifyResult
+        if (!cfg.aiEnabled || isPrivatePreferredSpace) {
+          classification = buildInboxFallback(
+            fallbackInput,
+            'skipped',
+            isPrivatePreferredSpace ? '私密条目不发送至云端模型' : '已关闭 AI 处理'
+          )
+        } else if (sensitive.sensitive) {
+          classification = buildInboxFallback(fallbackInput, 'skipped', sensitive.reasons.join('；'))
+        } else if (isImage && !this.deps.ai.hasVisionProvider()) {
+          classification = buildInboxFallback(fallbackInput, 'pending', '未配置支持图片输入的模型')
+        } else {
+          let consented = isImage ? imageCloudConsented : textCloudConsented
+          if (consented === null) {
+            consented = await this.deps.ai.ensureCloudConsent({ isImage })
+            if (isImage) {
+              imageCloudConsented = consented
+            } else {
+              textCloudConsented = consented
+            }
+          }
+          if (!consented) {
+            classification = buildInboxFallback(fallbackInput, 'skipped', '未授权云端模型处理')
+          } else {
+            const ctx = await scanKbContext(cfg.rootDir, spaceNames)
+            classification = await classifyWithFallback(this.deps.ai, {
+              spaces: spaceNames,
+              categoryTree: ctx.categoryTree,
+              topTags: ctx.topTags,
+              sourceType: 'file',
+              sourceName: parsed.fileName,
+              text: extractedText,
+              imageDataUrl,
+              isImage
+            })
+          }
+        }
+
+        if (!sensitive.sensitive && validPreferredSpace && classification.space !== validPreferredSpace) {
+          classification = {
+            ...classification,
+            space: validPreferredSpace,
+            category: '',
+            isNewCategory: false
+          }
+        }
+
+        const finalSpaceCfg = cfg.spaces.find((s) => s.name === classification.space)
+        const finalPrivacy: KbPrivacy = sensitive.sensitive
+          ? 'private'
+          : isPrivatePreferredSpace
+            ? 'private'
+            : (finalSpaceCfg?.defaultPrivacy ?? 'normal')
+
+        const shouldOmitFileAttachment = effectiveFileMode === 'link'
+
+        const written = await this.serializeWrite(async () => {
+          const result = await writeKbEntryAtomic(cfg.rootDir, {
+            title: classification.title,
+            space: classification.space,
+            category: classification.category,
+            type: classification.type,
+            tags: classification.tags,
+            privacy: finalPrivacy,
+            source: {
+              type: 'file',
+              name: parsed.fileName,
+              path: resolvedFile,
+              size: sourceSize,
+              mtime: sourceMtime,
+              mode: effectiveFileMode,
+              sha256
+            },
+            attachmentBytes: shouldOmitFileAttachment ? undefined : attachmentBytes,
+            attachmentName: shouldOmitFileAttachment ? undefined : attachmentName,
+            isImageAttachment: isImage,
+            maxAttachmentBytes: cfg.maxAttachmentBytes,
+            summary: classification.summary,
+            fields: classification.fields,
+            rawContent: isImage ? (classification.content ?? '') : extractedText,
+            ai: classification.ai
+          })
+          if (!duplicateOf) {
+            await this.deps.jobManager.registerContentHash(sha256, result.relativePath, result.frontMatter.title)
+          }
+          return result
+        })
+
+        await this.deps.jobManager.updateJob(job.id, {
+          state: 'written',
+          contentSha256: sha256,
+          extractedText,
+          duplicateOf: duplicateOf ?? undefined,
+          sensitiveReasons: sensitive.reasons,
+          classification,
+          privacy: finalPrivacy,
+          writtenPath: written.relativePath,
+          attachmentPath: written.attachmentRelPath,
+          fileIngestMode: effectiveFileMode,
+          sourceMtime,
+          writtenAt: Date.now()
+        })
+
+        await this.deps.onEntryWritten?.(written.relativePath)
+        succeeded += 1
+        items.push({ path: filePath, status: 'written', writtenPath: written.relativePath })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        if (jobId) {
+          await this.deps.jobManager.updateJob(jobId, { state: 'failed', error: msg }).catch(() => {})
+        }
+        failed += 1
+        items.push({ path: filePath, status: 'failed', error: msg })
+      } finally {
+        processed += 1
+        input.onProgress?.({
+          batchId,
+          dirPath: resolvedDir,
+          processed,
+          total,
+          succeeded,
+          skipped,
+          failed,
+          currentFile,
+          done: false
+        })
+      }
+    }
+
+    input.onProgress?.({
+      batchId,
+      dirPath: resolvedDir,
+      processed,
+      total,
+      succeeded,
+      skipped,
+      failed,
+      done: true
+    })
+
+    return {
+      batchId,
+      dirPath: resolvedDir,
+      total,
+      succeeded,
+      skipped,
+      failed,
+      items
+    }
   }
 
   private async finishPipeline(

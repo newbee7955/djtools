@@ -1,8 +1,13 @@
 import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import * as XLSX from 'xlsx'
 import { validateZipArchive, validateZipBuffer } from './zip-guard.ts'
 
 const MAX_ROWS_PER_SHEET = 200
+
+function isZipHeader(buf: Buffer): boolean {
+  return buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b
+}
 
 function escapeCell(value: unknown): string {
   return String(value ?? '')
@@ -13,12 +18,15 @@ function escapeCell(value: unknown): string {
 
 /** Validate ZIP safety and convert Excel sheets into Markdown tables (capped at 200 rows per sheet). */
 export async function parseXlsxFile(filePath: string, preloadedBytes?: Buffer): Promise<string> {
-  if (preloadedBytes) {
-    await validateZipBuffer(preloadedBytes)
-  } else {
-    await validateZipArchive(filePath)
-  }
+  const isLegacyXls = path.extname(filePath).toLowerCase() === '.xls'
   const buf = preloadedBytes ?? (await readFile(filePath))
+  if (!isLegacyXls || isZipHeader(buf)) {
+    if (preloadedBytes) {
+      await validateZipBuffer(preloadedBytes)
+    } else {
+      await validateZipArchive(filePath)
+    }
+  }
   const wb = XLSX.read(buf, { type: 'buffer' })
   const sections: string[] = []
 

@@ -2,6 +2,7 @@ export const KB_RESERVED_INBOX_SPACE = '收件箱'
 export const DEFAULT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 export const MAX_PARSE_FILE_BYTES = 100 * 1024 * 1024
 export const MAX_INGEST_BATCH_FILES = 50
+export const MAX_DIRECTORY_INGEST_FILES = 200
 export const DEFAULT_CLIPBOARD_SHORTCUT = 'CommandOrControl+Alt+K'
 export const DEFAULT_SCREENSHOT_SHORTCUT = 'CommandOrControl+Alt+Shift+K'
 
@@ -293,6 +294,7 @@ export type KbProgressEvent =
   | { type: 'index'; status: KbIndexStatus }
   | { type: 'model'; status: KbModelStatus }
   | { type: 'rag'; event: KbRagStreamEvent }
+  | { type: 'batch-ingest'; progress: KbBatchIngestProgress }
 
 export interface KbReprocessResult {
   updated: boolean
@@ -665,4 +667,71 @@ export interface KbTopicEvolutionResponse {
   anchorPath: string
   nodes: KbTopicEvolutionNode[]
   edges: KbTopicEvolutionEdge[]
+}
+
+// ============================================================================
+// Directory Scan & Silent Batch Ingest
+// ============================================================================
+
+export interface KbDirectoryScanItem {
+  path: string
+  relativePath: string
+  name: string
+  ext: string
+  size: number
+  isImage: boolean
+  alreadyIngested: boolean
+  existingPath?: string
+}
+
+export interface KbDirectoryScanResult {
+  dirPath: string
+  dirName: string
+  files: KbDirectoryScanItem[]
+  skippedUnsupported: number
+  skippedTooLarge: number
+  duplicateCount: number
+  truncated: boolean
+}
+
+export interface KbDirectorySelectScanResult {
+  canceled: boolean
+  scan?: KbDirectoryScanResult
+}
+
+export interface KbDirectoryBatchIngestRequest {
+  dirPath: string
+  filePaths: string[]
+  preferredSpace?: string
+  fileIngestMode?: KbFileIngestMode
+  skipDuplicates?: boolean
+}
+
+export interface KbBatchIngestProgress {
+  batchId: string
+  dirPath: string
+  processed: number
+  total: number
+  succeeded: number
+  skipped: number
+  failed: number
+  currentFile?: string
+  done: boolean
+}
+
+export interface KbDirectoryBatchIngestItemResult {
+  path: string
+  status: 'written' | 'skipped' | 'failed'
+  writtenPath?: string
+  error?: string
+}
+
+export interface KbDirectoryBatchIngestResult {
+  batchId: string
+  dirPath: string
+  total: number
+  succeeded: number
+  skipped: number
+  failed: number
+  items: KbDirectoryBatchIngestItemResult[]
 }
