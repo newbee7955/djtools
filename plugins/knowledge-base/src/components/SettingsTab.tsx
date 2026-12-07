@@ -184,6 +184,22 @@ export function SettingsTab({
         </p>
       </div>
 
+      {status.cloudSyncWarning && (
+        <div className="kb-banner kb-banner-warn" role="alert">
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold" style={{ color: 'var(--kb-amber)' }}>
+              ⚠️ 云盘同步目录风险提醒
+            </div>
+            <div className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--kb-text)' }}>
+              {status.cloudSyncWarning}
+            </div>
+            <div className="mt-1 text-[11px]" style={{ color: 'var(--kb-text-muted)' }}>
+              建议避免多台设备同时打开并写入同一云盘知识库；若索引损坏，重启或触发重建时会自动依据本地 Markdown 重建，不会丢失正文。
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 2. 空间管理 */}
       <div className="kb-card">
         <h2>空间管理</h2>

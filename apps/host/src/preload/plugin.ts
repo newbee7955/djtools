@@ -594,6 +594,8 @@ const sdk: DoujiaoSDK = {
       ipcRenderer.invoke('plugin:kb:sync-sources-batch', relativePaths, options),
     openSourceFile: (relativePath) => ipcRenderer.invoke('plugin:kb:open-source-file', relativePath),
     revealSourceFile: (relativePath) => ipcRenderer.invoke('plugin:kb:reveal-source-file', relativePath),
+    previewSourceRemap: () => ipcRenderer.invoke('plugin:kb:preview-source-remap'),
+    applySourceRemap: (mappings) => ipcRenderer.invoke('plugin:kb:apply-source-remap', mappings),
     onProgress: (callback: (event: KbProgressEvent) => void) => {
       const handler = (_: any, event: KbProgressEvent) => {
         try {

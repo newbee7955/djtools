@@ -9,6 +9,7 @@ import {
   type KbRagStreamEvent,
   type KbSearchFilters,
   type KbSourceEntryStatus,
+  type KbSourceRemapMapping,
   type KbSourceSyncOptions,
   type KbStatusResponse,
   type KbSummarizeSearchRequest,
@@ -224,6 +225,23 @@ export default function App() {
     [api, refreshSources, refreshStatus]
   )
 
+  const handlePreviewSourceRemap = useCallback(async () => {
+    if (!api) throw new Error('知识库接口不可用')
+    setErrorMsg(null)
+    return api.previewSourceRemap()
+  }, [api])
+
+  const handleApplySourceRemap = useCallback(
+    async (mappings: KbSourceRemapMapping[]) => {
+      if (!api) throw new Error('知识库接口不可用')
+      setErrorMsg(null)
+      const result = await api.applySourceRemap(mappings)
+      await Promise.all([refreshSources().catch(() => {}), refreshStatus().catch(() => {})])
+      return result
+    },
+    [api, refreshSources, refreshStatus]
+  )
+
   const handleMarkSuperseded = useCallback(
     async (oldPath: string, newPath: string) => {
       if (!api) throw new Error('知识库接口不可用')
@@ -388,7 +406,14 @@ export default function App() {
         if (res.status) setStatus(res.status)
         else await refreshStatus()
         await refreshRecords()
-        setNoticeMsg(`已切换知识库目录至 ${res.rootDir}`)
+        const brokenCount = res.brokenSourceCount ?? 0
+        if (brokenCount > 0) {
+          setNoticeMsg(
+            `已切换知识库目录至 ${res.rootDir}；检测到 ${brokenCount} 条失效的源文件引用，请前往「收录记录 → 源文件变更与同步」批量修复`
+          )
+        } else {
+          setNoticeMsg(`已切换知识库目录至 ${res.rootDir}`)
+        }
       }
     })
 
@@ -401,7 +426,14 @@ export default function App() {
         if (res.status) setStatus(res.status)
         else await refreshStatus()
         await refreshRecords()
-        setNoticeMsg(`已打开知识库目录 ${res.rootDir}`)
+        const brokenCount = res.brokenSourceCount ?? 0
+        if (brokenCount > 0) {
+          setNoticeMsg(
+            `已打开知识库目录 ${res.rootDir}；检测到 ${brokenCount} 条失效的源文件引用，请前往「收录记录 → 源文件变更与同步」批量修复`
+          )
+        } else {
+          setNoticeMsg(`已打开知识库目录 ${res.rootDir}`)
+        }
       }
     })
 
@@ -601,6 +633,7 @@ export default function App() {
 
       {tab === 'records' && (
         <RecordsTab
+          key={kbRootKey}
           pendingEntries={pendingEntries}
           jobs={jobs}
           sourceStatuses={sourceStatuses}
@@ -609,6 +642,8 @@ export default function App() {
           onRefreshSources={refreshSources}
           onSyncSourceEntry={handleSyncSourceEntry}
           onSyncSourcesBatch={handleSyncSourcesBatch}
+          onPreviewSourceRemap={handlePreviewSourceRemap}
+          onApplySourceRemap={handleApplySourceRemap}
           onOpenSourceFile={handleOpenSourceFile}
           onRevealSourceFile={handleRevealSourceFile}
           onCaptureClipboard={handleCaptureClipboard}

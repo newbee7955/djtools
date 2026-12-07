@@ -286,6 +286,7 @@ export interface KbStatusResponse {
     clipboardOk: boolean
     screenshotOk: boolean
   }
+  cloudSyncWarning?: string
 }
 
 export type KbProgressEvent =
@@ -317,6 +318,8 @@ export interface KbDirectorySelectionResult {
   canceled: boolean
   rootDir?: string
   status?: KbStatusResponse
+  brokenSourceCount?: number
+  cloudSyncWarning?: string
 }
 
 export interface KbModelImportOptions {
@@ -399,6 +402,57 @@ export interface KbSourceSyncResult {
   state: KbSourceSyncState
   aiReprocessed?: boolean
   error?: string
+}
+
+// ============================================================================
+// M6: Broken Source-Link Batch Remap
+// ============================================================================
+
+export interface KbSourceRemapMatch {
+  relativePath: string
+  title: string
+  oldSourcePath: string
+  newSourcePath: string
+  size: number
+  sha256: string
+}
+
+export interface KbSourceRemapUnmatched {
+  relativePath: string
+  title: string
+  oldSourcePath: string
+  reason: string
+}
+
+export interface KbSourceRemapPreview {
+  searchRoot: string
+  scannedFiles: number
+  truncated: boolean
+  matched: KbSourceRemapMatch[]
+  unmatched: KbSourceRemapUnmatched[]
+}
+
+export interface KbSourceRemapMapping {
+  relativePath: string
+  newSourcePath: string
+}
+
+export interface KbSourceRemapApplyItem {
+  relativePath: string
+  updated: boolean
+  newSourcePath?: string
+  error?: string
+}
+
+export interface KbSourceRemapApplyResult {
+  updatedCount: number
+  failedCount: number
+  items: KbSourceRemapApplyItem[]
+}
+
+export interface KbRemapRootSelectionResult {
+  canceled: boolean
+  preview?: KbSourceRemapPreview
 }
 
 // ============================================================================

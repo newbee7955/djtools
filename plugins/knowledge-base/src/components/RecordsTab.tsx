@@ -2,7 +2,11 @@ import React, { useMemo, useState } from 'react'
 import type {
   KbJobRecord,
   KbPendingEntry,
+  KbRemapRootSelectionResult,
   KbSourceEntryStatus,
+  KbSourceRemapApplyResult,
+  KbSourceRemapMapping,
+  KbSourceRemapPreview,
   KbSourceSyncOptions,
   KbSourceSyncResult
 } from '@doujiao/plugin-sdk'
@@ -25,6 +29,8 @@ interface RecordsTabProps {
   onRefreshSources: () => Promise<void>
   onSyncSourceEntry: (relativePath: string, options?: KbSourceSyncOptions) => Promise<KbSourceSyncResult>
   onSyncSourcesBatch: (relativePaths: string[], options?: KbSourceSyncOptions) => Promise<KbSourceSyncResult[]>
+  onPreviewSourceRemap: () => Promise<KbRemapRootSelectionResult>
+  onApplySourceRemap: (mappings: KbSourceRemapMapping[]) => Promise<KbSourceRemapApplyResult>
   onOpenSourceFile: (relativePath: string) => Promise<void>
   onRevealSourceFile: (relativePath: string) => Promise<void>
   onCaptureClipboard: () => Promise<void>
@@ -43,6 +49,8 @@ export function RecordsTab({
   onRefreshSources,
   onSyncSourceEntry,
   onSyncSourcesBatch,
+  onPreviewSourceRemap,
+  onApplySourceRemap,
   onOpenSourceFile,
   onRevealSourceFile,
   onCaptureClipboard,
@@ -62,6 +70,12 @@ export function RecordsTab({
   const [showSyncedSources, setShowSyncedSources] = useState(false)
   const [syncNotice, setSyncNotice] = useState<{ type: 'success' | 'warn' | 'error'; text: string } | null>(null)
 
+  // Broken source-link batch remap UI state
+  const [previewingRemap, setPreviewingRemap] = useState(false)
+  const [applyingRemap, setApplyingRemap] = useState(false)
+  const [remapPreview, setRemapPreview] = useState<KbSourceRemapPreview | null>(null)
+  const [selectedRemapPaths, setSelectedRemapPaths] = useState<Record<string, boolean>>({})
+
   const modifiedSources = useMemo(
     () => sourceStatuses.filter((item) => item.state === 'modified'),
     [sourceStatuses]
@@ -78,6 +92,95 @@ export function RecordsTab({
     () => [...modifiedSources, ...missingSources],
     [modifiedSources, missingSources]
   )
+
+  const selectedRemapMappings = useMemo<KbSourceRemapMapping[]>(() => {
+    if (!remapPreview) return []
+    return remapPreview.matched
+      .filter((item) => selectedRemapPaths[item.relativePath] !== false)
+      .map((item) => ({
+        relativePath: item.relativePath,
+        newSourcePath: item.newSourcePath
+      }))
+  }, [remapPreview, selectedRemapPaths])
+
+  const handlePreviewRemap = async () => {
+    setPreviewingRemap(true)
+    setSyncNotice(null)
+    try {
+      const res = await onPreviewSourceRemap()
+      if (!res.canceled && res.preview) {
+        const initialSelection: Record<string, boolean> = {}
+        for (const match of res.preview.matched) {
+          initialSelection[match.relativePath] = true
+        }
+        setSelectedRemapPaths(initialSelection)
+        setRemapPreview(res.preview)
+      }
+    } catch (err) {
+      setSyncNotice({
+        type: 'error',
+        text: `扫描新根目录失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setPreviewingRemap(false)
+    }
+  }
+
+  const handleToggleRemapItem = (relativePath: string, checked: boolean) => {
+    setSelectedRemapPaths((prev) => ({
+      ...prev,
+      [relativePath]: checked
+    }))
+  }
+
+  const handleToggleAllRemapItems = (checked: boolean) => {
+    if (!remapPreview) return
+    const next: Record<string, boolean> = {}
+    for (const item of remapPreview.matched) {
+      next[item.relativePath] = checked
+    }
+    setSelectedRemapPaths(next)
+  }
+
+  const handleCancelRemap = () => {
+    setRemapPreview(null)
+    setSelectedRemapPaths({})
+  }
+
+  const handleApplyRemap = async () => {
+    if (selectedRemapMappings.length === 0) return
+    setApplyingRemap(true)
+    setSyncNotice(null)
+    try {
+      const result = await onApplySourceRemap(selectedRemapMappings)
+      setRemapPreview(null)
+      setSelectedRemapPaths({})
+      const firstErr = result.items.find((item) => !item.updated && item.error)?.error
+      if (result.failedCount === 0) {
+        setSyncNotice({
+          type: 'success',
+          text: `批量重映射完成：成功修复 ${result.updatedCount} 条失效源文件引用，索引将自动刷新`
+        })
+      } else if (result.updatedCount > 0) {
+        setSyncNotice({
+          type: 'warn',
+          text: `批量重映射完成：成功 ${result.updatedCount} 条，失败 ${result.failedCount} 条${firstErr ? `（${firstErr}）` : ''}`
+        })
+      } else {
+        setSyncNotice({
+          type: 'error',
+          text: `批量重映射失败（${result.failedCount} 条未更新）${firstErr ? `：${firstErr}` : ''}`
+        })
+      }
+    } catch (err) {
+      setSyncNotice({
+        type: 'error',
+        text: `应用重映射失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    } finally {
+      setApplyingRemap(false)
+    }
+  }
 
   const handleCheckSources = async () => {
     setCheckingSources(true)
@@ -239,10 +342,21 @@ export function RecordsTab({
               <button
                 type="button"
                 className="kb-btn kb-btn-sm kb-btn-primary"
-                disabled={busy || batchSyncing || Boolean(syncingSourcePath)}
+                disabled={busy || batchSyncing || Boolean(syncingSourcePath) || previewingRemap || applyingRemap}
                 onClick={() => void handleSyncBatch()}
               >
                 {batchSyncing ? '批量同步中…' : `批量同步全部已变更（${modifiedSources.length}）`}
+              </button>
+            )}
+
+            {missingSources.length > 0 && (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-warn"
+                disabled={busy || batchSyncing || Boolean(syncingSourcePath) || previewingRemap || applyingRemap}
+                onClick={() => void handlePreviewRemap()}
+              >
+                {previewingRemap ? '扫描匹配中…' : `选择新根目录批量修复失效引用（${missingSources.length}）`}
               </button>
             )}
           </div>
@@ -262,6 +376,140 @@ export function RecordsTab({
             <button type="button" className="kb-btn kb-btn-sm" onClick={() => setSyncNotice(null)}>
               关闭
             </button>
+          </div>
+        )}
+
+        {remapPreview && (
+          <div className="kb-remap-panel mb-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold" style={{ color: 'var(--kb-text-heading)' }}>
+                    失效引用重映射预览
+                  </span>
+                  <span className="kb-badge kb-badge-ok">可匹配 {remapPreview.matched.length} 条</span>
+                  {remapPreview.unmatched.length > 0 && (
+                    <span className="kb-badge kb-badge-muted">未匹配 {remapPreview.unmatched.length} 条</span>
+                  )}
+                  <span className="kb-badge kb-badge-info">已扫描 {remapPreview.scannedFiles} 个文件</span>
+                  {remapPreview.truncated && (
+                    <span className="kb-badge kb-badge-warn">已达扫描上限，结果可能不完整</span>
+                  )}
+                </div>
+                <div className="mt-1 font-mono text-[11px] break-all" style={{ color: 'var(--kb-text-muted)' }}>
+                  搜索根目录：{remapPreview.searchRoot}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {remapPreview.matched.length > 0 && (
+                  <button
+                    type="button"
+                    className="kb-btn kb-btn-sm kb-btn-primary"
+                    disabled={busy || applyingRemap || selectedRemapMappings.length === 0}
+                    onClick={() => void handleApplyRemap()}
+                  >
+                    {applyingRemap
+                      ? '应用中…'
+                      : `应用重映射（${selectedRemapMappings.length} 条）`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm"
+                  disabled={applyingRemap}
+                  onClick={handleCancelRemap}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+
+            {remapPreview.matched.length > 0 ? (
+              <div className="mt-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    className="flex cursor-pointer items-center gap-1.5 text-xs"
+                    style={{ color: 'var(--kb-text-secondary)' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedRemapMappings.length === remapPreview.matched.length}
+                      disabled={applyingRemap}
+                      onChange={(e) => handleToggleAllRemapItems(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-sky-500"
+                    />
+                    <span>
+                      全选可匹配项（已选 {selectedRemapMappings.length} / {remapPreview.matched.length} 条）
+                    </span>
+                  </label>
+                  <span className="text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                    仅更新条目的源文件引用路径与修改时间，应用前会再次复核文件大小与 SHA-256
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  {remapPreview.matched.map((item) => {
+                    const checked = selectedRemapPaths[item.relativePath] !== false
+                    return (
+                      <label key={item.relativePath} className="kb-row !py-2.5 flex cursor-pointer items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={applyingRemap}
+                          onChange={(e) => handleToggleRemapItem(item.relativePath, e.target.checked)}
+                          className="mt-1 h-3.5 w-3.5 shrink-0 accent-sky-500"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                              {item.title}
+                            </span>
+                            <span className="kb-badge kb-badge-ok">大小 + SHA-256 校验通过</span>
+                            <span className="text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                              {formatBytes(item.size)}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-mono text-[11px] break-all" style={{ color: 'var(--kb-text-subtle)' }}>
+                            原路径：{item.oldSourcePath}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] break-all" style={{ color: 'var(--kb-green)' }}>
+                            新路径：{item.newSourcePath}
+                          </div>
+                        </div>
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                未在所选目录中找到与失效条目大小和 SHA-256 完全一致的文件。
+              </div>
+            )}
+
+            {remapPreview.unmatched.length > 0 && (
+              <div className="mt-3 border-t pt-3" style={{ borderColor: 'var(--kb-border)' }}>
+                <div className="mb-2 text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                  未匹配条目（{remapPreview.unmatched.length}）
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {remapPreview.unmatched.map((item) => (
+                    <div key={item.relativePath} className="kb-row !py-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                          {item.title}
+                        </span>
+                        <span className="kb-badge kb-badge-muted">{item.reason}</span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] break-all" style={{ color: 'var(--kb-text-subtle)' }}>
+                        原路径：{item.oldSourcePath}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

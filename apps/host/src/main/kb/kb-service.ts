@@ -26,11 +26,14 @@ import {
   type KbPrivacy,
   type KbProgressEvent,
   type KbPromoteSummaryInput,
+  type KbRemapRootSelectionResult,
   type KbReprocessResult,
   type KbSearchHit,
   type KbSearchRequest,
   type KbSearchResponse,
   type KbSourceEntryStatus,
+  type KbSourceRemapApplyResult,
+  type KbSourceRemapMapping,
   type KbSourceSyncOptions,
   type KbSourceSyncResult,
   type KbSourceSyncState,
@@ -69,6 +72,11 @@ import {
 } from './rag.ts'
 import { markEntrySuperseded } from './relations.ts'
 import { syncContextMenuRegistry } from './shell-menu-core.ts'
+import {
+  applySourceRemap as applySourceRemapCore,
+  detectCloudSyncWarning,
+  previewSourceRemap as previewSourceRemapCore
+} from './source-remap.ts'
 import {
   scanSourceSyncStatuses,
   syncSourceEntriesBatch,
@@ -1254,6 +1262,37 @@ export class KbService {
     shell.showItemInFolder(sourcePath)
   }
 
+  public async previewSourceRemapFromDialog(): Promise<KbRemapRootSelectionResult> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+    const options: Electron.OpenDialogOptions = {
+      title: '选择源文件所在的新根目录',
+      properties: ['openDirectory']
+    }
+    const selected = parentWin
+      ? await dialog.showOpenDialog(parentWin, options)
+      : await dialog.showOpenDialog(options)
+    if (selected.canceled || !selected.filePaths[0]) {
+      return { canceled: true }
+    }
+    const preview = await previewSourceRemapCore(cfg.rootDir, selected.filePaths[0])
+    return {
+      canceled: false,
+      preview
+    }
+  }
+
+  public async applySourceRemap(mappings: KbSourceRemapMapping[]): Promise<KbSourceRemapApplyResult> {
+    await this.ensureInitialized()
+    const cfg = this.configStore.getConfig()
+    return applySourceRemapCore(cfg.rootDir, mappings, {
+      onEntryUpdated: (relativePath) => {
+        void this.workerClient?.enqueueFile(relativePath, 'ingest')
+      }
+    })
+  }
+
   public async getStatus(): Promise<KbStatusResponse> {
     await this.ensureInitialized()
     let workerError: string | undefined
@@ -1280,6 +1319,7 @@ export class KbService {
     const model = await this.modelManager.getStatus()
     const aiCore = this.aiCore ?? (await AiService.ready())
     const aiStatus = await aiCore.getStatus()
+    const cloudSyncWarning = detectCloudSyncWarning(config.rootDir)
     return {
       config,
       index,
@@ -1288,7 +1328,8 @@ export class KbService {
       remoteEmbeddingConfigured: aiCore.resolveRemoteEmbeddingProvider() !== null,
       aiConfigured: aiCore.resolveChatProvider() !== null,
       visionConfigured: aiCore.resolveVisionProvider() !== null,
-      shortcuts: this.getShortcutStatus()
+      shortcuts: this.getShortcutStatus(),
+      ...(cloudSyncWarning ? { cloudSyncWarning } : {})
     }
   }
 
@@ -1414,10 +1455,20 @@ export class KbService {
       }
       const chosenDir = res.filePaths[0]
       await this.switchRootDirectory(chosenDir)
+      const status = await this.getStatus()
+      let brokenSourceCount: number | undefined
+      try {
+        const statuses = await scanSourceSyncStatuses(chosenDir)
+        brokenSourceCount = statuses.filter((s) => s.state === 'missing').length
+      } catch {
+        // Best-effort probe; never fail directory switch
+      }
       return {
         canceled: false,
         rootDir: chosenDir,
-        status: await this.getStatus()
+        status,
+        ...(brokenSourceCount !== undefined ? { brokenSourceCount } : {}),
+        ...(status.cloudSyncWarning ? { cloudSyncWarning: status.cloudSyncWarning } : {})
       }
     })
   }
@@ -1452,10 +1503,20 @@ export class KbService {
         }
       }
       await this.switchRootDirectory(chosenDir, validMetaSpaces)
+      const status = await this.getStatus()
+      let brokenSourceCount: number | undefined
+      try {
+        const statuses = await scanSourceSyncStatuses(chosenDir)
+        brokenSourceCount = statuses.filter((s) => s.state === 'missing').length
+      } catch {
+        // Best-effort probe; never fail directory switch
+      }
       return {
         canceled: false,
         rootDir: chosenDir,
-        status: await this.getStatus()
+        status,
+        ...(brokenSourceCount !== undefined ? { brokenSourceCount } : {}),
+        ...(status.cloudSyncWarning ? { cloudSyncWarning: status.cloudSyncWarning } : {})
       }
     })
   }

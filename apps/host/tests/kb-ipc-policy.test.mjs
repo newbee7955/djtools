@@ -42,7 +42,9 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:sync-source',
   'plugin:kb:sync-sources-batch',
   'plugin:kb:open-source-file',
-  'plugin:kb:reveal-source-file'
+  'plugin:kb:reveal-source-file',
+  'plugin:kb:preview-source-remap',
+  'plugin:kb:apply-source-remap'
 ]
 
 const KB_INGEST_CHANNELS = ['plugin:kb:ingest-text', 'plugin:kb:ingest-image']
@@ -403,6 +405,64 @@ test('M5 RAG, chat, relations, timeline, and source-sync channels validate argum
   )
 })
 
+test('M6 source remap channels validate arguments strictly', () => {
+  // preview-source-remap takes zero arguments (always driven by native folder dialog)
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:preview-source-remap', []))
+  assert.throws(() => validatePluginArguments('plugin:kb:preview-source-remap', ['C:\\Users\\Admin']))
+  assert.throws(() => validatePluginArguments('plugin:kb:preview-source-remap', [{ searchRoot: 'C:\\' }]))
+
+  // apply-source-remap validates mappings array strictly
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '工作/项目/a.md', newSourcePath: 'D:\\docs\\moved\\a.txt' }]
+    ])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:apply-source-remap', [[]]))
+  assert.throws(() => validatePluginArguments('plugin:kb:apply-source-remap', ['not-array']))
+  assert.throws(() => validatePluginArguments('plugin:kb:apply-source-remap', [[null]]))
+  assert.throws(() => validatePluginArguments('plugin:kb:apply-source-remap', [[['a', 'b']]]))
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '工作/a.md', newSourcePath: 'D:\\a.txt', extra: 1 }]
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '   ', newSourcePath: 'D:\\a.txt' }]
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: 'a'.repeat(301), newSourcePath: 'D:\\a.txt' }]
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '工作/a\0.md', newSourcePath: 'D:\\a.txt' }]
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '工作/a.md', newSourcePath: '' }]
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '工作/a.md', newSourcePath: 'D:\\' + 'x'.repeat(498) }]
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:apply-source-remap', [
+      [{ relativePath: '工作/a.md', newSourcePath: 'D:\\bad\0.txt' }]
+    ])
+  )
+  const oversized = Array.from({ length: 501 }, (_, i) => ({
+    relativePath: `工作/doc-${i}.md`,
+    newSourcePath: `D:\\docs\\doc-${i}.txt`
+  }))
+  assert.throws(() => validatePluginArguments('plugin:kb:apply-source-remap', [oversized]))
+})
+
 test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered in policy', async () => {
   const [bridgeSrc, preloadSrc] = await Promise.all([
     readFile(new URL('../src/main/ipc/bridge.ts', import.meta.url), 'utf8'),
@@ -410,7 +470,7 @@ test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered
   ])
 
   const bridgeChannels = [...bridgeSrc.matchAll(/handle\(\s*'(plugin:kb:[^']+)'/g)].map((m) => m[1])
-  assert.ok(bridgeChannels.length >= 37, `expected >= 37 kb channels in bridge.ts, got ${bridgeChannels.length}`)
+  assert.ok(bridgeChannels.length >= 39, `expected >= 39 kb channels in bridge.ts, got ${bridgeChannels.length}`)
 
   const allKnown = new Set([...KB_MANAGEMENT_CHANNELS, ...KB_INGEST_CHANNELS])
   for (const ch of bridgeChannels) {

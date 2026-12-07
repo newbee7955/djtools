@@ -1100,3 +1100,11 @@ button:disabled {
   border-color: var(--kb-badge-purple-border);
   background: var(--kb-surface-tab-active);
 }
+
+/* Broken Source-Link Remap Preview Panel */
+.kb-remap-panel {
+  border: 1px solid var(--kb-banner-warn-border);
+  border-radius: 12px;
+  background: var(--kb-banner-warn-bg);
+  padding: 14px 16px;
+}

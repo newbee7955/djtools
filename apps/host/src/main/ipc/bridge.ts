@@ -1275,5 +1275,15 @@ export function registerPluginIpcBridge(): void {
     await KbService.getInstance().revealSourceFile(relativePath)
   })
 
+  handle('plugin:kb:preview-source-remap', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().previewSourceRemapFromDialog()
+  })
+
+  handle('plugin:kb:apply-source-remap', async (_event, mappings) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().applySourceRemap(mappings)
+  })
+
   registerDiskCleanerIpc()
 }

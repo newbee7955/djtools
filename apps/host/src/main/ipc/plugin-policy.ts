@@ -89,7 +89,7 @@ register(
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
 register(
   'kb',
-  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap',
   'knowledge.base',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -241,7 +241,7 @@ shape('disk-cleaner', {
 })
 shape('kb', {
   'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat': 'o',
-  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses':
+  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses preview-source-remap':
     '',
   'list-jobs': 'n?',
   'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file': 's',
@@ -250,6 +250,7 @@ shape('kb', {
   'import-model timeline': 'o?',
   'sync-source': 's o?',
   'sync-sources-batch': 'v o?',
+  'apply-source-remap': 'a',
 })
 
 const KB_CHAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -735,6 +736,30 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     }
     if (args[1] !== undefined) {
       validateKbSourceSyncOptions(args[1])
+    }
+  }
+  if (channel === 'plugin:kb:apply-source-remap') {
+    const mappings = args[0] as unknown[]
+    if (mappings.length === 0 || mappings.length > 500) {
+      throw Error('源文件重映射条目数量无效')
+    }
+    for (const item of mappings) {
+      if (!isPlainRecord(item)) {
+        throw Error('源文件重映射参数项无效')
+      }
+      for (const key of Object.keys(item)) {
+        if (key !== 'relativePath' && key !== 'newSourcePath') {
+          throw Error('源文件重映射参数字段无效')
+        }
+      }
+      const rel = item.relativePath
+      const nextSrc = item.newSourcePath
+      if (typeof rel !== 'string' || !rel.trim() || rel.length > 300 || rel.includes('\0')) {
+        throw Error('重映射条目路径无效')
+      }
+      if (typeof nextSrc !== 'string' || !nextSrc.trim() || nextSrc.length > 500 || nextSrc.includes('\0')) {
+        throw Error('重映射新源文件路径无效')
+      }
     }
   }
 }
