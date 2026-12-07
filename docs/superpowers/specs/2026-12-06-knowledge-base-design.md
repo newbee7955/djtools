@@ -150,6 +150,11 @@ apps/host/src/main/kb/worker/
 
 - 分类在空间下最多 3 层；文件名 `<YYYY-MM-DD>-<标题>.md`，重名加后缀。
 - 附件：`assets/<年>/<月>/<SHA-256 前 8 位>-<文件名>`，Markdown 中用相对路径引用。
+- 文件收录策略：
+  - 截图 / 剪贴板图片（无持久化源路径）默认归档原图到 `assets/`；
+  - 本地文件默认采用**引用源文件**模式（不复制到 `assets/`，在 `source` 中记录 `path`、`mtime`、`size`、`sha256`、`mode: link`），支持一键「打开源文件 / 定位源文件」；
+  - 全局设置与轻确认卡片均支持勾选「同时归档副本到知识库 `assets/`」（`mode: copy`，受单附件大小阈值约束，默认 20MB），便于临时下载文件的留档；
+  - 变更检测与同步：启动扫描、打开「收录记录」或手动点击「检查更新」时比对引用源文件的 `mtime + size`（有变动再比对 `sha256`），标出「源文件已更新 / 源文件失效」，由用户手动一键同步或批量同步（重新解析正文、刷新索引，并可选同步重跑 AI 摘要）。
 
 ### 4.2 front-matter
 
@@ -164,8 +169,8 @@ status: active           # active | superseded
 supersedes: []           # 知识库内相对路径
 supersededBy: null
 related: []
-source: { type: file, name: react18.pdf, path: 'D:\docs\react18.pdf', size: 1832144, sha256: '…' }
-attachment: ../../../assets/2026/12/a1b2c3d4-react18.pdf   # 超过阈值时省略
+source: { type: file, name: react18.pdf, path: 'D:\docs\react18.pdf', size: 1832144, mtime: 1765019100000, sha256: '…', mode: link }
+attachment: ../../../assets/2026/12/a1b2c3d4-react18.pdf   # 引用模式或超过阈值时省略
 capturedAt: 2026-12-06T19:05:00+08:00
 updatedAt: 2026-12-06T19:05:00+08:00
 ai: { model: deepseek-flash, status: done }   # done | pending | skipped
@@ -203,7 +208,7 @@ contentHash: '…'
 | :--- | :--- | :--- |
 | 截图 | 全局快捷键（默认 `Ctrl+Alt+Shift+K`）；屏幕贴图里点「收录」 | 图片 |
 | 剪贴板 | 全局快捷键（默认 `Ctrl+Alt+K`）；剪贴板历史里点「收录」 | 文本 / 图片 / 文件列表 |
-| 右键文件 | `HKCU\Software\Classes\*\shell\DoujiaoKB`，命令 `"<exe>" --kb-ingest "%1"` | 文件 |
+| 右键文件 | `HKCU\Software\Classes\*\shell\DoujiaoKB`，命令 `"<exe>" --kb-ingest="%1"` | 文件 |
 | MCP | `kb_ingest_text` | 文本 |
 
 - 右键多选时每个文件各启动一次命令；主进程在 `second-instance` 中合并 500ms 内的路径为一批，单批最多 50 个。
@@ -329,7 +334,7 @@ contentHash: '…'
 
 - 模型未就绪时退化为纯 FTS 检索，并提示。
 - 性能目标：5 万块搜索 p95 < 300ms；单条目收录后 3 秒内可搜（不含 AI 时间）。
-- 搜索界面：搜索框 + 筛选；结果显示标题、空间 / 分类、类型、片段高亮、日期、过时标记；点击在 Markdown 编辑器中打开并定位到小节。
+- 搜索界面：搜索框 + 筛选；结果显示标题、空间 / 分类、类型、片段高亮、日期、过时标记、源文件快捷操作（打开/定位及变更状态）；点击在 Markdown 编辑器中打开并定位到小节。顶部提供「AI 总结当前结果」快捷入口，基于本次命中的非 `private` 条目流式生成带 `[n]` 引用的总结（可一键转入多轮「AI 问答」继续追问）。
 
 ---
 
@@ -374,7 +379,7 @@ contentHash: '…'
 | 模型配置与 API Key | safeStorage | 配置备份「AI 服务」模块（备份密码加密，导入时用新机 safeStorage 重新加密） |
 | embedding 模型文件 | userData | 不迁移；重新下载或从本地文件导入 |
 | 右键菜单 | 注册表 | 启动时按设置重新注册 |
-| 超阈值文件的原路径 | 原位置 | 「收录记录 → 失效引用」：选择新根目录批量重映射，用大小 + SHA-256 校验 |
+| 引用模式的源文件原路径 | 原位置 | 「收录记录 → 源文件变更 / 失效引用」：提示变更并支持单条/批量同步；路径失效时选择新根目录批量重映射，用大小 + SHA-256 校验 |
 
 「打开已有知识库」流程：读取 `.kb/kb.json` 与 `meta` → `integrity_check` → 模型与版本一致则复用索引，只增量补齐 mtime / 哈希变化的文档 → 列出失效引用。知识库目录位于网盘同步文件夹时提示 SQLite 被并发写入可能损坏（损坏会自动重建）。
 
@@ -432,5 +437,5 @@ contentHash: '…'
 | M2 收录基础 | 知识库目录、空间、类型模板、文本 / 剪贴板收录、归类总结、确认卡片、任务状态机 | 快捷键收录文本生成正确 Markdown |
 | M3 图片与文件 | 截图 / 图片走视觉模型、各格式解析器、附件与阈值、右键菜单 | 三入口全部可用 |
 | M4 索引与搜索 | kb-worker、切块、embedding、SQLite、增量、混合检索、搜索界面、markdown-editor 打开意图 | 性能目标与 recall 基准达标 |
-| M5 关系、问答、时间线 | 新旧关系、多轮问答、引用、时间线、主题演变 | 冲突场景回答正确说明新旧 |
+| M5 关系、问答、时间线与源文件同步 | 新旧关系、多轮问答、搜索页 AI 总结、时间线、主题演变、文件默认引用源文件 + 变更提示与手动单条/批量同步 | 冲突场景回答正确说明新旧；源文件修改后可检测提示并一键/批量同步 |
 | M6 MCP、迁移、加固 | 3 个 MCP 工具、备份模块、打开已有知识库、失效引用修复、安全加固、打包 | 迁移测试通过；安装包验证 |
