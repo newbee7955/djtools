@@ -367,8 +367,12 @@ export default function App() {
   const handleUndoJob = async (jobId: string) => {
     setErrorMsg(null)
     try {
-      await api.undoJob(jobId)
-      setNoticeMsg('已撤销该收录记录并将文件移入回收站')
+      const reverted = await api.undoJob(jobId)
+      setNoticeMsg(
+        reverted.mergedIntoPath
+          ? '已撤销该合并记录并恢复原条目内容'
+          : '已撤销该收录记录并将文件移入回收站'
+      )
       await Promise.all([refreshRecords(), refreshStatus()])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err))
@@ -379,6 +383,8 @@ export default function App() {
     runAction(async () => {
       const res = await api.selectDirectory()
       if (!res.canceled) {
+        setTargetChatSession(null)
+        setEvolutionTarget(null)
         if (res.status) setStatus(res.status)
         else await refreshStatus()
         await refreshRecords()
@@ -390,6 +396,8 @@ export default function App() {
     runAction(async () => {
       const res = await api.openExistingDirectory()
       if (!res.canceled) {
+        setTargetChatSession(null)
+        setEvolutionTarget(null)
         if (res.status) setStatus(res.status)
         else await refreshStatus()
         await refreshRecords()
@@ -460,6 +468,7 @@ export default function App() {
     })
 
   const recordsBadgeTotal = pendingEntries.length + sourceIssueCount
+  const kbRootKey = status?.config.rootDir ?? 'default'
 
   return (
     <div className="kb-shell">
@@ -537,9 +546,10 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Keep SearchTab and ChatTab mounted to preserve search state & in-flight streams across tab switches */}
+      {/* Keep SearchTab and ChatTab mounted to preserve search state & in-flight streams across tab switches; key on rootDir to reset on KB switch */}
       <div className={tab === 'search' ? '' : 'hidden'}>
         <SearchTab
+          key={kbRootKey}
           status={status}
           onSearch={handleSearch}
           onOpenEntry={handleOpenEntry}
@@ -559,6 +569,7 @@ export default function App() {
 
       <div className={tab === 'chat' ? '' : 'hidden'}>
         <ChatTab
+          key={kbRootKey}
           status={status}
           active={tab === 'chat'}
           targetSession={targetChatSession}
@@ -578,6 +589,7 @@ export default function App() {
 
       <div className={tab === 'timeline' ? '' : 'hidden'}>
         <TimelineTab
+          key={kbRootKey}
           status={status}
           active={tab === 'timeline'}
           evolutionTarget={evolutionTarget}

@@ -942,3 +942,298 @@ test('KbIndexStore getChunksByDocAndOrds & listAllDocuments + KbIndexCoordinator
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('stale-index privacy bypass defense: excludes disk-private entries from RAG context, thumbnails, fallback citations, and skips LLM when all hits are private on disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-rag-stale-private-'))
+  try {
+    const entryDir = join(dir, '开发')
+    const assetsDir = join(dir, 'assets', '2026', '12')
+    mkdirSync(entryDir, { recursive: true })
+    mkdirSync(assetsDir, { recursive: true })
+
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    writeFileSync(join(assetsDir, 'secret-shot.png'), tinyPng)
+
+    // Disk file was edited to `privacy: private`, but the stale search index hit still claims `privacy: 'normal'`
+    writeFileSync(
+      join(entryDir, 'stale-private.md'),
+      [
+        '---',
+        'title: 刚改为私密的文档',
+        'space: 开发',
+        'category: ""',
+        'type: knowledge',
+        'privacy: private',
+        'status: active',
+        'attachment: ../assets/2026/12/secret-shot.png',
+        'source:',
+        '  type: screenshot',
+        '  sha256: deadbeef',
+        '---',
+        '',
+        '## 原文',
+        'TOP_SECRET_DISK_CONTENT'
+      ].join('\n'),
+      'utf8'
+    )
+
+    writeFileSync(
+      join(entryDir, 'public-doc.md'),
+      [
+        '---',
+        'title: 公开文档',
+        'space: 开发',
+        'category: ""',
+        'type: knowledge',
+        'privacy: normal',
+        'status: active',
+        '---',
+        '',
+        '## 原文',
+        'PUBLIC_SAFE_CONTENT'
+      ].join('\n'),
+      'utf8'
+    )
+
+    const stalePrivateHit = makeHit({
+      docId: 1,
+      path: '开发/stale-private.md',
+      title: '刚改为私密的文档',
+      privacy: 'normal', // Stale index claims normal!
+      sourceType: 'screenshot',
+      score: 0.9,
+      maxVectorScore: 0.95,
+      ftsHit: true,
+      snippets: [
+        { chunkId: 1, ord: 1, heading: '原文', text: 'TOP_SECRET_DISK_CONTENT', score: 0.9, vectorScore: 0.95, ftsRank: 1 }
+      ]
+    })
+
+    const publicHit = makeHit({
+      docId: 2,
+      path: '开发/public-doc.md',
+      title: '公开文档',
+      privacy: 'normal',
+      score: 0.5,
+      maxVectorScore: 0.85,
+      ftsHit: true,
+      snippets: [
+        { chunkId: 2, ord: 1, heading: '原文', text: 'PUBLIC_SAFE_CONTENT', score: 0.5, vectorScore: 0.85, ftsRank: 2 }
+      ]
+    })
+
+    // 1. Mixed stale-private + public hits -> stale-private excluded, remaining citation keeps contiguous index 1
+    const mixedCtx = await buildRagCitationsAndContext(dir, [stalePrivateHit, publicHit])
+    assert.equal(mixedCtx.citations.length, 1)
+    assert.equal(mixedCtx.citations[0].index, 1)
+    assert.equal(mixedCtx.citations[0].path, '开发/public-doc.md')
+    assert.equal(mixedCtx.contextText.includes('TOP_SECRET_DISK_CONTENT'), false)
+    assert.equal(mixedCtx.contextText.includes('[1] 标题：公开文档'), true)
+
+    // 2. All hits are stale-private on disk -> 0 LLM calls in both askKnowledgeBaseStream & summarizeSearchResultsStream
+    const chatStore = new KbChatStore(dir)
+    let llmCalls = 0
+    const strictAi = {
+      chat: async () => {
+        llmCalls += 1
+        throw new Error('LLM chat must not be called for disk-private entries')
+      },
+      chatStream: async () => {
+        llmCalls += 1
+        throw new Error('LLM chatStream must not be called for disk-private entries')
+      }
+    }
+
+    const askRes = await askKnowledgeBaseStream(
+      {
+        rootDir: dir,
+        chatStore,
+        ai: strictAi,
+        search: async () => ({ mode: 'hybrid', hits: [stalePrivateHit], tookMs: 2 })
+      },
+      { question: '查询刚改为私密的文档' },
+      () => {}
+    )
+    assert.equal(llmCalls, 0)
+    assert.equal(askRes.message.noMatch, true)
+    assert.deepEqual(askRes.message.citations, [])
+    assert.equal(askRes.message.content.includes('刚改为私密的文档'), false)
+
+    const sumRes = await summarizeSearchResultsStream(
+      {
+        rootDir: dir,
+        ai: strictAi,
+        search: async () => ({ mode: 'hybrid', hits: [stalePrivateHit], tookMs: 2 })
+      },
+      { query: '查询刚改为私密的文档', hits: [stalePrivateHit] },
+      () => {}
+    )
+    assert.equal(llmCalls, 0)
+    assert.deepEqual(sumRes.citations, [])
+    assert.ok(sumRes.answer.includes('非私密'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('KbChatStore.appendMessages and RAG streaming handle concurrent rename, concurrent delete, and late abort before save', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-rag-race-'))
+  try {
+    const chatStore = new KbChatStore(dir)
+    const sampleHit = makeHit({
+      docId: 1,
+      path: '开发/doc.md',
+      title: '文档',
+      snippets: [{ chunkId: 1, ord: 1, heading: '节', text: '内容 A', score: 0.5, vectorScore: 0.9, ftsRank: 1 }]
+    })
+
+    // Seed an existing session with 1 turn
+    const seeded = await promoteSummaryToChat(chatStore, {
+      query: '初始问题',
+      answer: '初始回答 [1]',
+      citations: []
+    })
+
+    // 1. Concurrent rename during turn-2 streaming must be preserved after askKnowledgeBaseStream finishes
+    const turn2 = await askKnowledgeBaseStream(
+      {
+        rootDir: dir,
+        chatStore,
+        ai: {
+          chat: async () => ({
+            content: '改写查询',
+            model: 'test-model',
+            usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 }
+          }),
+          chatStream: async (_purpose, _req, onDelta) => {
+            // Simulate user renaming the session mid-stream
+            await chatStore.renameSession(seeded.id, '用户重命名的标题')
+            onDelta('第二轮回答 [1]')
+            return {
+              content: '第二轮回答 [1]',
+              model: 'test-model',
+              usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 }
+            }
+          }
+        },
+        search: async () => ({ mode: 'hybrid', hits: [sampleHit], tookMs: 1 })
+      },
+      { sessionId: seeded.id, question: '追问 1' },
+      () => {}
+    )
+
+    assert.equal(turn2.session?.title, '用户重命名的标题')
+    assert.equal(turn2.session?.messages.length, 4)
+    const onDiskAfterRename = await chatStore.getSession(seeded.id)
+    assert.equal(onDiskAfterRename?.title, '用户重命名的标题')
+    assert.equal(onDiskAfterRename?.messages.length, 4)
+
+    // 2. Late abort right before save (chatStream aborts signal then resolves normally) must NOT persist turn
+    const acAsk = new AbortController()
+    const askAbortEvents = []
+    await assert.rejects(
+      () =>
+        askKnowledgeBaseStream(
+          {
+            rootDir: dir,
+            chatStore,
+            ai: {
+              chat: async () => ({
+                content: '改写查询 2',
+                model: 'test-model',
+                usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 }
+              }),
+              chatStream: async (_purpose, _req, onDelta) => {
+                onDelta('即将完成的流')
+                acAsk.abort()
+                return {
+                  content: '即将完成的流',
+                  model: 'test-model',
+                  usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }
+                }
+              }
+            },
+            search: async () => ({ mode: 'hybrid', hits: [sampleHit], tookMs: 1 })
+          },
+          { sessionId: seeded.id, question: '会被延迟取消的追问' },
+          (ev) => askAbortEvents.push(ev),
+          acAsk.signal
+        ),
+      /取消/
+    )
+    assert.equal(askAbortEvents.some((e) => e.kind === 'done'), false)
+    assert.equal(askAbortEvents.some((e) => e.kind === 'error' && e.aborted === true), true)
+    const onDiskAfterAbort = await chatStore.getSession(seeded.id)
+    assert.equal(onDiskAfterAbort?.messages.length, 4)
+
+    // 3. Late abort in summarizeSearchResultsStream must emit error(aborted: true) and never emit done
+    const acSum = new AbortController()
+    const sumAbortEvents = []
+    await assert.rejects(
+      () =>
+        summarizeSearchResultsStream(
+          {
+            rootDir: dir,
+            ai: {
+              chatStream: async (_purpose, _req, onDelta) => {
+                onDelta('总结片段')
+                acSum.abort()
+                return {
+                  content: '总结片段',
+                  model: 'test-model',
+                  usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }
+                }
+              }
+            },
+            search: async () => ({ mode: 'hybrid', hits: [sampleHit], tookMs: 1 })
+          },
+          { query: '测试延迟取消总结', hits: [sampleHit] },
+          (ev) => sumAbortEvents.push(ev),
+          acSum.signal
+        ),
+      /取消/
+    )
+    assert.equal(sumAbortEvents.some((e) => e.kind === 'done'), false)
+    assert.equal(sumAbortEvents.some((e) => e.kind === 'error' && e.aborted === true), true)
+
+    // 4. Concurrent session deletion mid-stream must NOT resurrect the deleted session file
+    const turnDeleted = await askKnowledgeBaseStream(
+      {
+        rootDir: dir,
+        chatStore,
+        ai: {
+          chat: async () => ({
+            content: '改写查询 3',
+            model: 'test-model',
+            usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 }
+          }),
+          chatStream: async (_purpose, _req, onDelta) => {
+            await chatStore.deleteSession(seeded.id)
+            onDelta('删除后的收尾内容 [1]')
+            return {
+              content: '删除后的收尾内容 [1]',
+              model: 'test-model',
+              usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 }
+            }
+          }
+        },
+        search: async () => ({ mode: 'hybrid', hits: [sampleHit], tookMs: 1 })
+      },
+      { sessionId: seeded.id, question: '流式期间会话被删' },
+      () => {}
+    )
+    assert.equal(turnDeleted.session, undefined)
+    assert.equal(await chatStore.getSession(seeded.id), null)
+    assert.equal(
+      await chatStore.appendMessages(seeded.id, [
+        { id: 'm-x', role: 'user', content: 'x', createdAt: new Date().toISOString() }
+      ]),
+      null
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

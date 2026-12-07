@@ -30,6 +30,11 @@ import { parseFileForKb } from './parsers/index.ts'
 import { detectSensitiveContent } from './sensitive.ts'
 
 const MAX_ENTRY_SCAN_BYTES = 10 * 1024 * 1024
+const UNC_PATH_RE = /^(?:\\\\|\/\/)/
+
+function isSafeLocalSourcePath(rawPath: string): boolean {
+  return Boolean(rawPath) && path.isAbsolute(rawPath) && !UNC_PATH_RE.test(rawPath)
+}
 
 const SYNC_STATE_PRIORITY: Record<KbSourceSyncState, number> = {
   modified: 0,
@@ -198,25 +203,27 @@ export async function scanSourceSyncStatuses(rootDir: string): Promise<KbSourceE
         let currentMtime: number | undefined
         let currentSize: number | undefined
 
-        try {
-          const srcStat = await lstat(sourcePath)
-          if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
-            currentMtime = Math.round(srcStat.mtimeMs)
-            currentSize = srcStat.size
-            if (
-              recordedMtime !== undefined &&
-              currentMtime === recordedMtime &&
-              recordedSize !== undefined &&
-              currentSize === recordedSize
-            ) {
-              state = 'synced'
-            } else {
-              const actualSha256 = await computeFileSha256Stream(sourcePath)
-              state = recordedSha256 && actualSha256 === recordedSha256 ? 'synced' : 'modified'
+        if (isSafeLocalSourcePath(sourcePath)) {
+          try {
+            const srcStat = await lstat(sourcePath)
+            if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
+              currentMtime = Math.round(srcStat.mtimeMs)
+              currentSize = srcStat.size
+              if (
+                recordedMtime !== undefined &&
+                currentMtime === recordedMtime &&
+                recordedSize !== undefined &&
+                currentSize === recordedSize
+              ) {
+                state = 'synced'
+              } else {
+                const actualSha256 = await computeFileSha256Stream(sourcePath)
+                state = recordedSha256 && actualSha256 === recordedSha256 ? 'synced' : 'modified'
+              }
             }
+          } catch {
+            state = 'missing'
           }
-        } catch {
-          state = 'missing'
         }
 
         results.push({
@@ -279,6 +286,14 @@ export async function syncSourceEntry(
   }
 
   const sourcePath = fm.source.path.trim()
+  if (!isSafeLocalSourcePath(sourcePath)) {
+    return {
+      relativePath: normalizedRel,
+      updated: false,
+      state: 'missing',
+      error: '仅支持本地绝对路径的源文件'
+    }
+  }
   let srcStat
   try {
     srcStat = await lstat(sourcePath)
@@ -310,9 +325,8 @@ export async function syncSourceEntry(
   }
 
   const newMtime = Math.round(srcStat.mtimeMs)
-  const streamSha256 = await computeFileSha256Stream(sourcePath)
   const parsed = await parseFileForKb(sourcePath)
-  const newSha256 = parsed.sha256 || streamSha256
+  const newSha256 = parsed.sha256 || (await computeFileSha256Stream(sourcePath))
   const newSize = parsed.size
 
   const cfg = deps.configStore?.getConfig()

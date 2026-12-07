@@ -682,30 +682,35 @@ export class KbIngestPipeline {
   }
 
   public async undoJob(jobId: string): Promise<KbJobRecord> {
-    const before = await this.deps.jobManager.getJob(jobId)
-    const reverted = await this.deps.jobManager.undoJob(jobId)
-    if (reverted.state === 'reverted' && before?.relationSnapshots && before.relationSnapshots.length > 0) {
-      const cfg = this.deps.configStore.getConfig()
-      const restoredPaths = [
-        ...new Set(
-          before.relationSnapshots
-            .map((snap) => snap.relativePath)
-            .filter((rel) => {
-              try {
-                return existsSync(workspaceChild(cfg.rootDir, rel, false))
-              } catch {
-                return false
-              }
-            })
+    const { reverted, restoredPaths } = await this.serializeWrite(async () => {
+      const before = await this.deps.jobManager.getJob(jobId)
+      const nextReverted = await this.deps.jobManager.undoJob(jobId)
+      const paths: string[] = []
+      if (nextReverted.state === 'reverted' && before?.relationSnapshots && before.relationSnapshots.length > 0) {
+        const cfg = this.deps.configStore.getConfig()
+        paths.push(
+          ...new Set(
+            before.relationSnapshots
+              .map((snap) => snap.relativePath)
+              .filter((rel) => {
+                try {
+                  return existsSync(workspaceChild(cfg.rootDir, rel, false))
+                } catch {
+                  return false
+                }
+              })
+          )
         )
-      ]
-      if (restoredPaths.length > 0) {
-        if (this.deps.onEntriesChanged) {
-          await this.deps.onEntriesChanged(restoredPaths)
-        } else if (this.deps.onEntryWritten) {
-          for (const rel of restoredPaths) {
-            await this.deps.onEntryWritten(rel)
-          }
+      }
+      return { reverted: nextReverted, restoredPaths: paths }
+    })
+
+    if (restoredPaths.length > 0) {
+      if (this.deps.onEntriesChanged) {
+        await this.deps.onEntriesChanged(restoredPaths)
+      } else if (this.deps.onEntryWritten) {
+        for (const rel of restoredPaths) {
+          await this.deps.onEntryWritten(rel)
         }
       }
     }

@@ -39,9 +39,15 @@ interface InlineContext {
 // 4) bold: **...** or __...__
 // 5) italic: *...*
 const INLINE_TOKEN_RE =
-  /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\[(\d+)\]|(?:\*\*([^*\n]+)\*\*|__([^_\n]+)__)|\*([^*\n]+)\*/g
+  /`([^`\n]+)`|\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\(([^)\s]+)\)|\[(\d+)\]|(?:\*\*((?:[^*\n]|\*(?!\*))+)\*\*|__([^_\n]+)__)|\*([^*\n]+)\*/g
 
-function renderInline(text: string, ctx: InlineContext, keyPrefix: string, depth = 0): React.ReactNode[] {
+function renderInline(
+  text: string,
+  ctx: InlineContext,
+  keyPrefix: string,
+  depth = 0,
+  inLink = false
+): React.ReactNode[] {
   if (!text) return []
   if (depth > 4) return [text]
 
@@ -49,15 +55,19 @@ function renderInline(text: string, ctx: InlineContext, keyPrefix: string, depth
   let lastIndex = 0
   let tokenIdx = 0
 
-  INLINE_TOKEN_RE.lastIndex = 0
+  const tokenRe = new RegExp(INLINE_TOKEN_RE.source, 'g')
   let match: RegExpExecArray | null
 
-  while ((match = INLINE_TOKEN_RE.exec(text)) !== null) {
+  while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index))
     }
 
     const fullMatch = match[0]
+    if (!fullMatch) {
+      tokenRe.lastIndex += 1
+      continue
+    }
     const key = `${keyPrefix}-i-${tokenIdx++}`
 
     if (match[1] !== undefined) {
@@ -71,7 +81,7 @@ function renderInline(text: string, ctx: InlineContext, keyPrefix: string, depth
       // Markdown link [label](url)
       const label = match[2]
       const rawUrl = match[3]
-      const safeUrl = isSafeExternalUrl(rawUrl)
+      const safeUrl = !inLink ? isSafeExternalUrl(rawUrl) : null
       if (safeUrl) {
         nodes.push(
           <button
@@ -81,20 +91,20 @@ function renderInline(text: string, ctx: InlineContext, keyPrefix: string, depth
             title={`外部链接（点击前将二次确认）：${safeUrl}`}
             onClick={() => ctx.onExternalLinkClick(safeUrl)}
           >
-            {renderInline(label, ctx, `${key}-lbl`, depth + 1)}
+            {renderInline(label, ctx, `${key}-lbl`, depth + 1, true)}
             <span className="kb-md-link-arrow" aria-hidden="true">
               ↗
             </span>
           </button>
         )
       } else {
-        // Disallowed protocol — render literally as safe plain text
+        // Nested link inside link or disallowed protocol — render literally as safe plain text
         nodes.push(fullMatch)
       }
     } else if (match[4] !== undefined) {
-      // [n] citation pill
+      // [n] citation pill — render as plain text when inside a link button to avoid nested <button>
       const num = Number.parseInt(match[4], 10)
-      const citation = ctx.citationMap.get(num)
+      const citation = !inLink ? ctx.citationMap.get(num) : undefined
       if (citation) {
         const tooltip = `[${num}] ${citation.title}${citation.heading ? ` · ${citation.heading}` : ''}`
         nodes.push(
@@ -113,9 +123,9 @@ function renderInline(text: string, ctx: InlineContext, keyPrefix: string, depth
       }
     } else if (match[5] !== undefined || match[6] !== undefined) {
       const inner = match[5] ?? match[6] ?? ''
-      nodes.push(<strong key={key}>{renderInline(inner, ctx, `${key}-b`, depth + 1)}</strong>)
+      nodes.push(<strong key={key}>{renderInline(inner, ctx, `${key}-b`, depth + 1, inLink)}</strong>)
     } else if (match[7] !== undefined) {
-      nodes.push(<em key={key}>{renderInline(match[7], ctx, `${key}-em`, depth + 1)}</em>)
+      nodes.push(<em key={key}>{renderInline(match[7], ctx, `${key}-em`, depth + 1, inLink)}</em>)
     } else {
       nodes.push(fullMatch)
     }
@@ -149,9 +159,30 @@ function isBlockStart(line: string): boolean {
   )
 }
 
-function renderBlocks(markdown: string, ctx: InlineContext, keyPrefix = 'b'): React.ReactNode[] {
+function renderBlocks(
+  markdown: string,
+  ctx: InlineContext,
+  keyPrefix = 'b',
+  depth = 0
+): React.ReactNode[] {
   const normalized = String(markdown ?? '').replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
+
+  if (depth > 6) {
+    const remainingLines = lines.filter((l) => l.trim().length > 0)
+    if (remainingLines.length === 0) return []
+    return [
+      <p key={`${keyPrefix}-p-depth`} className="kb-md-p">
+        {remainingLines.map((pl, idx) => (
+          <React.Fragment key={`${keyPrefix}-pl-${idx}`}>
+            {idx > 0 && <br />}
+            {renderInline(pl, ctx, `${keyPrefix}-pl-${idx}`)}
+          </React.Fragment>
+        ))}
+      </p>
+    ]
+  }
+
   const elements: React.ReactNode[] = []
 
   let i = 0
@@ -244,7 +275,7 @@ function renderBlocks(markdown: string, ctx: InlineContext, keyPrefix = 'b'): Re
       }
       elements.push(
         <blockquote key={key} className="kb-md-blockquote">
-          {renderBlocks(quoteLines.join('\n'), ctx, `${key}-q`)}
+          {renderBlocks(quoteLines.join('\n'), ctx, `${key}-q`, depth + 1)}
         </blockquote>
       )
       continue

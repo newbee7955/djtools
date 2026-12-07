@@ -194,14 +194,15 @@ export function buildGlobalTimeline(
       const supersedeTs = updatedMs !== null ? updatedAt : capturedMs !== null ? capturedAt : ''
       const supersedeMs = updatedMs !== null ? updatedMs : capturedMs
       if (supersedeMs !== null) {
-        const relatedPath = doc.supersededBy ? normalizeKbPath(doc.supersededBy) : undefined
-        const target = relatedPath ? allDocsByPath.get(relatedPath) : undefined
-        const relatedTitle =
-          target && !(excludePrivate && target.privacy === 'private') ? target.title : undefined
+        const rawRelatedPath = doc.supersededBy ? normalizeKbPath(doc.supersededBy) : undefined
+        const target = rawRelatedPath ? allDocsByPath.get(rawRelatedPath) : undefined
+        const hidePrivateTarget = excludePrivate && target?.privacy === 'private'
+        const relatedPath = hidePrivateTarget ? undefined : rawRelatedPath || undefined
+        const relatedTitle = hidePrivateTarget ? undefined : target?.title
 
         events.push(
           createTimelineEvent(doc, path, 'superseded', supersedeTs, supersedeMs, {
-            path: relatedPath || undefined,
+            path: relatedPath,
             title: relatedTitle
           })
         )

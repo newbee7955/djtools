@@ -70,6 +70,7 @@ export function ChatTab({
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const activeRequestIdRef = useRef<string | null>(null)
+  const selectSeqRef = useRef(0)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const hasLoadedInitialRef = useRef(false)
 
@@ -92,17 +93,22 @@ export function ChatTab({
 
   const selectSession = useCallback(
     async (sessionId: string) => {
+      const seq = ++selectSeqRef.current
       setLoadingSession(true)
       setChatError(null)
       try {
         const session = await onGetChat(sessionId)
+        if (seq !== selectSeqRef.current) return
         setActiveSession(session)
         setScopeSpace(session?.scope?.space ?? '')
         setScopeCategoryPrefix(session?.scope?.categoryPrefix ?? '')
       } catch (err) {
+        if (seq !== selectSeqRef.current) return
         setChatError(err instanceof Error ? err.message : String(err))
       } finally {
-        setLoadingSession(false)
+        if (seq === selectSeqRef.current) {
+          setLoadingSession(false)
+        }
       }
     },
     [onGetChat]
@@ -121,11 +127,18 @@ export function ChatTab({
   useEffect(() => {
     if (!targetSession) return
     hasLoadedInitialRef.current = true
-    void (async () => {
-      await loadSessionList()
-      await selectSession(targetSession.id)
-    })()
-  }, [targetSession, loadSessionList, selectSession])
+    if (activeRequestIdRef.current) {
+      const inFlightReqId = activeRequestIdRef.current
+      activeRequestIdRef.current = null
+      void onCancelAsk(inFlightReqId).catch(() => {})
+      setActiveRequestId(null)
+      setStreaming(false)
+      setStreamingText('')
+      setStreamingRewrittenQuery(null)
+      setPendingUserMessage(null)
+    }
+    void Promise.all([loadSessionList(), selectSession(targetSession.id)])
+  }, [targetSession, loadSessionList, selectSession, onCancelAsk])
 
   // Subscribe to RAG stream events forwarded by App.tsx
   useEffect(() => {
@@ -153,7 +166,9 @@ export function ChatTab({
   }, [active, activeSession?.messages.length, pendingUserMessage, streamingText])
 
   const handleNewChat = () => {
-    if (streaming && activeRequestIdRef.current) {
+    selectSeqRef.current += 1
+    setLoadingSession(false)
+    if (activeRequestIdRef.current) {
       void onCancelAsk(activeRequestIdRef.current).catch(() => {})
       activeRequestIdRef.current = null
       setActiveRequestId(null)

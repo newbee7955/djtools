@@ -430,7 +430,7 @@ test('buildGlobalTimeline and buildTopicEvolution handle invalid timestamps, ISO
     })
   ]
 
-  // ISO timestamp filter + excludePrivate hides private-target title in superseded event
+  // ISO timestamp filter + excludePrivate hides BOTH private-target path and title in superseded event
   const isoFiltered = buildGlobalTimeline(docs, {
     dateFrom: '2026-12-06T08:30:00+08:00',
     dateTo: '2026-12-06T10:00:00+08:00',
@@ -441,8 +441,18 @@ test('buildGlobalTimeline and buildTopicEvolution handle invalid timestamps, ISO
     isoFiltered.groups[0].events.map((e) => e.kind),
     ['superseded', 'captured']
   )
-  assert.equal(isoFiltered.groups[0].events[0].relatedPath, '开发/private-target.md')
+  assert.equal(isoFiltered.groups[0].events[0].relatedPath, undefined)
   assert.equal(isoFiltered.groups[0].events[0].relatedTitle, undefined)
+  assert.equal('relatedPath' in isoFiltered.groups[0].events[0], false)
+  assert.equal('relatedTitle' in isoFiltered.groups[0].events[0], false)
+
+  // When excludePrivate is not set, superseded event retains both relatedPath and relatedTitle
+  const withPrivateIncluded = buildGlobalTimeline(docs, {
+    dateFrom: '2026-12-06T08:30:00+08:00',
+    dateTo: '2026-12-06T10:00:00+08:00'
+  })
+  assert.equal(withPrivateIncluded.groups[0].events[0].relatedPath, '开发/private-target.md')
+  assert.equal(withPrivateIncluded.groups[0].events[0].relatedTitle, '私密新版本')
 
   // Explicit privacy='private' filter
   const privateOnly = buildGlobalTimeline(docs, { privacy: 'private' })

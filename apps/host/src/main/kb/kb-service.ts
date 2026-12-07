@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type KbAskRequest,
@@ -588,32 +588,34 @@ export class KbService {
         fm.source.mode === 'copy' || fm.source.mode === 'link' ? fm.source.mode : fm.attachment ? 'copy' : 'link'
 
       let sourceSyncState: KbSourceSyncState = 'missing'
-      try {
-        const srcStat = await lstat(sourcePath)
-        if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
-          const currentMtime = Math.round(srcStat.mtimeMs)
-          const currentSize = srcStat.size
-          if (
-            fm.source.mtime !== undefined &&
-            currentMtime === fm.source.mtime &&
-            fm.source.size !== undefined &&
-            currentSize === fm.source.size
-          ) {
-            sourceSyncState = 'synced'
-          } else if (
-            fm.source.size !== undefined &&
-            currentSize === fm.source.size &&
-            currentSize <= SEARCH_QUICK_HASH_MAX_BYTES &&
-            fm.source.sha256
-          ) {
-            const actualSha256 = await computeFileSha256Stream(sourcePath)
-            sourceSyncState = actualSha256 === fm.source.sha256 ? 'synced' : 'modified'
-          } else {
-            sourceSyncState = 'modified'
+      if (isAbsolute(sourcePath) && !/^(?:\\\\|\/\/)/.test(sourcePath)) {
+        try {
+          const srcStat = await lstat(sourcePath)
+          if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
+            const currentMtime = Math.round(srcStat.mtimeMs)
+            const currentSize = srcStat.size
+            if (
+              fm.source.mtime !== undefined &&
+              currentMtime === fm.source.mtime &&
+              fm.source.size !== undefined &&
+              currentSize === fm.source.size
+            ) {
+              sourceSyncState = 'synced'
+            } else if (
+              fm.source.size !== undefined &&
+              currentSize === fm.source.size &&
+              currentSize <= SEARCH_QUICK_HASH_MAX_BYTES &&
+              fm.source.sha256
+            ) {
+              const actualSha256 = await computeFileSha256Stream(sourcePath)
+              sourceSyncState = actualSha256 === fm.source.sha256 ? 'synced' : 'modified'
+            } else {
+              sourceSyncState = 'modified'
+            }
           }
+        } catch {
+          sourceSyncState = 'missing'
         }
-      } catch {
-        sourceSyncState = 'missing'
       }
 
       return { sourcePath, sourceMode, sourceSyncState }
@@ -645,6 +647,9 @@ export class KbService {
     }
 
     const sourcePath = fm.source.path.trim()
+    if (!isAbsolute(sourcePath) || /^(?:\\\\|\/\/)/.test(sourcePath)) {
+      throw new Error('仅支持打开本地绝对路径的源文件')
+    }
     let srcStat
     try {
       srcStat = await lstat(sourcePath)
@@ -1033,7 +1038,10 @@ export class KbService {
         let next: KbSearchHit = hit
         if (hit.supersededBy && docByPath) {
           const target = docByPath.get(normalizeRelEntryPath(hit.supersededBy))
-          if (target && !(excludePrivate && target.privacy === 'private')) {
+          if (excludePrivate && target?.privacy === 'private') {
+            next = { ...next, supersededBy: null }
+            delete next.supersededByTitle
+          } else if (target) {
             next = { ...next, supersededByTitle: target.title }
           }
         }
@@ -1058,6 +1066,14 @@ export class KbService {
     const cfg = this.configStore.getConfig()
     const aiCore = this.aiCore ?? (await AiService.ready())
     const requestId = req.requestId?.trim() || randomUUID()
+    const prevController = this.activeRagRequests.get(requestId)
+    if (prevController) {
+      try {
+        prevController.abort()
+      } catch {
+        // Ignore abort errors
+      }
+    }
     const controller = new AbortController()
     this.activeRagRequests.set(requestId, controller)
     try {
@@ -1103,6 +1119,14 @@ export class KbService {
     const cfg = this.configStore.getConfig()
     const aiCore = this.aiCore ?? (await AiService.ready())
     const requestId = req.requestId?.trim() || randomUUID()
+    const prevController = this.activeRagRequests.get(requestId)
+    if (prevController) {
+      try {
+        prevController.abort()
+      } catch {
+        // Ignore abort errors
+      }
+    }
     const controller = new AbortController()
     this.activeRagRequests.set(requestId, controller)
     try {

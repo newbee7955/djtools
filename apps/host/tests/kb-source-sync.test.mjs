@@ -579,3 +579,55 @@ test('syncSourceEntry refreshes raw content, preserves user edits, supports repr
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('scanSourceSyncStatuses and syncSourceEntry reject relative and UNC source paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-sync-unsafe-path-'))
+  try {
+    const root = join(dir, 'kb')
+    await initKbDirectory(root, [{ name: '开发', defaultPrivacy: 'normal' }])
+
+    const unsafeCases = [
+      { rel: '开发/relative.md', sourcePath: '../outside.txt' },
+      { rel: '开发/unc-win.md', sourcePath: '\\\\evil-host\\share\\doc.txt' },
+      { rel: '开发/unc-posix.md', sourcePath: '//evil-host/share/doc.txt' }
+    ]
+
+    for (const item of unsafeCases) {
+      writeFileSync(
+        join(root, item.rel),
+        [
+          '---',
+          `title: ${item.rel}`,
+          'space: 开发',
+          'category: ""',
+          'type: knowledge',
+          'privacy: normal',
+          'status: active',
+          'source:',
+          '  type: file',
+          `  path: ${JSON.stringify(item.sourcePath)}`,
+          '  sha256: abcdef',
+          'capturedAt: "2026-12-07T00:00:00.000Z"',
+          'updatedAt: "2026-12-07T00:00:00.000Z"',
+          '---',
+          '',
+          '## 原文',
+          'body'
+        ].join('\n'),
+        'utf8'
+      )
+    }
+
+    const scanned = await scanSourceSyncStatuses(root)
+    assert.equal(scanned.length, 3)
+    for (const item of unsafeCases) {
+      assert.equal(scanned.find((s) => s.relativePath === item.rel)?.state, 'missing')
+      const res = await syncSourceEntry(root, item.rel, {})
+      assert.equal(res.updated, false)
+      assert.equal(res.state, 'missing')
+      assert.match(res.error ?? '', /本地绝对路径/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import type { KbChatScope, KbChatSession, KbChatSessionSummary } from '../../shared/kb.ts'
+import type { KbChatMessage, KbChatScope, KbChatSession, KbChatSessionSummary } from '../../shared/kb.ts'
 
 const CHAT_SESSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_TITLE_LEN = 80
@@ -179,6 +179,41 @@ export class KbChatStore {
       }
       await atomicWriteJson(this.sessionPath(normalized.id), normalized)
       return normalized
+    })
+  }
+
+  /**
+   * Atomically append messages to an existing chat session on disk, preserving any concurrent
+   * rename or messages written while a stream was in flight. Returns `null` if the session no
+   * longer exists on disk (never resurrects a deleted session).
+   */
+  public async appendMessages(
+    sessionId: string,
+    messages: KbChatMessage[],
+    options?: { scope?: KbChatScope; fallbackTitle?: string }
+  ): Promise<KbChatSession | null> {
+    const validId = assertValidChatSessionId(sessionId)
+    return this.serializeWrite(async () => {
+      const filePath = this.sessionPath(validId)
+      const existing = await this.readSessionFile(filePath)
+      if (!existing) {
+        return null
+      }
+      const nextScope =
+        options && Object.prototype.hasOwnProperty.call(options, 'scope')
+          ? sanitizeScope(options.scope)
+          : existing.scope
+      const nextTitle = existing.title || normalizeTitle(options?.fallbackTitle ?? '')
+      const next: KbChatSession = {
+        id: existing.id,
+        title: nextTitle,
+        ...(nextScope ? { scope: nextScope } : {}),
+        createdAt: existing.createdAt,
+        updatedAt: new Date().toISOString(),
+        messages: [...existing.messages, ...(Array.isArray(messages) ? messages : [])]
+      }
+      await atomicWriteJson(filePath, next)
+      return next
     })
   }
 

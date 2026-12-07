@@ -341,6 +341,7 @@ export function detectConflictHints(
 }
 
 interface EntryProbeInfo {
+  isPrivate: boolean
   isImage: boolean
   imageDataUrl?: string
   supersedes: string[]
@@ -352,20 +353,21 @@ async function probeEntryMetadata(
   hit: KbSearchHit,
   maxImageBytes: number
 ): Promise<EntryProbeInfo> {
+  let isPrivate = hit.privacy === 'private'
   let isImage = hit.sourceType === 'screenshot'
   let imageDataUrl: string | undefined
   let supersedes: string[] = []
   let supersededBy: string | null = hit.supersededBy ?? null
 
   if (!rootDir) {
-    return { isImage, supersedes, supersededBy }
+    return { isPrivate, isImage, supersedes, supersededBy }
   }
 
   let entryAbs: string
   try {
     entryAbs = workspaceChild(rootDir, hit.path, false)
   } catch {
-    return { isImage, supersedes, supersededBy }
+    return { isPrivate, isImage, supersedes, supersededBy }
   }
 
   let attachmentRelFromEntry: string | undefined
@@ -375,6 +377,14 @@ async function probeEntryMetadata(
       const md = await readFile(entryAbs, 'utf8')
       const { frontMatter: rawFm } = parseEntryMarkdown(md)
       const fm = normalizeParsedFrontMatter(rawFm)
+      if (fm.privacy === 'private') {
+        return {
+          isPrivate: true,
+          isImage,
+          supersedes: [],
+          supersededBy: null
+        }
+      }
       supersedes = fm.supersedes
       supersededBy = fm.supersededBy ?? supersededBy
       attachmentRelFromEntry = fm.attachment
@@ -389,7 +399,7 @@ async function probeEntryMetadata(
     // Missing or unreadable markdown entry — continue gracefully
   }
 
-  if (attachmentRelFromEntry) {
+  if (!isPrivate && attachmentRelFromEntry && maxImageBytes > 0) {
     const ext = path.extname(attachmentRelFromEntry).toLowerCase()
     const mime = IMAGE_EXT_MIME[ext]
     if (mime) {
@@ -409,9 +419,15 @@ async function probeEntryMetadata(
         // Ignore missing/unreadable/out-of-root attachment
       }
     }
+  } else if (!isPrivate && attachmentRelFromEntry) {
+    const ext = path.extname(attachmentRelFromEntry).toLowerCase()
+    if (ext in IMAGE_EXT_MIME) {
+      isImage = true
+    }
   }
 
   return {
+    isPrivate,
     isImage,
     ...(imageDataUrl ? { imageDataUrl } : {}),
     supersedes,
@@ -487,7 +503,20 @@ export async function buildRagCitationsAndContext(
   const maxChunksPerDoc = Math.max(1, options?.maxChunksPerDoc ?? RAG_MAX_CHUNKS_PER_DOC)
   const maxImageBytes = Math.max(0, options?.maxImageBytes ?? RAG_MAX_IMAGE_THUMBNAIL_BYTES)
 
-  const safeHits = hits.filter((h) => h && h.privacy !== 'private')
+  // Pre-verify disk privacy to defend against stale-index entries recently flipped to `privacy: private`
+  const initialSafeHits = hits.filter((h) => h && h.privacy !== 'private')
+  const preProbed = new Map<string, EntryProbeInfo>()
+  const safeHits: KbSearchHit[] = []
+  for (const hit of initialSafeHits) {
+    let probe = preProbed.get(hit.path)
+    if (!probe) {
+      probe = await probeEntryMetadata(rootDir, hit, 0)
+      preProbed.set(hit.path, probe)
+    }
+    if (probe.isPrivate) continue
+    safeHits.push(hit)
+  }
+
   const docRelationsMap = new Map<string, { supersedes: string[]; supersededBy: string | null }>()
   if (safeHits.length === 0) {
     return {
@@ -593,7 +622,6 @@ export async function buildRagCitationsAndContext(
     includedOrds: Set<number>
   }> = []
   let usedTokens = 0
-  let includedChunkCount = 0
 
   for (const docId of docOrder) {
     const group = groupedDocs.get(docId)!
@@ -610,7 +638,6 @@ export async function buildRagCitationsAndContext(
         includedOrds: new Set(group.chunks.map((c) => c.ord))
       })
       usedTokens += fullTokens
-      includedChunkCount += group.chunks.length
       continue
     }
 
@@ -638,7 +665,6 @@ export async function buildRagCitationsAndContext(
         includedOrds: new Set(kept.map((c) => c.ord))
       })
       usedTokens += blockTokens
-      includedChunkCount += kept.length
       break
     }
 
@@ -658,13 +684,11 @@ export async function buildRagCitationsAndContext(
         includedOrds: new Set([trimmedChunk.ord])
       })
       usedTokens = estimateTokens(formatDocMaterialBlock(1, group.hit, [trimmedChunk]))
-      includedChunkCount = 1
     }
     break
   }
 
   // Phase 3: Expand adjacent non-summary chunks (ord - 1, ord + 1) while budget permits
-  let adjacentChunkCount = 0
   if (getAdjacentChunks && acceptedDocs.length > 0 && usedTokens < effectiveBudget) {
     const reqPairs: Array<{ docId: number; ords: number[] }> = []
     for (const doc of acceptedDocs) {
@@ -723,7 +747,6 @@ export async function buildRagCitationsAndContext(
               doc.chunks = nextChunks
               doc.includedOrds.add(neighbor.ord)
               usedTokens += deltaTokens
-              adjacentChunkCount += 1
             }
           }
         }
@@ -734,12 +757,19 @@ export async function buildRagCitationsAndContext(
   // Phase 4: Probe image thumbnails & relations, render final context blocks and citations
   const citations: KbChatCitation[] = []
   const blocks: string[] = []
+  let finalIncludedChunkCount = 0
+  let finalAdjacentChunkCount = 0
 
-  for (let i = 0; i < acceptedDocs.length; i += 1) {
-    const doc = acceptedDocs[i]
+  for (const doc of acceptedDocs) {
     doc.chunks.sort((a, b) => a.ord - b.ord)
-    const index = i + 1
-    const probe = await probeEntryMetadata(rootDir, doc.hit, maxImageBytes)
+    const cachedProbe = preProbed.get(doc.hit.path)
+    const probe =
+      cachedProbe && !cachedProbe.isImage
+        ? cachedProbe
+        : await probeEntryMetadata(rootDir, doc.hit, maxImageBytes)
+    if (probe.isPrivate) continue
+
+    const index = citations.length + 1
     docRelationsMap.set(doc.hit.path, {
       supersedes: probe.supersedes,
       supersededBy: probe.supersededBy
@@ -761,6 +791,21 @@ export async function buildRagCitationsAndContext(
     })
 
     blocks.push(formatDocMaterialBlock(index, doc.hit, doc.chunks))
+    for (const ch of doc.chunks) {
+      if (ch.isAdjacent) finalAdjacentChunkCount += 1
+      else finalIncludedChunkCount += 1
+    }
+  }
+
+  if (citations.length === 0) {
+    return {
+      citations: [],
+      contextText: '',
+      usedTokens: 0,
+      includedChunkCount: 0,
+      adjacentChunkCount: 0,
+      docRelationsMap
+    }
   }
 
   const contextText = `${wrapperStart}\n${blocks.join('\n\n')}\n${wrapperEnd}`
@@ -768,21 +813,22 @@ export async function buildRagCitationsAndContext(
     citations,
     contextText,
     usedTokens: estimateTokens(contextText),
-    includedChunkCount,
-    adjacentChunkCount,
+    includedChunkCount: finalIncludedChunkCount,
+    adjacentChunkCount: finalAdjacentChunkCount,
     docRelationsMap
   }
 }
 
 async function buildFallbackCitations(rootDir: string, hits: readonly KbSearchHit[]): Promise<KbChatCitation[]> {
   const out: KbChatCitation[] = []
-  const slice = hits.filter((h) => h && h.privacy !== 'private').slice(0, 3)
-  for (let i = 0; i < slice.length; i += 1) {
-    const hit = slice[i]
+  const candidates = hits.filter((h) => h && h.privacy !== 'private')
+  for (const hit of candidates) {
+    if (out.length >= 3) break
     const probe = await probeEntryMetadata(rootDir, hit, RAG_MAX_IMAGE_THUMBNAIL_BYTES)
+    if (probe.isPrivate) continue
     const topSnippet = hit.snippets?.[0]
     out.push({
-      index: i + 1,
+      index: out.length + 1,
       path: hit.path,
       title: hit.title,
       space: hit.space,
@@ -936,6 +982,7 @@ export async function askKnowledgeBaseStream(
     throw new Error('请输入要提问的内容')
   }
 
+  const isExistingSession = Boolean(req.sessionId)
   let session: KbChatSession
   if (req.sessionId) {
     const existing = await deps.chatStore.getSession(req.sessionId)
@@ -963,6 +1010,28 @@ export async function askKnowledgeBaseStream(
   }
 
   const priorMessages = session.messages
+
+  const persistTurn = async (
+    turnMessages: KbChatMessage[],
+    updatedAt: string
+  ): Promise<KbChatSession | null> => {
+    if (signal?.aborted) {
+      throw new Error('请求已取消')
+    }
+    if (isExistingSession) {
+      return deps.chatStore.appendMessages(
+        session.id,
+        turnMessages,
+        req.scope !== undefined ? { scope: session.scope } : undefined
+      )
+    }
+    return deps.chatStore.saveSession({
+      ...session,
+      updatedAt,
+      messages: [...priorMessages, ...turnMessages]
+    })
+  }
+
   let consentVerified = false
 
   try {
@@ -1039,22 +1108,21 @@ export async function askKnowledgeBaseStream(
         noMatch: true
       }
 
-      session.messages = [...priorMessages, userMessage, assistantMessage]
-      session.updatedAt = nowAssistant
-      const savedSession = await deps.chatStore.saveSession(session)
+      const savedSession = await persistTurn([userMessage, assistantMessage], nowAssistant)
+      const resolvedSessionId = savedSession?.id ?? session.id
 
       onEvent({
         kind: 'done',
         requestId,
-        sessionId: savedSession.id,
+        sessionId: resolvedSessionId,
         message: assistantMessage
       })
 
       return {
         requestId,
-        sessionId: savedSession.id,
+        sessionId: resolvedSessionId,
         message: assistantMessage,
-        session: savedSession
+        ...(savedSession ? { session: savedSession } : {})
       }
     }
 
@@ -1127,6 +1195,10 @@ export async function askKnowledgeBaseStream(
     )
     streamFilter.flush()
 
+    if (signal?.aborted) {
+      throw new Error('请求已取消')
+    }
+
     const conflictHints = detectConflictHints(aiResult.content, context.citations, context.docRelationsMap)
     const stripped = stripConflictMarkers(aiResult.content)
     const cleanAnswer = sanitizeCitations(stripped, context.citations.length).trim()
@@ -1144,22 +1216,21 @@ export async function askKnowledgeBaseStream(
       ...(wasRewritten ? { rewrittenQuery: effectiveQuery } : {})
     }
 
-    session.messages = [...priorMessages, userMessage, assistantMessage]
-    session.updatedAt = nowAssistant
-    const savedSession = await deps.chatStore.saveSession(session)
+    const savedSession = await persistTurn([userMessage, assistantMessage], nowAssistant)
+    const resolvedSessionId = savedSession?.id ?? session.id
 
     onEvent({
       kind: 'done',
       requestId,
-      sessionId: savedSession.id,
+      sessionId: resolvedSessionId,
       message: assistantMessage
     })
 
     return {
       requestId,
-      sessionId: savedSession.id,
+      sessionId: resolvedSessionId,
       message: assistantMessage,
-      session: savedSession
+      ...(savedSession ? { session: savedSession } : {})
     }
   } catch (err: unknown) {
     const aborted = isAbortError(err, signal)
@@ -1224,6 +1295,9 @@ export async function summarizeSearchResultsStream(
     )
 
     if (context.citations.length === 0) {
+      if (signal?.aborted) {
+        throw new Error('请求已取消')
+      }
       const emptyAnswer = '当前搜索结果中没有可用于 AI 总结的非私密资料。'
       onEvent({ kind: 'start', requestId, mode: 'summarize' })
       onEvent({ kind: 'delta', requestId, delta: emptyAnswer })
@@ -1280,6 +1354,10 @@ export async function summarizeSearchResultsStream(
       { signal }
     )
     streamFilter.flush()
+
+    if (signal?.aborted) {
+      throw new Error('请求已取消')
+    }
 
     const conflictHints = detectConflictHints(aiResult.content, context.citations, context.docRelationsMap)
     const stripped = stripConflictMarkers(aiResult.content)

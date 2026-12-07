@@ -97,8 +97,11 @@ export function SearchTab({
   const [dateTo, setDateTo] = useState('')
 
   const [response, setResponse] = useState<KbSearchResponse | null>(null)
+  const [lastSearchedQuery, setLastSearchedQuery] = useState('')
+  const [lastSearchedFilters, setLastSearchedFilters] = useState<KbSearchFilters | undefined>(undefined)
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [syncingHitPath, setSyncingHitPath] = useState<string | null>(null)
 
   // AI Summary state
@@ -107,6 +110,7 @@ export function SearchTab({
   const [summaryStreaming, setSummaryStreaming] = useState(false)
   const [summaryRequestId, setSummaryRequestId] = useState<string | null>(null)
   const [summaryQuery, setSummaryQuery] = useState('')
+  const [summaryScope, setSummaryScope] = useState<KbChatScope | undefined>(undefined)
   const [summaryStreamText, setSummaryStreamText] = useState('')
   const [summaryResult, setSummaryResult] = useState<KbSummarizeSearchResult | null>(null)
   const [summaryError, setSummaryError] = useState<string | null>(null)
@@ -168,6 +172,8 @@ export function SearchTab({
       if (!trimmed) {
         latestSeqRef.current += 1
         setResponse(null)
+        setLastSearchedQuery('')
+        setLastSearchedFilters(undefined)
         setSearchError(null)
         setSearching(false)
         return
@@ -180,6 +186,8 @@ export function SearchTab({
         const res = await onSearch(trimmed, filters)
         if (latestSeqRef.current === seq) {
           setResponse(res)
+          setLastSearchedQuery(trimmed)
+          setLastSearchedFilters(filters)
         }
       } catch (err) {
         if (latestSeqRef.current === seq) {
@@ -199,6 +207,8 @@ export function SearchTab({
     if (!query.trim()) {
       latestSeqRef.current += 1
       setResponse(null)
+      setLastSearchedQuery('')
+      setLastSearchedFilters(undefined)
       setSearchError(null)
       return
     }
@@ -241,13 +251,22 @@ export function SearchTab({
     }
 
     const reqId = generateRequestId('sum')
-    const trimmedQuery = query.trim()
+    const effectiveQuery = (lastSearchedQuery || query).trim()
+    const effectiveFilters = lastSearchedQuery ? lastSearchedFilters : activeFilters
+    const nextScope: KbChatScope | undefined =
+      effectiveFilters?.space || effectiveFilters?.categoryPrefix
+        ? {
+            ...(effectiveFilters.space ? { space: effectiveFilters.space } : {}),
+            ...(effectiveFilters.categoryPrefix ? { categoryPrefix: effectiveFilters.categoryPrefix } : {})
+          }
+        : undefined
     activeSummaryReqRef.current = reqId
     setSummaryRequestId(reqId)
     setSummaryOpen(true)
     setSummaryCollapsed(false)
     setSummaryStreaming(true)
-    setSummaryQuery(trimmedQuery)
+    setSummaryQuery(effectiveQuery)
+    setSummaryScope(nextScope)
     setSummaryStreamText('')
     setSummaryResult(null)
     setSummaryError(null)
@@ -255,9 +274,9 @@ export function SearchTab({
     try {
       const res = await onSummarizeSearch({
         requestId: reqId,
-        query: trimmedQuery,
+        query: effectiveQuery,
         hitPaths: nonPrivateHits.map((h) => h.path),
-        ...(activeFilters ? { filters: activeFilters } : {})
+        ...(effectiveFilters ? { filters: effectiveFilters } : {})
       })
       if (activeSummaryReqRef.current === reqId) {
         setSummaryResult(res)
@@ -306,15 +325,16 @@ export function SearchTab({
     setPromoting(true)
     setSummaryError(null)
     try {
-      const scope: KbChatScope | undefined =
+      const fallbackScope: KbChatScope | undefined =
         space || categoryPrefix.trim()
           ? {
               ...(space ? { space } : {}),
               ...(categoryPrefix.trim() ? { categoryPrefix: categoryPrefix.trim() } : {})
             }
           : undefined
+      const scope = summaryScope ?? fallbackScope
       const session = await onPromoteSummaryToChat({
-        query: summaryQuery || query.trim() || '搜索结果总结',
+        query: summaryQuery || lastSearchedQuery || query.trim() || '搜索结果总结',
         answer: summaryResult.answer,
         citations: summaryResult.citations,
         ...(summaryResult.conflictHints.length > 0 ? { conflictHints: summaryResult.conflictHints } : {}),
@@ -332,11 +352,15 @@ export function SearchTab({
 
   const handleInlineSyncSource = async (relativePath: string) => {
     setSyncingHitPath(relativePath)
+    setSyncError(null)
     try {
       await onSyncSourceEntry(relativePath)
-      if (query.trim()) {
-        await executeSearch(query, activeFilters)
+      const q = lastSearchedQuery || query.trim()
+      if (q) {
+        await executeSearch(q, lastSearchedQuery ? lastSearchedFilters : activeFilters)
       }
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : String(err))
     } finally {
       setSyncingHitPath(null)
     }
@@ -396,6 +420,8 @@ export function SearchTab({
                 clearDebounce()
                 setQuery('')
                 setResponse(null)
+                setLastSearchedQuery('')
+                setLastSearchedFilters(undefined)
               }}
             >
               清空
@@ -506,6 +532,15 @@ export function SearchTab({
       {searchError && (
         <div className="kb-banner kb-banner-error">
           <span>搜索失败：{searchError}</span>
+        </div>
+      )}
+
+      {syncError && (
+        <div className="kb-banner kb-banner-error">
+          <span>同步源文件失败：{syncError}</span>
+          <button type="button" className="kb-btn kb-btn-sm" onClick={() => setSyncError(null)}>
+            关闭
+          </button>
         </div>
       )}
 
@@ -647,7 +682,7 @@ export function SearchTab({
 
       {response && response.hits.length === 0 && (
         <div className="kb-card kb-empty">
-          未找到与「{query.trim()}」匹配的知识库条目，可尝试简化关键词或调整筛选条件。
+          未找到与「{lastSearchedQuery || query.trim()}」匹配的知识库条目，可尝试简化关键词或调整筛选条件。
         </div>
       )}
 
