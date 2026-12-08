@@ -204,6 +204,9 @@ function buildCardHtml(): string {
   .warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.28); border-radius: 6px; padding: 4px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.35; }
   .rel-box { background: rgba(56, 189, 248, 0.12); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.26); border-radius: 6px; padding: 5px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.35; display: flex; flex-direction: column; gap: 3px; }
   .rel-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .suggest-type-box { background: rgba(168, 85, 247, 0.14); color: #e9d5ff; border: 1px solid rgba(168, 85, 247, 0.32); border-radius: 6px; padding: 5px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.35; display: flex; flex-direction: column; gap: 3px; }
+  .suggest-type-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .adopt-type-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; color: #f3e8ff; }
   .file-mode-row { display: flex; align-items: center; margin-bottom: 6px; font-size: 11px; color: #cbd5e1; }
   .file-mode-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; }
   .summary { color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; font-size: 11px; }
@@ -226,20 +229,46 @@ function buildCardHtml(): string {
   <div id="cards"></div>
 </div>
 <script>
-  const ENTRY_TYPE_OPTIONS = [
-    { value: 'problem', label: '问题排查' },
-    { value: 'knowledge', label: '知识笔记' },
-    { value: 'reference', label: '参考资料' },
-    { value: 'journal', label: '日志记录' },
-    { value: 'idea', label: '灵感想法' }
+  const DEFAULT_ENTRY_TYPE_OPTIONS = [
+    { id: 'problem', label: '问题解决' },
+    { id: 'knowledge', label: '知识笔记' },
+    { id: 'reference', label: '参考资料' },
+    { id: 'journal', label: '日志总结' },
+    { id: 'idea', label: '想法待办' }
   ];
-  const VALID_ENTRY_TYPES = new Set(ENTRY_TYPE_OPTIONS.map((t) => t.value));
+  const ENTRY_TYPE_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
   const RELATION_LABELS = {
     duplicate: '语义重复',
     supplement: '补充现有条目',
     update: '更新（保存后将旧条目标记为已过时）',
     conflict: '冲突（保存后将旧条目标记为已过时）'
   };
+
+  function resolveCardEntryTypes(c) {
+    const rawList = Array.isArray(c.entryTypes) && c.entryTypes.length > 0 ? c.entryTypes : DEFAULT_ENTRY_TYPE_OPTIONS;
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      const label = typeof item.label === 'string' ? item.label.trim() : '';
+      if (!id || !ENTRY_TYPE_ID_RE.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: label || id });
+    }
+    if (out.length === 0) {
+      for (const fallback of DEFAULT_ENTRY_TYPE_OPTIONS) {
+        seen.add(fallback.id);
+        out.push({ id: fallback.id, label: fallback.label });
+      }
+    }
+    const cardType = typeof c.type === 'string' ? c.type.trim() : '';
+    if (cardType && ENTRY_TYPE_ID_RE.test(cardType) && !seen.has(cardType)) {
+      seen.add(cardType);
+      out.push({ id: cardType, label: cardType });
+    }
+    return out;
+  }
 
   const cardNodes = new Map();
   const hovered = new Set();
@@ -284,8 +313,17 @@ function buildCardHtml(): string {
   function createCardNode(c) {
     domSeq += 1;
     const listId = 'cat-list-' + domSeq;
-    const initType = VALID_ENTRY_TYPES.has(c.type) ? c.type : 'knowledge';
+    const entryTypeOptions = resolveCardEntryTypes(c);
+    const validTypeSet = new Set(entryTypeOptions.map((t) => t.id));
+    const initType = validTypeSet.has(c.type) ? c.type : (validTypeSet.has('knowledge') ? 'knowledge' : entryTypeOptions[0].id);
     const isFileSource = c.sourceType === 'file';
+    const hasSuggestedType = Boolean(
+      c.suggestedNewType &&
+      typeof c.suggestedNewType.id === 'string' &&
+      c.suggestedNewType.id.trim() &&
+      typeof c.suggestedNewType.label === 'string' &&
+      c.suggestedNewType.label.trim()
+    );
     const meaningfulRelations = Array.isArray(c.relations)
       ? c.relations.filter((r) => r && r.relation !== 'unrelated' && typeof r.targetPath === 'string' && r.targetPath)
       : [];
@@ -298,7 +336,8 @@ function buildCardHtml(): string {
       type: initType,
       tags: Array.isArray(c.tags) ? c.tags.slice() : [],
       privacy: c.privacy === 'private' ? 'private' : 'normal',
-      fileIngestMode: isFileSource ? (c.fileIngestMode === 'copy' ? 'copy' : 'link') : undefined
+      fileIngestMode: isFileSource ? (c.fileIngestMode === 'copy' ? 'copy' : 'link') : undefined,
+      adoptSuggestedType: false
     };
 
     const el = document.createElement('div');
@@ -389,11 +428,11 @@ function buildCardHtml(): string {
 
     const typeSel = document.createElement('select');
     typeSel.className = 'type';
-    for (const t of ENTRY_TYPE_OPTIONS) {
+    for (const t of entryTypeOptions) {
       const opt = document.createElement('option');
-      opt.value = t.value;
+      opt.value = t.id;
       opt.textContent = t.label;
-      if (t.value === state.type) opt.selected = true;
+      if (t.id === state.type) opt.selected = true;
       typeSel.appendChild(opt);
     }
     typeSel.value = state.type;
@@ -422,6 +461,30 @@ function buildCardHtml(): string {
     rowMeta.appendChild(privSel);
     rowMeta.appendChild(tagsIn);
     el.appendChild(rowMeta);
+
+    if (hasSuggestedType) {
+      const suggestBox = document.createElement('div');
+      suggestBox.className = 'suggest-type-box';
+      const suggestTitle = document.createElement('div');
+      suggestTitle.className = 'suggest-type-title';
+      suggestTitle.textContent = '✨ AI 建议新建类型：' + c.suggestedNewType.label + '（' + c.suggestedNewType.id + '）';
+      const adoptLabel = document.createElement('label');
+      adoptLabel.className = 'adopt-type-label';
+      const adoptChk = document.createElement('input');
+      adoptChk.type = 'checkbox';
+      adoptChk.className = 'adopt-type-chk';
+      adoptChk.checked = false;
+      adoptChk.onchange = () => {
+        state.adoptSuggestedType = Boolean(adoptChk.checked);
+      };
+      const adoptText = document.createElement('span');
+      adoptText.textContent = '采纳并加入类型表';
+      adoptLabel.appendChild(adoptChk);
+      adoptLabel.appendChild(adoptText);
+      suggestBox.appendChild(suggestTitle);
+      suggestBox.appendChild(adoptLabel);
+      el.appendChild(suggestBox);
+    }
 
     const summaryText = c.summaryFirstLine
       || (c.aiStatus === 'pending'
@@ -502,6 +565,9 @@ function buildCardHtml(): string {
           action,
           overrides
         };
+        if (state.adoptSuggestedType) {
+          payload.adoptSuggestedType = true;
+        }
       } else if (action === 'merge-existing') {
         payload = {
           jobId: c.jobId,

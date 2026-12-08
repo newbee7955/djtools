@@ -7,6 +7,7 @@ import { detectSensitiveContent } from '../src/main/kb/sensitive.ts'
 import {
   sanitizePathSegment,
   sanitizeCategoryPath,
+  normalizeParsedFrontMatter,
   renderEntryMarkdown,
   parseEntryMarkdown,
   writeKbEntryAtomic,
@@ -226,4 +227,60 @@ test('writeKbEntryAtomic renders all templates, roundtrips YAML front-matter, co
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('renderEntryMarkdown and normalizeParsedFrontMatter support custom entry types dynamically', () => {
+  const customTypes = [
+    {
+      id: 'meeting',
+      label: '会议纪要',
+      fields: [
+        { key: 'attendees', label: '参会人', kind: 'list' },
+        { key: 'topics', label: '议题', kind: 'list' },
+        { key: 'conclusions', label: '结论', kind: 'text' },
+        { key: 'todos', label: '待办', kind: 'list' }
+      ]
+    }
+  ]
+
+  const fm = normalizeParsedFrontMatter({
+    title: 'Q4 架构评审会',
+    space: '工作',
+    category: '评审',
+    type: 'Meeting',
+    tags: ['架构'],
+    privacy: 'normal',
+    status: 'active',
+    source: { type: 'clipboard', sha256: 'abcd1234' },
+    capturedAt: '2026-12-08T10:00:00Z',
+    updatedAt: '2026-12-08T10:00:00Z',
+    ai: { status: 'done' },
+    contentHash: 'hash1'
+  })
+  assert.equal(fm.type, 'meeting')
+
+  const invalidFm = normalizeParsedFrontMatter({ type: 'bad type!' })
+  assert.equal(invalidFm.type, 'knowledge')
+
+  const md = renderEntryMarkdown(
+    fm,
+    {
+      summary: '确定 Q4 架构升级节奏',
+      fields: {
+        attendees: ['张三', '李四'],
+        topics: ['知识库分类树', '自定义类型'],
+        conclusions: '分四步交付',
+        todos: ['完成 Step 1']
+      },
+      rawContent: '会议记录原文'
+    },
+    customTypes
+  )
+
+  assert.match(md, /type: meeting/)
+  assert.match(md, /## 参会人\n- 张三\n- 李四/)
+  assert.match(md, /## 议题\n- 知识库分类树\n- 自定义类型/)
+  assert.match(md, /## 结论\n分四步交付/)
+  assert.match(md, /## 待办\n- 完成 Step 1/)
+  assert.match(md, /## 原文\n会议记录原文/)
 })

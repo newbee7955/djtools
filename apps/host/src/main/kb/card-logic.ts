@@ -1,5 +1,5 @@
 import {
-  KB_ENTRY_TYPES,
+  KB_ENTRY_TYPE_ID_RE,
   type KbCardDecision,
   type KbCardPayload,
   type KbEntryType,
@@ -8,7 +8,6 @@ import {
 } from '../../shared/kb.ts'
 
 const VALID_ACTIONS = new Set<KbCardDecision['action']>(['save', 'cancel', 'open-existing', 'merge-existing'])
-const VALID_TYPES = new Set<KbEntryType>(KB_ENTRY_TYPES)
 
 export interface CardWorkArea {
   x: number
@@ -34,14 +33,21 @@ export function sanitizeDecision(raw: unknown): KbCardDecision | null {
     out.mergeTargetPath = target
   }
 
+  if (record.adoptSuggestedType === true) {
+    out.adoptSuggestedType = true
+  }
+
   if (record.overrides && typeof record.overrides === 'object') {
     const ov = record.overrides as Record<string, unknown>
     const cleanOv: NonNullable<KbCardDecision['overrides']> = {}
     if (typeof ov.title === 'string') cleanOv.title = ov.title
     if (typeof ov.space === 'string') cleanOv.space = ov.space
     if (typeof ov.category === 'string') cleanOv.category = ov.category
-    if (typeof ov.type === 'string' && VALID_TYPES.has(ov.type as KbEntryType)) {
-      cleanOv.type = ov.type as KbEntryType
+    if (typeof ov.type === 'string') {
+      const trimmedType = ov.type.trim()
+      if (KB_ENTRY_TYPE_ID_RE.test(trimmedType)) {
+        cleanOv.type = trimmedType as KbEntryType
+      }
     }
     if (Array.isArray(ov.tags)) {
       cleanOv.tags = ov.tags
@@ -64,7 +70,7 @@ export function sanitizeDecision(raw: unknown): KbCardDecision | null {
 /** Compute bottom-right window bounds clamped to the display work area for the visible card stack. */
 export function computeBounds(
   workArea: CardWorkArea,
-  visible: Pick<KbCardPayload, 'duplicateOf' | 'sensitiveWarning' | 'relations' | 'sourceType'>[],
+  visible: Pick<KbCardPayload, 'duplicateOf' | 'sensitiveWarning' | 'relations' | 'sourceType' | 'suggestedNewType'>[],
   queuedMore: number
 ): { x: number; y: number; width: number; height: number } {
   const width = Math.min(420, Math.max(320, workArea.width - 32))
@@ -78,6 +84,7 @@ export function computeBounds(
     if (activeRelations.length > 0) {
       h += Math.min(92, 22 + activeRelations.length * 24)
     }
+    if (card.suggestedNewType) h += 42
     if (card.sourceType === 'file') h += 24
     return sum + h
   }, 0)

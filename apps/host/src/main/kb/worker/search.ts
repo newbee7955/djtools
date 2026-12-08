@@ -225,6 +225,67 @@ export function hybridSearch(
   const limit = Math.max(1, params.limit ?? DEFAULT_LIMIT)
   const filters = params.filters
 
+  if (params.query.trim() === '') {
+    const matchedDocs = store
+      .listAllDocuments()
+      .filter((doc) => matchesFilters(doc, filters))
+      .slice(0, limit)
+
+    const previewChunks =
+      matchedDocs.length > 0
+        ? store.getChunksByDocAndOrds(matchedDocs.map((doc) => ({ docId: doc.id, ords: [0, 1] })))
+        : []
+    const previewByDocId = new Map<number, KbChunkRecord>()
+    for (const chunk of previewChunks) {
+      const existing = previewByDocId.get(chunk.docId)
+      if (!existing || (!existing.isSummary && chunk.isSummary)) {
+        previewByDocId.set(chunk.docId, chunk)
+      }
+    }
+
+    const browseHits: KbSearchHit[] = matchedDocs.map((doc) => {
+      const preview = previewByDocId.get(doc.id)
+      const snippets: KbSearchSnippet[] = preview
+        ? [
+            {
+              chunkId: preview.id,
+              ord: preview.ord,
+              heading: preview.heading,
+              text: preview.text,
+              score: 0,
+              vectorScore: 0,
+              ftsRank: null
+            }
+          ]
+        : []
+      return {
+        docId: doc.id,
+        path: doc.path,
+        title: doc.title,
+        space: doc.space,
+        category: doc.category,
+        type: doc.type,
+        tags: doc.tags,
+        privacy: doc.privacy,
+        status: doc.status,
+        supersededBy: doc.supersededBy,
+        sourceType: doc.sourceType,
+        capturedAt: doc.capturedAt,
+        updatedAt: doc.updatedAt,
+        score: 0,
+        maxVectorScore: 0,
+        ftsHit: false,
+        snippets
+      }
+    })
+
+    return {
+      mode: 'fts-only',
+      hits: browseHits,
+      tookMs: performance.now() - start
+    }
+  }
+
   const canUseVector =
     params.queryVector != null &&
     vectorCache.count > 0 &&

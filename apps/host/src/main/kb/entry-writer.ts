@@ -5,11 +5,13 @@ import path from 'node:path'
 import * as yaml from 'js-yaml'
 import { workspaceChild } from '../services/workspace-path.ts'
 import {
-  KB_ENTRY_TYPES,
+  DEFAULT_KB_ENTRY_TYPES,
+  KB_ENTRY_TYPE_ID_RE,
   type KbAiMeta,
   type KbAiStatus,
   type KbEntryStatus,
   type KbEntryType,
+  type KbEntryTypeConfig,
   type KbFrontMatter,
   type KbPrivacy,
   type KbSourceMeta,
@@ -159,8 +161,8 @@ export function normalizeParsedFrontMatter(raw: Record<string, unknown>): KbFron
   if (typeof rawAi.model === 'string') ai.model = rawAi.model
   if (typeof rawAi.reason === 'string') ai.reason = rawAi.reason
 
-  const rawType = raw.type as KbEntryType
-  const type: KbEntryType = KB_ENTRY_TYPES.includes(rawType) ? rawType : 'knowledge'
+  const rawType = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : ''
+  const type: KbEntryType = KB_ENTRY_TYPE_ID_RE.test(rawType) ? rawType : 'knowledge'
   const privacy: KbPrivacy = raw.privacy === 'private' ? 'private' : 'normal'
   const status: KbEntryStatus = raw.status === 'superseded' ? 'superseded' : 'active'
   const capturedAt = typeof raw.capturedAt === 'string' ? raw.capturedAt : ''
@@ -194,7 +196,8 @@ export function renderEntryMarkdown(
     fields?: Record<string, string | string[]>
     rawContent: string
     imageRelPath?: string
-  }
+  },
+  entryTypes: KbEntryTypeConfig[] = DEFAULT_KB_ENTRY_TYPES
 ): string {
   const cleanFm = cleanFrontMatterForYaml(frontMatter)
   const yamlBlock = yaml.dump(cleanFm, { lineWidth: 120, noRefs: true }).trimEnd()
@@ -205,31 +208,20 @@ export function renderEntryMarkdown(
     sections.push(`> **摘要**：${body.summary.trim()}`)
   }
 
-  switch (frontMatter.type) {
-    case 'problem':
-      sections.push(`## 现象\n${formatTextField(fields.phenomenon)}`)
-      sections.push(`## 环境\n${formatTextField(fields.environment)}`)
-      sections.push(`## 原因\n${formatTextField(fields.cause)}`)
-      sections.push(`## 解决方案\n${formatTextField(fields.solution)}`)
-      sections.push(`## 参考\n${formatListField(fields.references)}`)
-      break
-    case 'knowledge':
-      sections.push(`## 要点\n${formatListField(fields.keyPoints)}`)
-      sections.push(`## 详细内容\n${formatTextField(fields.details)}`)
-      break
-    case 'reference':
-      sections.push(`## 适用场景\n${formatTextField(fields.useCase)}`)
-      break
-    case 'journal':
-      sections.push(`## 日期\n${formatTextField(fields.date, frontMatter.capturedAt.slice(0, 10))}`)
-      sections.push(`## 事项\n${formatListField(fields.items)}`)
-      sections.push(`## 结论或感想\n${formatTextField(fields.reflection)}`)
-      sections.push(`## 待跟进\n${formatListField(fields.followUps)}`)
-      break
-    case 'idea':
-      sections.push(`## 内容\n${formatTextField(fields.content)}`)
-      sections.push(`## 下一步\n${formatListField(fields.nextSteps)}`)
-      break
+  const effectiveTypes = entryTypes.length > 0 ? entryTypes : DEFAULT_KB_ENTRY_TYPES
+  const typeDef =
+    effectiveTypes.find((t) => t.id === frontMatter.type) ??
+    DEFAULT_KB_ENTRY_TYPES.find((t) => t.id === frontMatter.type)
+
+  if (typeDef) {
+    for (const field of typeDef.fields) {
+      if (field.kind === 'list') {
+        sections.push(`## ${field.label}\n${formatListField(fields[field.key])}`)
+      } else {
+        const fallback = field.key === 'date' ? frontMatter.capturedAt.slice(0, 10) : '无'
+        sections.push(`## ${field.label}\n${formatTextField(fields[field.key], fallback)}`)
+      }
+    }
   }
 
   const rawParts: string[] = []
@@ -366,6 +358,7 @@ export interface WriteKbEntryParams {
   rawContent: string
   ai: KbAiMeta
   capturedAt?: string
+  entryTypes?: KbEntryTypeConfig[]
 }
 
 /** Metadata returned after persisting a knowledge base entry and its optional attachment. */
@@ -447,12 +440,16 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
     contentHash
   }
 
-  const markdown = renderEntryMarkdown(frontMatter, {
-    summary: params.summary,
-    fields: params.fields,
-    rawContent: params.rawContent,
-    imageRelPath: params.isImageAttachment ? attachmentFromEntry : undefined
-  })
+  const markdown = renderEntryMarkdown(
+    frontMatter,
+    {
+      summary: params.summary,
+      fields: params.fields,
+      rawContent: params.rawContent,
+      imageRelPath: params.isImageAttachment ? attachmentFromEntry : undefined
+    },
+    params.entryTypes
+  )
   await atomicWriteFile(entryAbsPath, markdown)
 
   return {

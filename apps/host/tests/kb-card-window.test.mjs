@@ -323,3 +323,145 @@ test('card-window renders relation badges, pauses on duplicate relation, support
   assert.equal(decisions[1].action, 'save')
   assert.equal(decisions[1].overrides.fileIngestMode, 'copy')
 })
+
+test('card-logic and card-window support custom entryTypes dropdown and suggestedNewType adopt toggle', () => {
+  // card-logic accepts custom type slugs and adoptSuggestedType boolean
+  assert.deepEqual(
+    sanitizeDecision({
+      jobId: 'j-custom',
+      action: 'save',
+      adoptSuggestedType: true,
+      overrides: { type: 'meeting' }
+    }),
+    {
+      jobId: 'j-custom',
+      action: 'save',
+      adoptSuggestedType: true,
+      overrides: { type: 'meeting' }
+    }
+  )
+  assert.deepEqual(
+    sanitizeDecision({
+      jobId: 'j-bad-type',
+      action: 'save',
+      adoptSuggestedType: 'yes',
+      overrides: { type: 'INVALID TYPE!' }
+    }),
+    {
+      jobId: 'j-bad-type',
+      action: 'save',
+      overrides: {}
+    }
+  )
+
+  const baseBounds = computeBounds({ x: 0, y: 0, width: 1920, height: 1080 }, [{}], 0)
+  const suggestBounds = computeBounds(
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    [
+      {
+        suggestedNewType: {
+          id: 'meeting',
+          label: '会议纪要',
+          fields: [{ key: 'todos', label: '待办', kind: 'list' }]
+        }
+      }
+    ],
+    0
+  )
+  assert.ok(suggestBounds.height > baseBounds.height)
+
+  // card-window renders dynamic entryTypes and suggestedNewType banner + opt-in checkbox
+  const winSrc = readFileSync(new URL('../src/main/kb/card-window.ts', import.meta.url), 'utf8')
+  const match = winSrc.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(match)
+  const { document, cards } = createMockDom()
+  const decisions = []
+  let onStateCb = null
+
+  const sandbox = {
+    document,
+    window: {
+      kbCardAPI: {
+        onState: (cb) => {
+          onStateCb = cb
+          return () => {}
+        },
+        decide: (d) => {
+          decisions.push(d)
+          return Promise.resolve()
+        },
+        ready: () => Promise.resolve()
+      }
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Set,
+    Map,
+    Array,
+    String,
+    Boolean,
+    Math,
+    Object
+  }
+  sandbox.window.window = sandbox.window
+  vm.runInNewContext(match[1], sandbox)
+
+  onStateCb(
+    [
+      {
+        jobId: 'job-suggest',
+        title: '每周例会',
+        space: '工作',
+        category: '会议',
+        isNewCategory: false,
+        type: 'meeting',
+        tags: ['例会'],
+        privacy: 'normal',
+        summaryFirstLine: '讨论排期',
+        spaces: ['工作'],
+        categoryTree: { 工作: ['会议'] },
+        entryTypes: [
+          { id: 'knowledge', label: '知识笔记' },
+          { id: 'meeting', label: '会议纪要' }
+        ],
+        suggestedNewType: {
+          id: 'retro',
+          label: '复盘总结',
+          fields: [{ key: 'wins', label: '亮点', kind: 'list' }]
+        },
+        aiStatus: 'done',
+        autoSaveMs: 5000,
+        queuedMoreCount: 0
+      }
+    ],
+    0
+  )
+
+  const card = cards.children[0]
+  const typeSel = card.querySelector('.type')
+  assert.equal(typeSel.value, 'meeting')
+  assert.deepEqual(
+    typeSel.querySelectorAll('option').map((o) => ({ value: o.value, text: o.textContent })),
+    [
+      { value: 'knowledge', text: '知识笔记' },
+      { value: 'meeting', text: '会议纪要' }
+    ]
+  )
+
+  const suggestBox = card.querySelector('.suggest-type-box')
+  assert.ok(suggestBox)
+  assert.match(suggestBox.querySelector('.suggest-type-title').textContent, /复盘总结（retro）/)
+  const adoptChk = card.querySelector('.adopt-type-chk')
+  assert.ok(adoptChk)
+  assert.equal(adoptChk.checked, false)
+
+  adoptChk.checked = true
+  adoptChk.onchange()
+  card.querySelector('.save-btn').onclick()
+
+  assert.equal(decisions.length, 1)
+  assert.equal(decisions[0].jobId, 'job-suggest')
+  assert.equal(decisions[0].action, 'save')
+  assert.equal(decisions[0].adoptSuggestedType, true)
+  assert.equal(decisions[0].overrides.type, 'meeting')
+})

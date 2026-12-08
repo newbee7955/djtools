@@ -13,6 +13,7 @@ import {
   type KbDirectoryBatchIngestItemResult,
   type KbDirectoryBatchIngestResult,
   type KbEntryStatus,
+  type KbEntryTypeConfig,
   type KbFileIngestMode,
   type KbFrontMatter,
   type KbJobRecord,
@@ -402,6 +403,7 @@ export class KbIngestPipeline {
               spaces: spaceNames,
               categoryTree: ctx.categoryTree,
               topTags: ctx.topTags,
+              entryTypes: cfg.entryTypes,
               sourceType: 'file',
               sourceName: parsed.fileName,
               text: extractedText,
@@ -453,7 +455,8 @@ export class KbIngestPipeline {
             summary: classification.summary,
             fields: classification.fields,
             rawContent: isImage ? (classification.content ?? '') : extractedText,
-            ai: classification.ai
+            ai: classification.ai,
+            entryTypes: cfg.entryTypes
           })
           if (!duplicateOf) {
             await this.deps.jobManager.registerContentHash(sha256, result.relativePath, result.frontMatter.title)
@@ -593,6 +596,7 @@ export class KbIngestPipeline {
           spaces: spaceNames,
           categoryTree: ctx.categoryTree,
           topTags: ctx.topTags,
+          entryTypes: cfg.entryTypes,
           sourceType: job.sourceType,
           sourceName: job.sourceName,
           text: data.extractedText,
@@ -687,6 +691,8 @@ export class KbIngestPipeline {
         summaryFirstLine: classification.summary.split(/\r?\n/)[0] ?? '',
         spaces: spaceNames,
         categoryTree: flatTree,
+        entryTypes: cfg.entryTypes.map((t) => ({ id: t.id, label: t.label })),
+        ...(classification.suggestedNewType ? { suggestedNewType: classification.suggestedNewType } : {}),
         sourceType: job.sourceType,
         sourcePath: job.sourcePath,
         fileIngestMode: defaultFileIngestMode,
@@ -745,7 +751,24 @@ export class KbIngestPipeline {
           : classification.space
       const finalCategory =
         decision.overrides?.category !== undefined ? decision.overrides.category : classification.category
-      const finalType = decision.overrides?.type ?? classification.type
+      let activeEntryTypes: KbEntryTypeConfig[] = this.deps.configStore.getConfig().entryTypes
+      let finalType = decision.overrides?.type ?? classification.type
+      if (decision.adoptSuggestedType && classification.suggestedNewType) {
+        const suggested = classification.suggestedNewType
+        if (!activeEntryTypes.some((t) => t.id === suggested.id)) {
+          const newType: KbEntryTypeConfig = {
+            id: suggested.id,
+            label: suggested.label,
+            ...(suggested.description ? { description: suggested.description } : {}),
+            fields: suggested.fields.map((f) => ({ key: f.key, label: f.label, kind: f.kind }))
+          }
+          const updatedCfg = await this.deps.configStore.updateConfig({
+            entryTypes: [...activeEntryTypes, newType]
+          })
+          activeEntryTypes = updatedCfg.entryTypes
+        }
+        finalType = suggested.id
+      }
       const finalTags = decision.overrides?.tags ?? classification.tags
       const finalSpaceCfg = cfg.spaces.find((s) => s.name === finalSpace)
       const defaultFinalPrivacy: KbPrivacy = sensitive.sensitive
@@ -790,7 +813,8 @@ export class KbIngestPipeline {
           summary: classification.summary,
           fields: classification.fields,
           rawContent: data.isImage ? (classification.content ?? '') : data.extractedText,
-          ai: classification.ai
+          ai: classification.ai,
+          entryTypes: activeEntryTypes
         })
         if (!duplicateOf) {
           await this.deps.jobManager.registerContentHash(
@@ -914,6 +938,7 @@ export class KbIngestPipeline {
       spaces: spaceNames,
       categoryTree: ctx.categoryTree,
       topTags: ctx.topTags,
+      entryTypes: cfg.entryTypes,
       sourceType,
       sourceName,
       text: extractedText,
@@ -989,12 +1014,16 @@ export class KbIngestPipeline {
         contentHash
       }
 
-      const nextMarkdown = renderEntryMarkdown(nextFrontMatter, {
-        summary: classification.summary,
-        fields: classification.fields,
-        rawContent,
-        imageRelPath: isImage ? attachmentFromEntry : undefined
-      })
+      const nextMarkdown = renderEntryMarkdown(
+        nextFrontMatter,
+        {
+          summary: classification.summary,
+          fields: classification.fields,
+          rawContent,
+          imageRelPath: isImage ? attachmentFromEntry : undefined
+        },
+        cfg.entryTypes
+      )
       await atomicWriteUtf8(newAbsPath, nextMarkdown)
       if (candidateRel !== normalizedOldPath) {
         await unlink(oldAbsPath).catch(() => {})

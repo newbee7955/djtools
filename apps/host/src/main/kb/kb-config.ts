@@ -4,23 +4,33 @@ import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_CLIPBOARD_SHORTCUT,
   DEFAULT_FILE_INGEST_MODE,
+  DEFAULT_KB_ENTRY_TYPES,
   DEFAULT_KB_SPACES,
   DEFAULT_MAX_ATTACHMENT_BYTES,
   DEFAULT_SCREENSHOT_SHORTCUT,
+  KB_ENTRY_TYPES,
+  KB_ENTRY_TYPE_ID_RE,
   KB_RESERVED_INBOX_SPACE,
   type KbConfig,
+  type KbEntryTypeConfig,
+  type KbEntryTypeFieldDef,
   type KbFileIngestMode,
   type KbMetaFile,
   type KbSpaceConfig
 } from '../../shared/kb.ts'
 
 const INVALID_SPACE_RE = /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
+const BUILTIN_ENTRY_TYPE_SET = new Set<string>(KB_ENTRY_TYPES)
+const MAX_ENTRY_TYPES = 30
+const MAX_ENTRY_TYPE_FIELDS = 8
 const MAX_BACKUP_ATTACHMENT_BYTES = 1024 * 1024 * 1024
 const MAX_SHORTCUT_LENGTH = 100
 
 export interface KbBackupPayload {
   rootDir?: string
   spaces?: KbSpaceConfig[]
+  entryTypes?: KbEntryTypeConfig[]
   clipboardShortcut?: string
   screenshotShortcut?: string
   maxAttachmentBytes?: number
@@ -28,6 +38,163 @@ export interface KbBackupPayload {
   aiEnabled?: boolean
   contextMenuEnabled?: boolean
   consentedCloudModels?: string[]
+}
+
+function cloneEntryTypes(entryTypes: KbEntryTypeConfig[]): KbEntryTypeConfig[] {
+  return entryTypes.map((item) => ({
+    id: item.id,
+    label: item.label,
+    ...(item.description !== undefined ? { description: item.description } : {}),
+    ...(item.builtin !== undefined ? { builtin: item.builtin } : {}),
+    fields: item.fields.map((f) => ({ key: f.key, label: f.label, kind: f.kind }))
+  }))
+}
+
+function getDefaultKnowledgeType(): KbEntryTypeConfig {
+  const def = DEFAULT_KB_ENTRY_TYPES.find((t) => t.id === 'knowledge') ?? DEFAULT_KB_ENTRY_TYPES[0]
+  return cloneEntryTypes([def])[0]
+}
+
+function sanitizeBackupEntryTypes(rawTypes: unknown): KbEntryTypeConfig[] {
+  if (!Array.isArray(rawTypes)) return []
+  const seenIds = new Set<string>()
+  const valid: KbEntryTypeConfig[] = []
+  for (const item of rawTypes) {
+    if (valid.length >= MAX_ENTRY_TYPES) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const candidate = item as Partial<KbEntryTypeConfig>
+    const id = typeof candidate.id === 'string' ? candidate.id.trim() : ''
+    if (!KB_ENTRY_TYPE_ID_RE.test(id) || seenIds.has(id)) continue
+    const label = typeof candidate.label === 'string' ? candidate.label.trim() : ''
+    if (!label || label.length > 24) continue
+    let description: string | undefined
+    if (candidate.description !== undefined) {
+      if (typeof candidate.description !== 'string') continue
+      const trimmedDesc = candidate.description.trim()
+      if (trimmedDesc.length > 120) continue
+      if (trimmedDesc) description = trimmedDesc
+    }
+    if (!Array.isArray(candidate.fields) || candidate.fields.length < 1 || candidate.fields.length > MAX_ENTRY_TYPE_FIELDS) {
+      continue
+    }
+    const seenKeys = new Set<string>()
+    const cleanFields: KbEntryTypeFieldDef[] = []
+    let fieldsValid = true
+    for (const rawField of candidate.fields) {
+      if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) {
+        fieldsValid = false
+        break
+      }
+      const f = rawField as Partial<KbEntryTypeFieldDef>
+      const key = typeof f.key === 'string' ? f.key.trim() : ''
+      const fieldLabel = typeof f.label === 'string' ? f.label.trim() : ''
+      if (!FIELD_KEY_RE.test(key) || seenKeys.has(key) || !fieldLabel || fieldLabel.length > 24) {
+        fieldsValid = false
+        break
+      }
+      if (f.kind !== 'text' && f.kind !== 'list') {
+        fieldsValid = false
+        break
+      }
+      seenKeys.add(key)
+      cleanFields.push({ key, label: fieldLabel, kind: f.kind })
+    }
+    if (!fieldsValid || cleanFields.length === 0) continue
+    seenIds.add(id)
+    valid.push({
+      id,
+      label,
+      ...(description ? { description } : {}),
+      builtin: BUILTIN_ENTRY_TYPE_SET.has(id),
+      fields: cleanFields
+    })
+  }
+  return valid
+}
+
+/** Validate and normalize knowledge base entry types, ensuring unique slugs, valid fields, and fallback `knowledge`. */
+export function validateEntryTypes(entryTypes: KbEntryTypeConfig[]): KbEntryTypeConfig[] {
+  if (!Array.isArray(entryTypes) || entryTypes.length === 0) {
+    throw new Error('至少需要保留一个条目类型')
+  }
+  if (entryTypes.length > MAX_ENTRY_TYPES) {
+    throw new Error(`条目类型数量不能超过 ${MAX_ENTRY_TYPES} 个`)
+  }
+  const seenIds = new Set<string>()
+  const normalized: KbEntryTypeConfig[] = []
+
+  for (const item of entryTypes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('条目类型配置格式无效')
+    }
+    const id = typeof item.id === 'string' ? item.id.trim() : ''
+    if (!KB_ENTRY_TYPE_ID_RE.test(id)) {
+      throw new Error(`条目类型 ID 无效：${id || '(空)'}`)
+    }
+    if (seenIds.has(id)) {
+      throw new Error(`条目类型 ID 重复：${id}`)
+    }
+    const label = typeof item.label === 'string' ? item.label.trim() : ''
+    if (!label || label.length > 24) {
+      throw new Error(`条目类型「${id}」的名称无效`)
+    }
+    let description: string | undefined
+    if (item.description !== undefined) {
+      if (typeof item.description !== 'string') {
+        throw new Error(`条目类型「${id}」的描述格式无效`)
+      }
+      const trimmedDesc = item.description.trim()
+      if (trimmedDesc.length > 120) {
+        throw new Error(`条目类型「${id}」的描述不能超过 120 字`)
+      }
+      if (trimmedDesc) {
+        description = trimmedDesc
+      }
+    }
+    if (!Array.isArray(item.fields) || item.fields.length < 1 || item.fields.length > MAX_ENTRY_TYPE_FIELDS) {
+      throw new Error(`条目类型「${id}」必须包含 1 到 ${MAX_ENTRY_TYPE_FIELDS} 个字段`)
+    }
+    const seenKeys = new Set<string>()
+    const normalizedFields: KbEntryTypeFieldDef[] = []
+    for (const field of item.fields) {
+      if (!field || typeof field !== 'object' || Array.isArray(field)) {
+        throw new Error(`条目类型「${id}」的字段格式无效`)
+      }
+      const key = typeof field.key === 'string' ? field.key.trim() : ''
+      if (!FIELD_KEY_RE.test(key)) {
+        throw new Error(`条目类型「${id}」的字段 key 无效：${key || '(空)'}`)
+      }
+      if (seenKeys.has(key)) {
+        throw new Error(`条目类型「${id}」的字段 key 重复：${key}`)
+      }
+      const fieldLabel = typeof field.label === 'string' ? field.label.trim() : ''
+      if (!fieldLabel || fieldLabel.length > 24) {
+        throw new Error(`条目类型「${id}」的字段「${key}」名称无效`)
+      }
+      if (field.kind !== 'text' && field.kind !== 'list') {
+        throw new Error(`条目类型「${id}」的字段「${key}」类型无效`)
+      }
+      seenKeys.add(key)
+      normalizedFields.push({ key, label: fieldLabel, kind: field.kind })
+    }
+    seenIds.add(id)
+    normalized.push({
+      id,
+      label,
+      ...(description ? { description } : {}),
+      builtin: BUILTIN_ENTRY_TYPE_SET.has(id),
+      fields: normalizedFields
+    })
+  }
+
+  if (!seenIds.has('knowledge')) {
+    if (normalized.length >= MAX_ENTRY_TYPES) {
+      throw new Error(`条目类型数量不能超过 ${MAX_ENTRY_TYPES} 个（需保留默认知识笔记类型）`)
+    }
+    normalized.push(getDefaultKnowledgeType())
+  }
+
+  return normalized
 }
 
 function normalizeFileIngestMode(value: unknown): KbFileIngestMode {
@@ -181,6 +348,7 @@ export class KbConfigStore {
     this.config = {
       rootDir: deps.defaultRootDir,
       spaces: DEFAULT_KB_SPACES.map((s) => ({ ...s })),
+      entryTypes: cloneEntryTypes(DEFAULT_KB_ENTRY_TYPES),
       clipboardShortcut: DEFAULT_CLIPBOARD_SHORTCUT,
       screenshotShortcut: DEFAULT_SCREENSHOT_SHORTCUT,
       maxAttachmentBytes: DEFAULT_MAX_ATTACHMENT_BYTES,
@@ -215,6 +383,9 @@ export class KbConfigStore {
             }
             if (Array.isArray(candidate.spaces) && candidate.spaces.length > 0) {
               next.spaces = validateSpaces(candidate.spaces)
+            }
+            if (Array.isArray(candidate.entryTypes) && candidate.entryTypes.length > 0) {
+              next.entryTypes = validateEntryTypes(candidate.entryTypes)
             }
             if (typeof candidate.clipboardShortcut === 'string') {
               next.clipboardShortcut = candidate.clipboardShortcut
@@ -267,6 +438,7 @@ export class KbConfigStore {
     return {
       ...this.config,
       spaces: this.config.spaces.map((s) => ({ ...s })),
+      entryTypes: cloneEntryTypes(this.config.entryTypes),
       consentedCloudModels: [...this.config.consentedCloudModels]
     }
   }
@@ -284,6 +456,9 @@ export class KbConfigStore {
     }
     if (definedPatch.spaces !== undefined) {
       next.spaces = validateSpaces(definedPatch.spaces)
+    }
+    if (definedPatch.entryTypes !== undefined) {
+      next.entryTypes = validateEntryTypes(definedPatch.entryTypes)
     }
     if (definedPatch.rootDir !== undefined) {
       const trimmed = typeof definedPatch.rootDir === 'string' ? definedPatch.rootDir.trim() : ''
@@ -362,6 +537,7 @@ export class KbConfigStore {
     return {
       rootDir: cfg.rootDir,
       spaces: cfg.spaces.map((s) => ({ name: s.name, defaultPrivacy: s.defaultPrivacy })),
+      entryTypes: cloneEntryTypes(cfg.entryTypes),
       clipboardShortcut: cfg.clipboardShortcut,
       screenshotShortcut: cfg.screenshotShortcut,
       maxAttachmentBytes: cfg.maxAttachmentBytes,
@@ -382,6 +558,7 @@ export class KbConfigStore {
       const next: KbConfig = {
         ...current,
         spaces: current.spaces.map((s) => ({ ...s })),
+        entryTypes: cloneEntryTypes(current.entryTypes),
         consentedCloudModels: [...current.consentedCloudModels]
       }
 
@@ -414,6 +591,29 @@ export class KbConfigStore {
             }
           }
           next.spaces = validateSpaces(mergedSpaces)
+        }
+      }
+
+      // entryTypes: sanitize incoming entry types, ensuring fallback `knowledge` always exists
+      const incomingTypes = sanitizeBackupEntryTypes(payload.entryTypes)
+      if (incomingTypes.length > 0) {
+        if (mode === 'overwrite') {
+          const bounded =
+            incomingTypes.length >= MAX_ENTRY_TYPES && !incomingTypes.some((t) => t.id === 'knowledge')
+              ? incomingTypes.slice(0, MAX_ENTRY_TYPES - 1)
+              : incomingTypes
+          next.entryTypes = validateEntryTypes(bounded)
+        } else {
+          const existingIds = new Set(current.entryTypes.map((t) => t.id))
+          const mergedTypes = cloneEntryTypes(current.entryTypes)
+          for (const item of incomingTypes) {
+            if (mergedTypes.length >= MAX_ENTRY_TYPES) break
+            if (!existingIds.has(item.id)) {
+              existingIds.add(item.id)
+              mergedTypes.push(cloneEntryTypes([item])[0])
+            }
+          }
+          next.entryTypes = validateEntryTypes(mergedTypes)
         }
       }
 

@@ -382,3 +382,98 @@ test('plugin-policy enforces knowledge.base vs knowledge.base.ingest capabilitie
   assert.doesNotThrow(() => validatePluginArguments('plugin:kb:ingest-file', [{ filePath: 'C:\\docs\\a.md' }]))
   assert.throws(() => validatePluginArguments('plugin:kb:ingest-file', ['C:\\docs\\a.md']))
 })
+
+test('KbIngestPipeline adopts suggestedNewType into configStore and renders custom template sections', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-pipe-suggest-'))
+  try {
+    const root = join(dir, 'kb')
+    const cfg = new KbConfigStore({ configPath: join(dir, 'cfg.json'), defaultRootDir: root })
+    await cfg.init()
+    await initKbDirectory(root, cfg.getConfig().spaces)
+
+    const jobs = new KbJobManager(root, { trashItem: async () => {} })
+    const cardsSeen = []
+
+    const pipeline = new KbIngestPipeline({
+      configStore: cfg,
+      jobManager: jobs,
+      ai: {
+        chat: async () => ({
+          model: 'deepseek-flash',
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          content: JSON.stringify({
+            space: '工作',
+            category: '例会',
+            isNewCategory: true,
+            type: 'journal',
+            title: '产品需求同步会',
+            tags: ['例会', '排期'],
+            summary: '确定知识库浏览与分类功能交付节奏',
+            fields: {
+              date: '2026-12-08',
+              items: ['评审方案'],
+              attendees: ['张三', '李四'],
+              conclusions: '先落地自定义类型与浏览模式',
+              todos: ['完成 Step 1 单测']
+            },
+            suggestedNewType: {
+              id: 'meeting',
+              label: '会议纪要',
+              description: '参会人、结论与待办记录',
+              fields: [
+                { key: 'attendees', label: '参会人', kind: 'list' },
+                { key: 'conclusions', label: '结论', kind: 'text' },
+                { key: 'todos', label: '待办', kind: 'list' }
+              ]
+            }
+          })
+        }),
+        hasVisionProvider: () => false,
+        ensureCloudConsent: async () => true
+      },
+      confirmCard: async (payload) => {
+        cardsSeen.push(payload)
+        return {
+          jobId: payload.jobId,
+          action: 'save',
+          adoptSuggestedType: true,
+          overrides: {
+            title: payload.title,
+            space: payload.space,
+            category: payload.category,
+            type: payload.type,
+            tags: payload.tags,
+            privacy: payload.privacy
+          }
+        }
+      }
+    })
+
+    const job = await pipeline.ingestText({
+      text: '参会人：张三、李四。结论：先落地自定义类型与浏览模式。待办：完成 Step 1 单测。',
+      sourceType: 'clipboard'
+    })
+
+    assert.equal(job.state, 'written')
+    assert.equal(cardsSeen.length, 1)
+    assert.equal(cardsSeen[0].suggestedNewType?.id, 'meeting')
+    assert.ok(cardsSeen[0].entryTypes?.some((t) => t.id === 'knowledge'))
+
+    // Config store now includes the adopted custom type
+    const savedTypes = cfg.getConfig().entryTypes
+    const meetingType = savedTypes.find((t) => t.id === 'meeting')
+    assert.ok(meetingType)
+    assert.equal(meetingType.label, '会议纪要')
+    assert.equal(meetingType.builtin, false)
+
+    // Written Markdown uses adopted type and renders its custom sections
+    const md = readFileSync(join(root, job.writtenPath), 'utf8')
+    const parsed = parseEntryMarkdown(md)
+    assert.equal(parsed.frontMatter.type, 'meeting')
+    assert.match(parsed.body, /## 参会人\n- 张三\n- 李四/)
+    assert.match(parsed.body, /## 结论\n先落地自定义类型与浏览模式/)
+    assert.match(parsed.body, /## 待办\n- 完成 Step 1 单测/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

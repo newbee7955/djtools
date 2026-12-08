@@ -9,7 +9,7 @@ import {
   buildInboxFallback,
   classifyWithFallback
 } from '../src/main/kb/classify.ts'
-import { KB_RESERVED_INBOX_SPACE } from '../src/shared/kb.ts'
+import { DEFAULT_KB_ENTRY_TYPES, KB_RESERVED_INBOX_SPACE } from '../src/shared/kb.ts'
 
 test('detectImageMime identifies PNG/JPEG/GIF/WebP by magic bytes and prepareImageForVision builds data URL', async () => {
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
@@ -265,4 +265,134 @@ test('extractPromptExcerpt preserves first 8000 chars plus trailing Markdown hea
   const noHeadingText = 'b'.repeat(9000)
   const truncated = extractPromptExcerpt(noHeadingText, 8000)
   assert.match(truncated, /\[\.\.\.内容已截断\.\.\.\]/)
+})
+
+test('buildClassifyMessages and parseClassifyOutput support custom entryTypes and suggestedNewType validation', () => {
+  const customEntryTypes = [
+    ...DEFAULT_KB_ENTRY_TYPES,
+    {
+      id: 'meeting',
+      label: '会议纪要',
+      description: '会议讨论与行动项',
+      fields: [
+        { key: 'attendees', label: '参会人', kind: 'list' },
+        { key: 'decisions', label: '结论', kind: 'text' }
+      ]
+    }
+  ]
+
+  const msgs = buildClassifyMessages({
+    spaces: ['工作'],
+    categoryTree: { 工作: [] },
+    topTags: [],
+    entryTypes: customEntryTypes,
+    sourceType: 'clipboard',
+    text: '今日同步会：张三、李四参会',
+    isImage: false
+  })
+  const sysPrompt = String(msgs[0].content)
+  assert.match(sysPrompt, /meeting/)
+  assert.match(sysPrompt, /attendees: \[\]/)
+  assert.match(sysPrompt, /suggestedNewType/)
+
+  // Custom type accepted when present in entryTypes
+  const customParsed = parseClassifyOutput(
+    JSON.stringify({
+      space: '工作',
+      category: '例会',
+      isNewCategory: true,
+      type: 'meeting',
+      title: '周会纪要',
+      tags: ['例会'],
+      summary: '同步本周进展',
+      fields: { attendees: ['张三'], decisions: '周五提测', strayKey: 'should-drop' }
+    }),
+    ['工作'],
+    false,
+    customEntryTypes
+  )
+  assert.equal(customParsed.type, 'meeting')
+  assert.deepEqual(customParsed.fields, { attendees: ['张三'], decisions: '周五提测' })
+  assert.equal(customParsed.suggestedNewType, undefined)
+
+  // Valid suggestedNewType preserved along with its fields
+  const withSuggestion = parseClassifyOutput(
+    JSON.stringify({
+      space: '生活',
+      category: '烹饪',
+      isNewCategory: true,
+      type: 'reference',
+      title: '红烧肉食谱',
+      tags: ['美食'],
+      summary: '家常红烧肉做法',
+      fields: {
+        useCase: '周末做饭',
+        ingredients: ['五花肉 500g', '冰糖 20g'],
+        steps: ['焯水', '炒糖色', '小火慢炖']
+      },
+      suggestedNewType: {
+        id: 'recipe',
+        label: '食谱菜谱',
+        description: '食材清单与烹饪步骤',
+        fields: [
+          { key: 'ingredients', label: '食材', kind: 'list' },
+          { key: 'steps', label: '步骤', kind: 'list' }
+        ]
+      }
+    }),
+    ['生活'],
+    false,
+    DEFAULT_KB_ENTRY_TYPES
+  )
+  assert.equal(withSuggestion.type, 'reference')
+  assert.equal(withSuggestion.suggestedNewType?.id, 'recipe')
+  assert.equal(withSuggestion.suggestedNewType?.label, '食谱菜谱')
+  assert.deepEqual(withSuggestion.fields.ingredients, ['五花肉 500g', '冰糖 20g'])
+  assert.deepEqual(withSuggestion.fields.steps, ['焯水', '炒糖色', '小火慢炖'])
+
+  // Malformed or duplicate suggestedNewType is silently dropped without failing classification
+  const malformedDropped = parseClassifyOutput(
+    JSON.stringify({
+      space: '生活',
+      category: '',
+      isNewCategory: false,
+      type: 'knowledge',
+      title: '普通笔记',
+      tags: [],
+      summary: '摘要',
+      fields: { keyPoints: ['要点一'], details: '内容', badField: 'drop' },
+      suggestedNewType: {
+        id: 'knowledge', // already exists!
+        label: '重复类型',
+        fields: [{ key: 'badField', label: '字段', kind: 'text' }]
+      }
+    }),
+    ['生活'],
+    false,
+    DEFAULT_KB_ENTRY_TYPES
+  )
+  assert.equal(malformedDropped.suggestedNewType, undefined)
+  assert.deepEqual(malformedDropped.fields, { keyPoints: ['要点一'], details: '内容' })
+
+  const badFieldsDropped = parseClassifyOutput(
+    JSON.stringify({
+      space: '生活',
+      category: '',
+      isNewCategory: false,
+      type: 'knowledge',
+      title: '普通笔记2',
+      tags: [],
+      summary: '摘要',
+      fields: { details: '内容' },
+      suggestedNewType: {
+        id: 'recipe',
+        label: '食谱',
+        fields: [{ key: '123invalid', label: '坏字段', kind: 'text' }]
+      }
+    }),
+    ['生活'],
+    false,
+    DEFAULT_KB_ENTRY_TYPES
+  )
+  assert.equal(badFieldsDropped.suggestedNewType, undefined)
 })

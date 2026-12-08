@@ -904,3 +904,135 @@ test('50-query Chinese recall@5 benchmark achieves >= 0.85 recall@5 in hybridSea
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('hybridSearch supports browse-mode empty query across space, categoryPrefix, tags, custom type, and unfiltered views', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-browse-'))
+  let store
+  try {
+    store = new KbIndexStore(join(dir, '.kb', 'index.sqlite'))
+    store.open({ embeddingModel: 'bge-base-zh-v1.5', dims: 16, kbId: 'kb-browse' })
+
+    const addDoc = (doc) => {
+      store.upsertDocument({
+        supersedes: [],
+        supersededBy: null,
+        related: [],
+        sourceType: 'file',
+        capturedAt: '2026-12-06T10:00:00Z',
+        aiStatus: 'done',
+        contentHash: `hash-${doc.path}`,
+        mtime: 1000,
+        size: 100,
+        ...doc
+      })
+    }
+
+    addDoc({
+      path: '开发/前端/React/note.md',
+      title: 'React 笔记',
+      space: '开发',
+      category: '前端/React',
+      type: 'knowledge',
+      tags: ['React', '前端'],
+      privacy: 'normal',
+      status: 'active',
+      updatedAt: '2026-12-08T10:00:00Z',
+      chunks: [
+        { ord: 0, heading: '摘要', text: 'React 并发渲染摘要', textHash: 'br-a0', isSummary: true, vector: null },
+        { ord: 1, heading: '正文', text: 'React 详细内容', textHash: 'br-a1', isSummary: false, vector: null }
+      ]
+    })
+
+    addDoc({
+      path: '工作/例会/sync.md',
+      title: '周会纪要',
+      space: '工作',
+      category: '例会',
+      type: 'meeting',
+      tags: ['例会', '排期'],
+      privacy: 'normal',
+      status: 'active',
+      updatedAt: '2026-12-07T10:00:00Z',
+      chunks: [
+        { ord: 0, heading: '参会人', text: '张三、李四', textHash: 'br-b0', isSummary: false, vector: null }
+      ]
+    })
+
+    addDoc({
+      path: '开发/前端工程/vite.md',
+      title: 'Vite 配置',
+      space: '开发',
+      category: '前端工程',
+      type: 'reference',
+      tags: ['前端'],
+      privacy: 'private',
+      status: 'active',
+      updatedAt: '2026-12-06T10:00:00Z',
+      chunks: [
+        { ord: 0, heading: '适用场景', text: '前端工程构建', textHash: 'br-c0', isSummary: false, vector: null }
+      ]
+    })
+
+    const cache = store.loadVectorCache()
+
+    // 1. Unfiltered empty query returns all docs ordered by updatedAt DESC with 1 preview snippet each
+    const allRes = hybridSearch(store, cache, { query: '', queryVector: null, limit: 10 })
+    assert.equal(allRes.mode, 'fts-only')
+    assert.deepEqual(
+      allRes.hits.map((h) => h.path),
+      ['开发/前端/React/note.md', '工作/例会/sync.md', '开发/前端工程/vite.md']
+    )
+    assert.equal(allRes.hits[0].snippets.length, 1)
+    assert.equal(allRes.hits[0].snippets[0].text, 'React 并发渲染摘要')
+    assert.equal(allRes.hits[1].snippets.length, 1)
+    assert.equal(allRes.hits[1].snippets[0].text, '张三、李四')
+
+    // 2. Whitespace-only query with space + categoryPrefix respects "/" boundary
+    const catRes = hybridSearch(store, cache, {
+      query: '   ',
+      queryVector: null,
+      filters: { space: '开发', categoryPrefix: '前端' }
+    })
+    assert.deepEqual(
+      catRes.hits.map((h) => h.path),
+      ['开发/前端/React/note.md']
+    )
+
+    // 3. Filter by tags
+    const tagRes = hybridSearch(store, cache, {
+      query: '',
+      queryVector: null,
+      filters: { tags: ['前端'] }
+    })
+    assert.deepEqual(
+      tagRes.hits.map((h) => h.path),
+      ['开发/前端/React/note.md', '开发/前端工程/vite.md']
+    )
+
+    // 4. Filter by custom entry type
+    const typeRes = hybridSearch(store, cache, {
+      query: '',
+      queryVector: null,
+      filters: { type: 'meeting' }
+    })
+    assert.deepEqual(
+      typeRes.hits.map((h) => h.path),
+      ['工作/例会/sync.md']
+    )
+
+    // 5. Limit and excludePrivate
+    const limitedRes = hybridSearch(store, cache, {
+      query: '',
+      queryVector: null,
+      filters: { excludePrivate: true },
+      limit: 1
+    })
+    assert.deepEqual(
+      limitedRes.hits.map((h) => h.path),
+      ['开发/前端/React/note.md']
+    )
+  } finally {
+    store?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

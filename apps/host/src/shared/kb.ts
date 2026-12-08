@@ -7,7 +7,85 @@ export const DEFAULT_CLIPBOARD_SHORTCUT = 'CommandOrControl+Alt+K'
 export const DEFAULT_SCREENSHOT_SHORTCUT = 'CommandOrControl+Alt+Shift+K'
 
 export const KB_ENTRY_TYPES = ['problem', 'knowledge', 'reference', 'journal', 'idea'] as const
-export type KbEntryType = (typeof KB_ENTRY_TYPES)[number]
+export const KB_ENTRY_TYPE_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/
+export type KbBuiltinEntryType = (typeof KB_ENTRY_TYPES)[number]
+export type KbEntryType = string
+
+export interface KbEntryTypeFieldDef {
+  key: string
+  label: string
+  kind: 'text' | 'list'
+}
+
+export interface KbEntryTypeConfig {
+  id: string
+  label: string
+  description?: string
+  builtin?: boolean
+  fields: KbEntryTypeFieldDef[]
+}
+
+export interface KbSuggestedEntryType {
+  id: string
+  label: string
+  description?: string
+  fields: KbEntryTypeFieldDef[]
+}
+
+export const DEFAULT_KB_ENTRY_TYPES: KbEntryTypeConfig[] = [
+  {
+    id: 'problem',
+    label: '问题解决',
+    description: '排查故障、报错现象、原因与解决方案记录',
+    builtin: true,
+    fields: [
+      { key: 'phenomenon', label: '现象', kind: 'text' },
+      { key: 'environment', label: '环境', kind: 'text' },
+      { key: 'cause', label: '原因', kind: 'text' },
+      { key: 'solution', label: '解决方案', kind: 'text' },
+      { key: 'references', label: '参考', kind: 'list' }
+    ]
+  },
+  {
+    id: 'knowledge',
+    label: '知识笔记',
+    description: '概念梳理、技术要点与结构化知识沉淀',
+    builtin: true,
+    fields: [
+      { key: 'keyPoints', label: '要点', kind: 'list' },
+      { key: 'details', label: '详细内容', kind: 'text' }
+    ]
+  },
+  {
+    id: 'reference',
+    label: '参考资料',
+    description: '命令速查、规范手册与工具参考资料',
+    builtin: true,
+    fields: [{ key: 'useCase', label: '适用场景', kind: 'text' }]
+  },
+  {
+    id: 'journal',
+    label: '日志总结',
+    description: '日记、周报、复盘与阶段性进展总结',
+    builtin: true,
+    fields: [
+      { key: 'date', label: '日期', kind: 'text' },
+      { key: 'items', label: '事项', kind: 'list' },
+      { key: 'reflection', label: '结论或感想', kind: 'text' },
+      { key: 'followUps', label: '待跟进', kind: 'list' }
+    ]
+  },
+  {
+    id: 'idea',
+    label: '想法待办',
+    description: '灵感记录、方案构想与下一步行动清单',
+    builtin: true,
+    fields: [
+      { key: 'content', label: '内容', kind: 'text' },
+      { key: 'nextSteps', label: '下一步', kind: 'list' }
+    ]
+  }
+]
 
 export type KbPrivacy = 'normal' | 'private'
 export type KbEntryStatus = 'active' | 'superseded'
@@ -59,6 +137,7 @@ export interface KbFrontMatter {
 export interface KbConfig {
   rootDir: string
   spaces: KbSpaceConfig[]
+  entryTypes: KbEntryTypeConfig[]
   clipboardShortcut: string
   screenshotShortcut: string
   maxAttachmentBytes: number
@@ -84,6 +163,7 @@ export interface KbClassifyResult {
   tags: string[]
   summary: string
   fields: Record<string, string | string[]>
+  suggestedNewType?: KbSuggestedEntryType
   content?: string
   ai: KbAiMeta
 }
@@ -142,6 +222,8 @@ export interface KbCardPayload {
   summaryFirstLine: string
   spaces: string[]
   categoryTree: Record<string, string[]>
+  entryTypes?: Array<{ id: string; label: string }>
+  suggestedNewType?: KbSuggestedEntryType
   sourceType?: KbSourceType
   sourcePath?: string
   fileIngestMode?: KbFileIngestMode
@@ -158,6 +240,7 @@ export interface KbCardDecision {
   jobId: string
   action: 'save' | 'cancel' | 'open-existing' | 'merge-existing'
   mergeTargetPath?: string
+  adoptSuggestedType?: boolean
   overrides?: {
     title?: string
     space?: string
@@ -307,6 +390,7 @@ export type KbConfigPatch = Partial<
   Pick<
     KbConfig,
     | 'spaces'
+    | 'entryTypes'
     | 'clipboardShortcut'
     | 'screenshotShortcut'
     | 'maxAttachmentBytes'
@@ -734,4 +818,66 @@ export interface KbDirectoryBatchIngestResult {
   skipped: number
   failed: number
   items: KbDirectoryBatchIngestItemResult[]
+}
+
+// ============================================================================
+// Taxonomy Browse & Organize (Spaces / Categories / Tags / Entry Types)
+// ============================================================================
+
+export interface KbCategoryTreeNode {
+  name: string
+  path: string
+  directCount: number
+  totalCount: number
+  children: KbCategoryTreeNode[]
+}
+
+export interface KbSpaceTreeNode {
+  name: string
+  defaultPrivacy: KbPrivacy
+  isInbox?: boolean
+  directCount: number
+  totalCount: number
+  categories: KbCategoryTreeNode[]
+}
+
+export interface KbTagStat {
+  tag: string
+  count: number
+}
+
+export interface KbTypeStat {
+  id: string
+  label: string
+  builtin: boolean
+  count: number
+}
+
+export interface KbTaxonomyResponse {
+  totalDocs: number
+  spaces: KbSpaceTreeNode[]
+  tags: KbTagStat[]
+  types: KbTypeStat[]
+}
+
+export interface KbRenameCategoryRequest {
+  space: string
+  fromCategory: string
+  toCategory: string
+}
+
+export interface KbCategoryOrganizeResult {
+  movedCount: number
+  updatedRefCount: number
+  items: Array<{ oldPath: string; newPath: string }>
+}
+
+export interface KbRenameTagRequest {
+  fromTag: string
+  toTag: string
+}
+
+export interface KbTagOrganizeResult {
+  updatedCount: number
+  updatedPaths: string[]
 }

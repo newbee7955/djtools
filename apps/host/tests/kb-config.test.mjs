@@ -9,7 +9,7 @@ import {
   DEFAULT_SCREENSHOT_SHORTCUT,
   DEFAULT_MAX_ATTACHMENT_BYTES
 } from '../src/shared/kb.ts'
-import { KbConfigStore, initKbDirectory, validateSpaces } from '../src/main/kb/kb-config.ts'
+import { KbConfigStore, initKbDirectory, validateEntryTypes, validateSpaces } from '../src/main/kb/kb-config.ts'
 import { collectPendingEntries } from '../src/main/kb/pending-entries.ts'
 
 test('initKbDirectory creates spaces, inbox, assets, .kb subdirs, kb.json, and .gitignore entry', async () => {
@@ -251,6 +251,113 @@ test('collectPendingEntries scans only 收件箱/ plus SQLite-reported pending p
     assert.deepEqual(
       combined.map((e) => e.relativePath).sort(),
       [`${KB_RESERVED_INBOX_SPACE}/inbox-note.md`, '开发/vault-pending.md'].sort()
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('validateEntryTypes and KbConfigStore persist custom entry types, backup/merge/overwrite, and enforce fallback knowledge', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-types-'))
+  try {
+    const meetingType = {
+      id: 'meeting',
+      label: '会议纪要',
+      description: '项目例会与评审纪要',
+      fields: [
+        { key: 'attendees', label: '参会人', kind: 'list' },
+        { key: 'topics', label: '议题', kind: 'list' },
+        { key: 'decisions', label: '结论', kind: 'text' },
+        { key: 'todos', label: '待办', kind: 'list' }
+      ]
+    }
+
+    // Ensures fallback knowledge is always retained and built-ins are marked builtin: true
+    const validatedSingle = validateEntryTypes([meetingType])
+    assert.equal(validatedSingle.length, 2)
+    assert.equal(validatedSingle[0].id, 'meeting')
+    assert.equal(validatedSingle[0].builtin, false)
+    assert.equal(validatedSingle[1].id, 'knowledge')
+    assert.equal(validatedSingle[1].builtin, true)
+
+    // Validation rejections
+    assert.throws(() => validateEntryTypes([]), /至少需要保留一个条目类型/)
+    assert.throws(
+      () => validateEntryTypes([{ id: 'Invalid ID!', label: '错', fields: [{ key: 'a', label: 'A', kind: 'text' }] }]),
+      /ID 无效/
+    )
+    assert.throws(
+      () => validateEntryTypes([meetingType, meetingType]),
+      /ID 重复/
+    )
+    assert.throws(
+      () => validateEntryTypes([{ id: 'book', label: '读书', fields: [] }]),
+      /1 到 8 个字段/
+    )
+    assert.throws(
+      () =>
+        validateEntryTypes([
+          {
+            id: 'book',
+            label: '读书',
+            fields: [
+              { key: 'notes', label: '笔记', kind: 'text' },
+              { key: 'notes', label: '重复', kind: 'list' }
+            ]
+          }
+        ]),
+      /字段 key 重复/
+    )
+    assert.throws(
+      () =>
+        validateEntryTypes([
+          {
+            id: 'book',
+            label: '读书',
+            fields: [{ key: 'notes', label: '笔记', kind: 'bad-kind' }]
+          }
+        ]),
+      /字段「notes」类型无效/
+    )
+
+    const configPath = join(dir, 'kb-config.json')
+    const defaultRoot = join(dir, 'kb')
+    const store = new KbConfigStore({ configPath, defaultRootDir: defaultRoot })
+    await store.init()
+    assert.equal(store.getConfig().entryTypes.length, 5)
+    assert.ok(store.getConfig().entryTypes.every((t) => t.builtin === true))
+
+    const updated = await store.updateConfig({
+      entryTypes: [...store.getConfig().entryTypes, meetingType]
+    })
+    assert.equal(updated.entryTypes.length, 6)
+    assert.equal(updated.entryTypes[5].id, 'meeting')
+
+    // Reload from disk preserves custom types
+    const reloaded = new KbConfigStore({ configPath, defaultRootDir: defaultRoot })
+    await reloaded.init()
+    assert.equal(reloaded.getConfig().entryTypes.length, 6)
+    assert.equal(reloaded.getConfig().entryTypes.find((t) => t.id === 'meeting')?.label, '会议纪要')
+
+    // Export + merge/overwrite backup import
+    const exported = reloaded.exportForBackup()
+    assert.equal(exported.entryTypes?.length, 6)
+
+    const bookType = {
+      id: 'book_note',
+      label: '读书笔记',
+      fields: [{ key: 'takeaways', label: '核心收获', kind: 'list' }]
+    }
+    const merged = await reloaded.importFromBackup({ entryTypes: [bookType] }, 'merge')
+    assert.ok(merged.entryTypes.some((t) => t.id === 'meeting'))
+    assert.ok(merged.entryTypes.some((t) => t.id === 'book_note'))
+    assert.ok(merged.entryTypes.some((t) => t.id === 'knowledge'))
+
+    // Overwrite mode replaces with incoming while ensuring fallback `knowledge` still exists
+    const overwritten = await reloaded.importFromBackup({ entryTypes: [bookType] }, 'overwrite')
+    assert.deepEqual(
+      overwritten.entryTypes.map((t) => t.id),
+      ['book_note', 'knowledge']
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
