@@ -330,6 +330,13 @@ export class KbIndexCoordinator {
     return this.started ? this.store.listAllDocuments() : []
   }
 
+  /** Fetch documents by KB-relative paths without full table scan. */
+  public getDocumentsByPaths(paths: string[]): KbDocumentRecord[] {
+    if (!this.started || !Array.isArray(paths) || paths.length === 0) return []
+    const map = this.store.getDocumentsByPaths(paths)
+    return [...map.values()]
+  }
+
   /** Fetch specific chunks by `(docId, ords)` pairs for RAG context expansion. */
   public getChunksByDocOrds(
     pairs: ReadonlyArray<{ docId: number; ords: ReadonlyArray<number> }>,

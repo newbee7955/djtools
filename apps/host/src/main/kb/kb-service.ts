@@ -1169,7 +1169,12 @@ export class KbService {
     const needsSupersededTitles = response.hits.some((h) => Boolean(h.supersededBy))
     let docByPath: Map<string, { title: string; privacy: KbPrivacy }> | null = null
     if (needsSupersededTitles) {
-      const docs = await client.listDocuments().catch(() => [])
+      const targetPaths = [
+        ...new Set(
+          response.hits.map((h) => h.supersededBy).filter((p): p is string => typeof p === 'string' && p.trim())
+        ),
+      ].slice(0, 100)
+      const docs = await client.getDocumentsByPaths(targetPaths).catch(() => [])
       docByPath = new Map(
         docs.map((doc) => [normalizeRelEntryPath(doc.path), { title: doc.title, privacy: doc.privacy }])
       )

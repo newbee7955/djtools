@@ -121,6 +121,11 @@ export class KbWorkerClient {
     return this.core.listDocuments()
   }
 
+  /** Fetch documents by paths without full table scan. */
+  public getDocumentsByPaths(paths: string[]): Promise<KbDocumentRecord[]> {
+    return this.core.getDocumentsByPaths(paths)
+  }
+
   /** Reload embedding model configuration inside `kb-worker`. */
   public reloadModel(params?: KbReloadModelParams): Promise<void> {
     return this.core.reloadModel(params)

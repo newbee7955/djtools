@@ -388,6 +388,26 @@ export class KbIndexStore {
     return result
   }
 
+  /** Fetch multiple document records keyed by their KB-relative paths (batched <= 500 per query). */
+  public getDocumentsByPaths(docPaths: string[]): Map<string, KbDocumentRecord> {
+    const result = new Map<string, KbDocumentRecord>();
+    if (docPaths.length === 0) return result;
+    const db = this.requireDb();
+    const unique = [...new Set(docPaths.filter((p) => typeof p === 'string' && p))];
+    for (let i = 0; i < unique.length; i += SQLITE_IN_BATCH_SIZE) {
+      const batch = unique.slice(i, i + SQLITE_IN_BATCH_SIZE);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT * FROM documents WHERE path IN (${placeholders})`)
+        .all(...batch) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const doc = mapDocumentRow(row);
+        result.set(doc.path, doc);
+      }
+    }
+    return result;
+  }
+
   /** List lightweight file stamps for all indexed documents. */
   public listDocumentStamps(): KbDocumentStamp[] {
     const db = this.requireDb()
@@ -425,6 +445,40 @@ export class KbIndexStore {
       Record<string, unknown>
     >
     return rows.map(mapDocumentRow)
+  }
+
+  /** SQL-prefilter document IDs by space/type/privacy/sourceType to avoid full table deserialization. */
+  public filterDocumentIds(filters: {
+    space?: string
+    type?: string
+    privacy?: string
+    excludePrivate?: boolean
+    sourceType?: string
+  }): Set<number> {
+    const db = this.requireDb()
+    const clauses: string[] = []
+    const params: unknown[] = []
+    if (filters.space) {
+      clauses.push('space = ?')
+      params.push(filters.space)
+    }
+    if (filters.type) {
+      clauses.push('type = ?')
+      params.push(filters.type)
+    }
+    if (filters.excludePrivate) {
+      clauses.push("privacy != 'private'")
+    } else if (filters.privacy) {
+      clauses.push('privacy = ?')
+      params.push(filters.privacy)
+    }
+    if (filters.sourceType) {
+      clauses.push('source_type = ?')
+      params.push(filters.sourceType)
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = db.prepare(`SELECT id FROM documents ${where}`).all(...params) as Array<{ id: number }>
+    return new Set(rows.map((r) => Number(r.id)))
   }
 
   /** List relative paths of documents that currently have at least one chunk missing a vector. */

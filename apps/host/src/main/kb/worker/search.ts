@@ -297,11 +297,32 @@ export function hybridSearch(
 
   let allowedDocIds: Set<number> | undefined
   if (hasActiveFilters(filters)) {
-    const allDocs = store.listAllDocuments()
-    allowedDocIds = new Set<number>()
-    for (const doc of allDocs) {
-      if (matchesFilters(doc, filters)) {
-        allowedDocIds.add(doc.id)
+    // SQL prefilter on space/type/privacy/sourceType to avoid full deserialization,
+    // then precise in-memory check for categoryPrefix/tags/dates.
+    const prefiltered = store.filterDocumentIds({
+      ...(filters?.space ? { space: filters.space } : {}),
+      ...(filters?.type ? { type: filters.type } : {}),
+      ...(filters?.privacy ? { privacy: filters.privacy } : {}),
+      ...(filters?.excludePrivate ? { excludePrivate: true } : {}),
+      ...(filters?.sourceType ? { sourceType: filters.sourceType } : {}),
+    })
+    if (prefiltered.size === 0) {
+      return { mode, hits: [], tookMs: performance.now() - start }
+    }
+    const needsPrecise =
+      Boolean(filters?.categoryPrefix) ||
+      Boolean(filters?.tags && filters.tags.length > 0) ||
+      Boolean(filters?.dateFrom?.trim()) ||
+      Boolean(filters?.dateTo?.trim())
+    if (!needsPrecise) {
+      allowedDocIds = prefiltered
+    } else {
+      const docs = store.getDocumentsByIds([...prefiltered])
+      allowedDocIds = new Set<number>()
+      for (const doc of docs.values()) {
+        if (matchesFilters(doc, filters)) {
+          allowedDocIds.add(doc.id)
+        }
       }
     }
     if (allowedDocIds.size === 0) {
