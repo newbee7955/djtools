@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import type {
+  KbEntryTypeConfig,
   KbJobRecord,
   KbPendingEntry,
   KbRemapRootSelectionResult,
@@ -11,12 +12,12 @@ import type {
   KbSourceSyncResult
 } from '@doujiao/plugin-sdk'
 import {
-  ENTRY_TYPE_LABELS,
   JOB_STATE_META,
   SOURCE_SYNC_STATE_META,
   SOURCE_TYPE_LABELS,
   formatBytes,
   formatDateTime,
+  getEntryTypeLabel,
   isJobUndoable
 } from '../utils/format'
 
@@ -25,6 +26,7 @@ type SourceFilterStatus = 'all' | 'modified' | 'missing' | 'synced'
 const INITIAL_VISIBLE_SOURCES = 50
 
 interface RecordsTabProps {
+  entryTypes?: KbEntryTypeConfig[]
   pendingEntries: KbPendingEntry[]
   jobs: KbJobRecord[]
   sourceStatuses: KbSourceEntryStatus[]
@@ -46,6 +48,7 @@ interface RecordsTabProps {
 }
 
 export function RecordsTab({
+  entryTypes,
   pendingEntries,
   jobs,
   sourceStatuses,
@@ -792,7 +795,7 @@ export function RecordsTab({
                           {entry.aiStatus === 'pending' ? 'ai: pending' : entry.space}
                         </span>
                         <span className="kb-badge kb-badge-info">
-                          {ENTRY_TYPE_LABELS[entry.type] || entry.type}
+                          {getEntryTypeLabel(entry.type, entryTypes)}
                         </span>
                         <span className="kb-badge kb-badge-muted">
                           {SOURCE_TYPE_LABELS[entry.sourceType] || entry.sourceType}

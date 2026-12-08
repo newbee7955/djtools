@@ -1,6 +1,7 @@
 import type {
   KbChatTokenUsage,
   KbEntryType,
+  KbEntryTypeConfig,
   KbJobRecord,
   KbJobState,
   KbSourceSyncState,
@@ -24,6 +25,23 @@ export const ENTRY_TYPE_LABELS: Record<KbEntryType, string> = {
   reference: '参考资料',
   journal: '日记复盘',
   idea: '灵感想法'
+}
+
+export function getEntryTypeLabel(typeId: string, entryTypes?: KbEntryTypeConfig[]): string {
+  if (entryTypes && entryTypes.length > 0) {
+    const matched = entryTypes.find((t) => t.id === typeId)
+    if (matched?.label) return matched.label
+  }
+  return ENTRY_TYPE_LABELS[typeId] ?? typeId
+}
+
+export function getEntryTypeOptions(
+  entryTypes?: KbEntryTypeConfig[]
+): Array<{ id: string; label: string }> {
+  if (entryTypes && entryTypes.length > 0) {
+    return entryTypes.map((t) => ({ id: t.id, label: t.label }))
+  }
+  return Object.entries(ENTRY_TYPE_LABELS).map(([id, label]) => ({ id, label }))
 }
 
 export const SOURCE_TYPE_LABELS: Record<KbSourceType, string> = {

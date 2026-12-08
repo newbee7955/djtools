@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KbCancelAskResult,
+  KbCategoryOrganizeResult,
   KbChatScope,
   KbChatSession,
   KbEntryType,
+  KbEntryTypeConfig,
   KbPrivacy,
   KbPromoteSummaryInput,
   KbRagStreamEvent,
+  KbRenameCategoryRequest,
+  KbRenameTagRequest,
   KbSearchFilters,
   KbSearchHit,
   KbSearchResponse,
@@ -15,22 +19,30 @@ import type {
   KbStatusResponse,
   KbSummarizeSearchRequest,
   KbSummarizeSearchResult,
-  KbSupersedeResult
+  KbSupersedeResult,
+  KbTagOrganizeResult,
+  KbTaxonomyResponse
 } from '@doujiao/plugin-sdk'
 import {
-  ENTRY_TYPE_LABELS,
   SOURCE_TYPE_LABELS,
   extractEntryDisplayTitle,
   extractHighlightTerms,
   formatShortDate,
-  generateRequestId
+  generateRequestId,
+  getEntryTypeLabel,
+  getEntryTypeOptions
 } from '../utils/format'
 import { SafeMarkdown } from '../utils/safe-markdown'
 import { RagMessageExtras } from './RagMessageExtras'
+import { TaxonomySidebar } from './TaxonomySidebar'
+
+const BROWSE_LIMIT = 50
+const SEARCH_LIMIT = 20
 
 interface SearchTabProps {
   status: KbStatusResponse | null
-  onSearch: (query: string, filters?: KbSearchFilters) => Promise<KbSearchResponse>
+  taxonomy: KbTaxonomyResponse | null
+  onSearch: (query: string, filters?: KbSearchFilters, limit?: number) => Promise<KbSearchResponse>
   onOpenEntry: (relativePath: string, heading?: string) => Promise<void>
   onGoSettings: () => void
   onViewEvolution: (relativePath: string) => void
@@ -42,10 +54,19 @@ interface SearchTabProps {
   onRevealSourceFile: (relativePath: string) => Promise<void>
   onSyncSourceEntry: (relativePath: string) => Promise<KbSourceSyncResult>
   onMarkSuperseded: (oldPath: string, newPath: string) => Promise<KbSupersedeResult>
+  onRenameCategory: (req: KbRenameCategoryRequest) => Promise<KbCategoryOrganizeResult>
+  onRenameTag: (req: KbRenameTagRequest) => Promise<KbTagOrganizeResult>
   subscribeRagEvent: (listener: (event: KbRagStreamEvent) => void) => () => void
 }
 
 type PrivacyFilterValue = '' | 'normal' | 'private' | 'excludePrivate'
+
+function parseTagsInput(raw: string): string[] {
+  return raw
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+}
 
 function HighlightText({ text, terms }: { text: string; terms: string[] }) {
   if (!text || terms.length === 0) return <>{text}</>
@@ -72,6 +93,7 @@ function HighlightText({ text, terms }: { text: string; terms: string[] }) {
 
 export function SearchTab({
   status,
+  taxonomy,
   onSearch,
   onOpenEntry,
   onGoSettings,
@@ -84,8 +106,14 @@ export function SearchTab({
   onRevealSourceFile,
   onSyncSourceEntry,
   onMarkSuperseded,
+  onRenameCategory,
+  onRenameTag,
   subscribeRagEvent
 }: SearchTabProps) {
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [browseAll, setBrowseAll] = useState(false)
+  const [refreshTick, setRefreshTick] = useState(0)
+
   const [query, setQuery] = useState('')
   const [space, setSpace] = useState('')
   const [categoryPrefix, setCategoryPrefix] = useState('')
@@ -99,6 +127,7 @@ export function SearchTab({
   const [response, setResponse] = useState<KbSearchResponse | null>(null)
   const [lastSearchedQuery, setLastSearchedQuery] = useState('')
   const [lastSearchedFilters, setLastSearchedFilters] = useState<KbSearchFilters | undefined>(undefined)
+  const [lastWasBrowse, setLastWasBrowse] = useState(false)
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
@@ -118,7 +147,13 @@ export function SearchTab({
 
   const latestSeqRef = useRef(0)
   const debounceRef = useRef<number | null>(null)
+  const immediateSearchRef = useRef(false)
   const activeSummaryReqRef = useRef<string | null>(null)
+
+  const entryTypes = status?.config.entryTypes
+  const entryTypeOptions = useMemo(() => getEntryTypeOptions(entryTypes), [entryTypes])
+
+  const parsedTags = useMemo(() => parseTagsInput(tagsInput), [tagsInput])
 
   const clearDebounce = useCallback(() => {
     if (debounceRef.current !== null) {
@@ -151,10 +186,6 @@ export function SearchTab({
     if (categoryPrefix.trim()) filters.categoryPrefix = categoryPrefix.trim()
     if (entryType) filters.type = entryType
     if (sourceType) filters.sourceType = sourceType
-    const parsedTags = tagsInput
-      .split(/[,，]/)
-      .map((t) => t.trim())
-      .filter(Boolean)
     if (parsedTags.length > 0) filters.tags = parsedTags
     if (privacyMode === 'normal' || privacyMode === 'private') {
       filters.privacy = privacyMode as KbPrivacy
@@ -164,16 +195,18 @@ export function SearchTab({
     if (dateFrom) filters.dateFrom = dateFrom
     if (dateTo) filters.dateTo = dateTo
     return Object.keys(filters).length > 0 ? filters : undefined
-  }, [space, categoryPrefix, entryType, sourceType, tagsInput, privacyMode, dateFrom, dateTo])
+  }, [space, categoryPrefix, entryType, sourceType, parsedTags, privacyMode, dateFrom, dateTo])
 
   const executeSearch = useCallback(
-    async (rawQuery: string, filters?: KbSearchFilters) => {
+    async (rawQuery: string, filters?: KbSearchFilters, allowBrowseAll = false) => {
       const trimmed = rawQuery.trim()
-      if (!trimmed) {
+      const isBrowse = !trimmed && (Boolean(filters) || allowBrowseAll)
+      if (!trimmed && !isBrowse) {
         latestSeqRef.current += 1
         setResponse(null)
         setLastSearchedQuery('')
         setLastSearchedFilters(undefined)
+        setLastWasBrowse(false)
         setSearchError(null)
         setSearching(false)
         return
@@ -183,11 +216,12 @@ export function SearchTab({
       setSearching(true)
       setSearchError(null)
       try {
-        const res = await onSearch(trimmed, filters)
+        const res = await onSearch(trimmed, filters, isBrowse ? BROWSE_LIMIT : SEARCH_LIMIT)
         if (latestSeqRef.current === seq) {
           setResponse(res)
           setLastSearchedQuery(trimmed)
           setLastSearchedFilters(filters)
+          setLastWasBrowse(isBrowse)
         }
       } catch (err) {
         if (latestSeqRef.current === seq) {
@@ -204,22 +238,33 @@ export function SearchTab({
 
   useEffect(() => {
     clearDebounce()
-    if (!query.trim()) {
+    const trimmed = query.trim()
+    const shouldBrowse = !trimmed && (Boolean(activeFilters) || browseAll)
+    if (!trimmed && !shouldBrowse) {
+      immediateSearchRef.current = false
       latestSeqRef.current += 1
       setResponse(null)
       setLastSearchedQuery('')
       setLastSearchedFilters(undefined)
+      setLastWasBrowse(false)
       setSearchError(null)
+      return
+    }
+    if (immediateSearchRef.current) {
+      immediateSearchRef.current = false
+      void executeSearch(query, activeFilters, browseAll)
       return
     }
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null
-      void executeSearch(query, activeFilters)
-    }, 280)
+      void executeSearch(query, activeFilters, browseAll)
+    }, trimmed ? 280 : 180)
     return () => clearDebounce()
-  }, [query, activeFilters, executeSearch, clearDebounce])
+  }, [query, activeFilters, browseAll, refreshTick, executeSearch, clearDebounce])
 
-  const handleResetFilters = () => {
+  const handleResetFilters = useCallback(() => {
+    immediateSearchRef.current = true
+    setBrowseAll(false)
     setSpace('')
     setCategoryPrefix('')
     setEntryType('')
@@ -228,7 +273,143 @@ export function SearchTab({
     setPrivacyMode('')
     setDateFrom('')
     setDateTo('')
-  }
+  }, [])
+
+  const handleBrowseAll = useCallback(() => {
+    immediateSearchRef.current = true
+    setQuery('')
+    setSpace('')
+    setCategoryPrefix('')
+    setEntryType('')
+    setSourceType('')
+    setTagsInput('')
+    setPrivacyMode('')
+    setDateFrom('')
+    setDateTo('')
+    setBrowseAll(true)
+    setRefreshTick((t) => t + 1)
+  }, [])
+
+  const handleSelectSpace = useCallback((nextSpace: string) => {
+    immediateSearchRef.current = true
+    setBrowseAll(false)
+    setSpace(nextSpace)
+    setCategoryPrefix('')
+    setRefreshTick((t) => t + 1)
+  }, [])
+
+  const handleSelectCategory = useCallback((nextSpace: string, categoryPath: string) => {
+    immediateSearchRef.current = true
+    setBrowseAll(false)
+    setSpace(nextSpace)
+    setCategoryPrefix(categoryPath)
+    setRefreshTick((t) => t + 1)
+  }, [])
+
+  const handleToggleEntryType = useCallback((typeId: string) => {
+    immediateSearchRef.current = true
+    setEntryType((prev) => (prev === typeId ? '' : typeId))
+  }, [])
+
+  const handleToggleTag = useCallback((tag: string) => {
+    immediateSearchRef.current = true
+    setTagsInput((prev) => {
+      const existing = parseTagsInput(prev)
+      const lower = tag.toLowerCase()
+      const idx = existing.findIndex((t) => t.toLowerCase() === lower)
+      if (idx >= 0) {
+        return existing.filter((_, i) => i !== idx).join(', ')
+      }
+      return [...existing, tag].join(', ')
+    })
+  }, [])
+
+  const handleRenameCategoryWithSync = useCallback(
+    async (req: KbRenameCategoryRequest) => {
+      const res = await onRenameCategory(req)
+      if (space === req.space && categoryPrefix.trim()) {
+        const cur = categoryPrefix.trim()
+        const from = req.fromCategory
+        const to = req.toCategory.trim()
+        if (cur === from) {
+          setCategoryPrefix(to)
+        } else if (cur.startsWith(`${from}/`)) {
+          const suffix = cur.slice(from.length + 1)
+          setCategoryPrefix(to ? `${to}/${suffix}` : suffix)
+        }
+      }
+      if (query.trim() || activeFilters || browseAll) {
+        immediateSearchRef.current = true
+        setRefreshTick((t) => t + 1)
+      }
+      return res
+    },
+    [onRenameCategory, space, categoryPrefix, query, activeFilters, browseAll]
+  )
+
+  const handleRenameTagWithSync = useCallback(
+    async (req: KbRenameTagRequest) => {
+      const res = await onRenameTag(req)
+      const currentTags = parseTagsInput(tagsInput)
+      const fromLower = req.fromTag.toLowerCase()
+      if (currentTags.some((t) => t.toLowerCase() === fromLower)) {
+        const toTrimmed = req.toTag.trim()
+        const nextTags: string[] = []
+        const seen = new Set<string>()
+        for (const t of currentTags) {
+          const mapped = t.toLowerCase() === fromLower ? toTrimmed : t
+          if (!mapped) continue
+          const key = mapped.toLowerCase()
+          if (!seen.has(key)) {
+            seen.add(key)
+            nextTags.push(mapped)
+          }
+        }
+        setTagsInput(nextTags.join(', '))
+      }
+      if (query.trim() || activeFilters || browseAll) {
+        immediateSearchRef.current = true
+        setRefreshTick((t) => t + 1)
+      }
+      return res
+    },
+    [onRenameTag, tagsInput, query, activeFilters, browseAll]
+  )
+
+  const browseBreadcrumbLabel = useMemo(() => {
+    const parts: string[] = []
+    if (space && categoryPrefix.trim()) {
+      const catParts = categoryPrefix
+        .trim()
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      parts.push([space, ...catParts].join(' / '))
+    } else if (space) {
+      parts.push(space)
+    } else if (categoryPrefix.trim()) {
+      parts.push(`分类：${categoryPrefix.trim()}`)
+    }
+    if (entryType) {
+      parts.push(`类型：${getEntryTypeLabel(entryType, entryTypes)}`)
+    }
+    if (sourceType) {
+      parts.push(`来源：${SOURCE_TYPE_LABELS[sourceType] || sourceType}`)
+    }
+    if (parsedTags.length > 0) {
+      parts.push(`标签：${parsedTags.map((t) => `#${t}`).join('、')}`)
+    }
+    if (privacyMode === 'normal') parts.push('仅普通')
+    else if (privacyMode === 'private') parts.push('仅私密')
+    else if (privacyMode === 'excludePrivate') parts.push('排除私密')
+    if (dateFrom || dateTo) {
+      parts.push(`日期：${dateFrom || '不限'} ~ ${dateTo || '不限'}`)
+    }
+    if (parts.length === 0 && browseAll) {
+      return '全部条目'
+    }
+    return parts.join(' · ')
+  }, [space, categoryPrefix, entryType, entryTypes, sourceType, parsedTags, privacyMode, dateFrom, dateTo, browseAll])
 
   const nonPrivateHits = useMemo(() => {
     if (!response) return []
@@ -251,8 +432,10 @@ export function SearchTab({
     }
 
     const reqId = generateRequestId('sum')
-    const effectiveQuery = (lastSearchedQuery || query).trim()
-    const effectiveFilters = lastSearchedQuery ? lastSearchedFilters : activeFilters
+    const effectiveQuery =
+      (lastSearchedQuery || query).trim() ||
+      (browseBreadcrumbLabel ? `总结「${browseBreadcrumbLabel}」下的知识库条目` : '总结当前知识库条目')
+    const effectiveFilters = lastSearchedQuery || lastWasBrowse ? lastSearchedFilters : activeFilters
     const nextScope: KbChatScope | undefined =
       effectiveFilters?.space || effectiveFilters?.categoryPrefix
         ? {
@@ -356,8 +539,8 @@ export function SearchTab({
     try {
       await onSyncSourceEntry(relativePath)
       const q = lastSearchedQuery || query.trim()
-      if (q) {
-        await executeSearch(q, lastSearchedQuery ? lastSearchedFilters : activeFilters)
+      if (q || lastWasBrowse) {
+        await executeSearch(q, lastSearchedQuery || lastWasBrowse ? lastSearchedFilters : activeFilters, browseAll)
       }
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : String(err))
@@ -369,8 +552,9 @@ export function SearchTab({
   const highlightTerms = useMemo(() => extractHighlightTerms(query), [query])
   const spaceOptions = useMemo(() => {
     const configured = status?.config.spaces.map((s) => s.name) ?? []
-    return Array.from(new Set([...configured, '收件箱']))
-  }, [status])
+    const fromTax = taxonomy?.spaces.map((s) => s.name) ?? []
+    return Array.from(new Set([...configured, ...fromTax, '收件箱']))
+  }, [status, taxonomy])
 
   const showFtsDegradationNotice = Boolean(status && !status.index.modelReady)
   const isRemoteMode = status?.embeddingMode === 'remote'
@@ -381,328 +565,411 @@ export function SearchTab({
     : '本地向量模型 bge-base-zh-v1.5 尚未就绪，暂不支持语义召回，关键词检索仍可正常使用。'
   const ftsBannerActionLabel = isRemoteMode ? '前往设置检查模型配置' : '前往设置下载 bge-base-zh-v1.5'
   const hasAnyFilter = Boolean(activeFilters)
+  const showBrowseBreadcrumb = Boolean(response && (lastWasBrowse || hasAnyFilter) && browseBreadcrumbLabel)
 
   return (
-    <div>
-      {/* FTS-only 降级提示 */}
-      {showFtsDegradationNotice && (
-        <div className="kb-banner kb-banner-warn">
-          <div>
-            <strong>当前处于纯中文全文检索模式（FTS-only）：</strong>
-            {ftsBannerBody}
-          </div>
-          <button className="kb-btn kb-btn-sm kb-btn-warn" onClick={onGoSettings}>
-            {ftsBannerActionLabel}
-          </button>
-        </div>
+    <div className={`kb-search-layout ${sidebarOpen ? 'sidebar-open' : ''}`}>
+      {sidebarOpen && (
+        <TaxonomySidebar
+          taxonomy={taxonomy}
+          selectedSpace={space}
+          selectedCategoryPrefix={categoryPrefix}
+          selectedEntryType={entryType}
+          selectedTags={parsedTags}
+          browsingAll={browseAll}
+          onBrowseAll={handleBrowseAll}
+          onSelectSpace={handleSelectSpace}
+          onSelectCategory={handleSelectCategory}
+          onToggleEntryType={handleToggleEntryType}
+          onToggleTag={handleToggleTag}
+          onRenameCategory={handleRenameCategoryWithSync}
+          onRenameTag={handleRenameTagWithSync}
+        />
       )}
 
-      {/* 搜索栏与过滤条件 */}
-      <div className="kb-card">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            type="text"
-            className="kb-input flex-1 min-w-[240px]"
-            placeholder="输入问题或关键词搜索知识库（按 Enter 或自动检索）…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                clearDebounce()
-                void executeSearch(query, activeFilters)
-              }
-            }}
-          />
-          {query && (
-            <button
-              className="kb-btn"
-              onClick={() => {
-                clearDebounce()
-                setQuery('')
-                setResponse(null)
-                setLastSearchedQuery('')
-                setLastSearchedFilters(undefined)
-              }}
-            >
-              清空
+      <div className="kb-search-main">
+        {/* FTS-only 降级提示 */}
+        {showFtsDegradationNotice && (
+          <div className="kb-banner kb-banner-warn">
+            <div>
+              <strong>当前处于纯中文全文检索模式（FTS-only）：</strong>
+              {ftsBannerBody}
+            </div>
+            <button className="kb-btn kb-btn-sm kb-btn-warn" onClick={onGoSettings}>
+              {ftsBannerActionLabel}
             </button>
-          )}
-          <button
-            className="kb-btn kb-btn-primary"
-            disabled={!query.trim() || searching}
-            onClick={() => {
-              clearDebounce()
-              void executeSearch(query, activeFilters)
-            }}
-          >
-            {searching ? '检索中…' : '搜索'}
-          </button>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <select className="kb-select" value={space} onChange={(e) => setSpace(e.target.value)}>
-            <option value="">全部空间</option>
-            {spaceOptions.map((sp) => (
-              <option key={sp} value={sp}>
-                {sp}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="text"
-            className="kb-input w-36"
-            placeholder="分类前缀（如 前端/React）"
-            value={categoryPrefix}
-            onChange={(e) => setCategoryPrefix(e.target.value)}
-          />
-
-          <select
-            className="kb-select"
-            value={entryType}
-            onChange={(e) => setEntryType(e.target.value as '' | KbEntryType)}
-          >
-            <option value="">全部类型</option>
-            {(Object.keys(ENTRY_TYPE_LABELS) as KbEntryType[]).map((t) => (
-              <option key={t} value={t}>
-                {ENTRY_TYPE_LABELS[t]}
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="kb-select"
-            value={sourceType}
-            onChange={(e) => setSourceType(e.target.value as '' | KbSourceType)}
-          >
-            <option value="">全部来源</option>
-            {(Object.keys(SOURCE_TYPE_LABELS) as KbSourceType[]).map((st) => (
-              <option key={st} value={st}>
-                {SOURCE_TYPE_LABELS[st]}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="text"
-            className="kb-input w-36"
-            placeholder="标签（逗号分隔）"
-            value={tagsInput}
-            onChange={(e) => setTagsInput(e.target.value)}
-          />
-
-          <select
-            className="kb-select"
-            value={privacyMode}
-            onChange={(e) => setPrivacyMode(e.target.value as PrivacyFilterValue)}
-          >
-            <option value="">全部隐私</option>
-            <option value="normal">仅普通</option>
-            <option value="private">仅私密</option>
-            <option value="excludePrivate">排除私密</option>
-          </select>
-
-          <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-            <span>日期</span>
-            <input
-              type="date"
-              className="kb-input"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              title="开始日期"
-            />
-            <span>~</span>
-            <input
-              type="date"
-              className="kb-input"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              title="结束日期"
-            />
           </div>
+        )}
 
-          {hasAnyFilter && (
-            <button className="kb-btn kb-btn-sm" onClick={handleResetFilters}>
-              重置筛选
-            </button>
-          )}
-        </div>
-      </div>
-
-      {searchError && (
-        <div className="kb-banner kb-banner-error">
-          <span>搜索失败：{searchError}</span>
-        </div>
-      )}
-
-      {syncError && (
-        <div className="kb-banner kb-banner-error">
-          <span>同步源文件失败：{syncError}</span>
-          <button type="button" className="kb-btn kb-btn-sm" onClick={() => setSyncError(null)}>
-            关闭
-          </button>
-        </div>
-      )}
-
-      {/* 结果统计栏 + AI 总结入口 */}
-      {response && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span>共找到 {response.hits.length} 条匹配条目</span>
-            <span className={`kb-badge ${response.mode === 'hybrid' ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
-              {response.mode === 'hybrid' ? '混合语义检索' : '纯全文检索'}
-            </span>
-            <span>耗时 {response.tookMs.toFixed(1)} ms</span>
-          </div>
-
-          {response.hits.length > 0 && (
+        {/* 搜索栏与过滤条件 */}
+        <div className="kb-card">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              className="kb-btn kb-btn-sm kb-btn-primary"
-              disabled={Boolean(aiSummaryDisabledReason) || summaryStreaming}
-              title={
-                aiSummaryDisabledReason ??
-                `基于当前 ${nonPrivateHits.length} 条非私密命中结果流式生成带引用的 AI 总结`
-              }
-              onClick={() => void handleStartSummary()}
+              className={`kb-btn ${sidebarOpen ? 'kb-btn-active' : ''}`}
+              title={sidebarOpen ? '收起左侧目录树与标签云' : '展开左侧目录树与标签云'}
+              onClick={() => setSidebarOpen((prev) => !prev)}
             >
-              {summaryStreaming ? '✨ 正在总结…' : '✨ AI 总结当前结果'}
+              📂 目录树
             </button>
-          )}
-        </div>
-      )}
 
-      {/* 可折叠流式 AI 总结面板 */}
-      {summaryOpen && (
-        <div className="kb-card kb-summary-card">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-bold" style={{ color: 'var(--kb-text-heading)' }}>
-                ✨ AI 总结当前结果
-              </span>
-              {summaryQuery && (
-                <span className="kb-badge kb-badge-muted">「{summaryQuery}」</span>
-              )}
-              {summaryStreaming ? (
-                <span className="kb-badge kb-badge-info">
-                  <span className="kb-pulse-dot" />
-                  生成中
-                </span>
-              ) : summaryResult ? (
-                <span className="kb-badge kb-badge-ok">已完成</span>
-              ) : null}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {summaryStreaming && (
-                <button
-                  type="button"
-                  className="kb-btn kb-btn-sm kb-btn-danger"
-                  disabled={!summaryRequestId}
-                  onClick={() => void handleStopSummary()}
-                >
-                  停止生成
-                </button>
-              )}
-              {!summaryStreaming && summaryResult && summaryResult.answer && (
-                <button
-                  type="button"
-                  className="kb-btn kb-btn-sm kb-btn-primary"
-                  disabled={promoting}
-                  onClick={() => void handlePromoteToChat()}
-                >
-                  {promoting ? '转入中…' : '继续追问（转入 AI 问答）→'}
-                </button>
-              )}
+            <input
+              type="text"
+              className="kb-input flex-1 min-w-[200px]"
+              placeholder="输入问题或关键词搜索知识库，或从左侧目录树直接浏览…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  clearDebounce()
+                  void executeSearch(query, activeFilters, browseAll)
+                }
+              }}
+            />
+            {query && (
               <button
                 type="button"
-                className="kb-btn kb-btn-sm"
-                onClick={() => setSummaryCollapsed((prev) => !prev)}
+                className="kb-btn"
+                onClick={() => {
+                  clearDebounce()
+                  immediateSearchRef.current = true
+                  setQuery('')
+                }}
               >
-                {summaryCollapsed ? '展开' : '收起'}
+                清空
               </button>
-              <button type="button" className="kb-btn kb-btn-sm" onClick={handleCloseSummary}>
-                关闭
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              className="kb-btn kb-btn-primary"
+              disabled={(!query.trim() && !hasAnyFilter && !browseAll) || searching}
+              onClick={() => {
+                clearDebounce()
+                void executeSearch(query, activeFilters, browseAll)
+              }}
+            >
+              {searching ? '检索中…' : '搜索'}
+            </button>
           </div>
 
-          {!summaryCollapsed && (
-            <div className="mt-3">
-              {summaryError && (
-                <div className="kb-banner kb-banner-error !mb-2">
-                  <span>{summaryError}</span>
-                </div>
-              )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <select
+              className="kb-select"
+              value={space}
+              onChange={(e) => {
+                immediateSearchRef.current = true
+                setSpace(e.target.value)
+                if (!e.target.value) setCategoryPrefix('')
+              }}
+            >
+              <option value="">全部空间</option>
+              {spaceOptions.map((sp) => (
+                <option key={sp} value={sp}>
+                  {sp}
+                </option>
+              ))}
+            </select>
 
-              {summaryStreaming ? (
-                summaryStreamText ? (
-                  <SafeMarkdown content={summaryStreamText} />
-                ) : (
-                  <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-                    正在汇总当前非私密搜索结果并生成带引用的精炼总结…
-                  </div>
-                )
-              ) : summaryResult ? (
-                <>
-                  <SafeMarkdown
-                    content={summaryResult.answer}
-                    citations={summaryResult.citations}
-                    onCitationClick={(cit) => void onOpenEntry(cit.path, cit.heading || undefined)}
-                  />
-                  <RagMessageExtras
-                    citations={summaryResult.citations}
-                    conflictHints={summaryResult.conflictHints}
-                    usage={summaryResult.usage}
-                    model={summaryResult.model}
-                    onOpenEntry={onOpenEntry}
-                    onMarkSuperseded={onMarkSuperseded}
-                    onViewEvolution={onViewEvolution}
-                  />
-                </>
-              ) : summaryStreamText ? (
-                <SafeMarkdown content={summaryStreamText} />
-              ) : null}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 搜索结果卡片 */}
-      {!response && !searching && (
-        <div className="kb-card kb-empty">
-          <div className="mb-1.5 text-sm font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
-            输入问题、报错信息或关键词开始检索
-          </div>
-          <div>
-            支持中文语义混合召回与多条件筛选，点击命中条目或片段可直接跳转 Markdown 编辑器定位段落。
-          </div>
-        </div>
-      )}
-
-      {response && response.hits.length === 0 && (
-        <div className="kb-card kb-empty">
-          未找到与「{lastSearchedQuery || query.trim()}」匹配的知识库条目，可尝试简化关键词或调整筛选条件。
-        </div>
-      )}
-
-      {response && response.hits.length > 0 && (
-        <div className="flex flex-col gap-3">
-          {response.hits.map((hit) => (
-            <SearchResultCard
-              key={hit.docId}
-              hit={hit}
-              terms={highlightTerms}
-              syncing={syncingHitPath === hit.path}
-              onOpenEntry={onOpenEntry}
-              onViewEvolution={onViewEvolution}
-              onOpenSourceFile={onOpenSourceFile}
-              onRevealSourceFile={onRevealSourceFile}
-              onSyncSource={() => void handleInlineSyncSource(hit.path)}
+            <input
+              type="text"
+              className="kb-input w-36"
+              placeholder="分类前缀（如 前端/React）"
+              value={categoryPrefix}
+              onChange={(e) => setCategoryPrefix(e.target.value)}
             />
-          ))}
+
+            <select
+              className="kb-select"
+              value={entryType}
+              onChange={(e) => {
+                immediateSearchRef.current = true
+                setEntryType(e.target.value as '' | KbEntryType)
+              }}
+            >
+              <option value="">全部类型</option>
+              {entryTypeOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="kb-select"
+              value={sourceType}
+              onChange={(e) => {
+                immediateSearchRef.current = true
+                setSourceType(e.target.value as '' | KbSourceType)
+              }}
+            >
+              <option value="">全部来源</option>
+              {(Object.keys(SOURCE_TYPE_LABELS) as KbSourceType[]).map((st) => (
+                <option key={st} value={st}>
+                  {SOURCE_TYPE_LABELS[st]}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="text"
+              className="kb-input w-36"
+              placeholder="标签（逗号分隔）"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+            />
+
+            <select
+              className="kb-select"
+              value={privacyMode}
+              onChange={(e) => {
+                immediateSearchRef.current = true
+                setPrivacyMode(e.target.value as PrivacyFilterValue)
+              }}
+            >
+              <option value="">全部隐私</option>
+              <option value="normal">仅普通</option>
+              <option value="private">仅私密</option>
+              <option value="excludePrivate">排除私密</option>
+            </select>
+
+            <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+              <span>日期</span>
+              <input
+                type="date"
+                className="kb-input"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                title="开始日期"
+              />
+              <span>~</span>
+              <input
+                type="date"
+                className="kb-input"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                title="结束日期"
+              />
+            </div>
+
+            {(hasAnyFilter || browseAll) && (
+              <button type="button" className="kb-btn kb-btn-sm" onClick={handleResetFilters}>
+                重置筛选
+              </button>
+            )}
+          </div>
         </div>
-      )}
+
+        {searchError && (
+          <div className="kb-banner kb-banner-error">
+            <span>搜索失败：{searchError}</span>
+          </div>
+        )}
+
+        {syncError && (
+          <div className="kb-banner kb-banner-error">
+            <span>同步源文件失败：{syncError}</span>
+            <button type="button" className="kb-btn kb-btn-sm" onClick={() => setSyncError(null)}>
+              关闭
+            </button>
+          </div>
+        )}
+
+        {/* 目录浏览面包屑栏 */}
+        {showBrowseBreadcrumb && response && (
+          <div className="kb-browse-bar">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span style={{ color: 'var(--kb-text-muted)' }}>当前浏览：</span>
+              <strong style={{ color: 'var(--kb-text-heading)' }}>{browseBreadcrumbLabel}</strong>
+              <span style={{ color: 'var(--kb-text-subtle)' }}>· 共 {response.hits.length} 篇</span>
+            </div>
+            <button type="button" className="kb-btn kb-btn-sm" onClick={handleResetFilters}>
+              清除筛选
+            </button>
+          </div>
+        )}
+
+        {/* 结果统计栏 + AI 总结入口 */}
+        {response && (
+          <div
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1 text-xs"
+            style={{ color: 'var(--kb-text-muted)' }}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                {lastWasBrowse
+                  ? `共展示 ${response.hits.length} 条条目`
+                  : `共找到 ${response.hits.length} 条匹配条目`}
+              </span>
+              {lastWasBrowse ? (
+                <span className="kb-badge kb-badge-info">目录浏览</span>
+              ) : (
+                <span className={`kb-badge ${response.mode === 'hybrid' ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
+                  {response.mode === 'hybrid' ? '混合语义检索' : '纯全文检索'}
+                </span>
+              )}
+              <span>耗时 {response.tookMs.toFixed(1)} ms</span>
+            </div>
+
+            {response.hits.length > 0 && (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-primary"
+                disabled={Boolean(aiSummaryDisabledReason) || summaryStreaming}
+                title={
+                  aiSummaryDisabledReason ??
+                  `基于当前 ${nonPrivateHits.length} 条非私密命中结果流式生成带引用的 AI 总结`
+                }
+                onClick={() => void handleStartSummary()}
+              >
+                {summaryStreaming ? '✨ 正在总结…' : '✨ AI 总结当前结果'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 可折叠流式 AI 总结面板 */}
+        {summaryOpen && (
+          <div className="kb-card kb-summary-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold" style={{ color: 'var(--kb-text-heading)' }}>
+                  ✨ AI 总结当前结果
+                </span>
+                {summaryQuery && (
+                  <span className="kb-badge kb-badge-muted">「{summaryQuery}」</span>
+                )}
+                {summaryStreaming ? (
+                  <span className="kb-badge kb-badge-info">
+                    <span className="kb-pulse-dot" />
+                    生成中
+                  </span>
+                ) : summaryResult ? (
+                  <span className="kb-badge kb-badge-ok">已完成</span>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {summaryStreaming && (
+                  <button
+                    type="button"
+                    className="kb-btn kb-btn-sm kb-btn-danger"
+                    disabled={!summaryRequestId}
+                    onClick={() => void handleStopSummary()}
+                  >
+                    停止生成
+                  </button>
+                )}
+                {!summaryStreaming && summaryResult && summaryResult.answer && (
+                  <button
+                    type="button"
+                    className="kb-btn kb-btn-sm kb-btn-primary"
+                    disabled={promoting}
+                    onClick={() => void handlePromoteToChat()}
+                  >
+                    {promoting ? '转入中…' : '继续追问（转入 AI 问答）→'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm"
+                  onClick={() => setSummaryCollapsed((prev) => !prev)}
+                >
+                  {summaryCollapsed ? '展开' : '收起'}
+                </button>
+                <button type="button" className="kb-btn kb-btn-sm" onClick={handleCloseSummary}>
+                  关闭
+                </button>
+              </div>
+            </div>
+
+            {!summaryCollapsed && (
+              <div className="mt-3">
+                {summaryError && (
+                  <div className="kb-banner kb-banner-error !mb-2">
+                    <span>{summaryError}</span>
+                  </div>
+                )}
+
+                {summaryStreaming ? (
+                  summaryStreamText ? (
+                    <SafeMarkdown content={summaryStreamText} />
+                  ) : (
+                    <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                      正在汇总当前非私密搜索结果并生成带引用的精炼总结…
+                    </div>
+                  )
+                ) : summaryResult ? (
+                  <>
+                    <SafeMarkdown
+                      content={summaryResult.answer}
+                      citations={summaryResult.citations}
+                      onCitationClick={(cit) => void onOpenEntry(cit.path, cit.heading || undefined)}
+                    />
+                    <RagMessageExtras
+                      citations={summaryResult.citations}
+                      conflictHints={summaryResult.conflictHints}
+                      usage={summaryResult.usage}
+                      model={summaryResult.model}
+                      onOpenEntry={onOpenEntry}
+                      onMarkSuperseded={onMarkSuperseded}
+                      onViewEvolution={onViewEvolution}
+                    />
+                  </>
+                ) : summaryStreamText ? (
+                  <SafeMarkdown content={summaryStreamText} />
+                ) : null}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 搜索结果卡片 */}
+        {!response && !searching && (
+          <div className="kb-card kb-empty">
+            <div className="mb-1.5 text-sm font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+              输入关键词检索，或点击左侧目录树 / 标签云直接浏览
+            </div>
+            <div className="mb-3">
+              支持中文语义混合召回与多条件筛选，点击命中条目或片段可直接跳转 Markdown 编辑器定位段落。
+            </div>
+            {taxonomy && taxonomy.totalDocs > 0 && (
+              <button type="button" className="kb-btn kb-btn-sm" onClick={handleBrowseAll}>
+                浏览全部 {taxonomy.totalDocs} 篇条目
+              </button>
+            )}
+          </div>
+        )}
+
+        {response && response.hits.length === 0 && (
+          <div className="kb-card kb-empty">
+            {lastWasBrowse
+              ? '当前筛选范围内暂无知识库条目，可点击左侧其他空间/分类或清除筛选。'
+              : `未找到与「${lastSearchedQuery || query.trim()}」匹配的知识库条目，可尝试简化关键词或调整筛选条件。`}
+          </div>
+        )}
+
+        {response && response.hits.length > 0 && (
+          <div className="flex flex-col gap-3">
+            {response.hits.map((hit) => (
+              <SearchResultCard
+                key={hit.docId}
+                hit={hit}
+                terms={highlightTerms}
+                entryTypes={entryTypes}
+                selectedTags={parsedTags}
+                syncing={syncingHitPath === hit.path}
+                onOpenEntry={onOpenEntry}
+                onViewEvolution={onViewEvolution}
+                onOpenSourceFile={onOpenSourceFile}
+                onRevealSourceFile={onRevealSourceFile}
+                onSyncSource={() => void handleInlineSyncSource(hit.path)}
+                onSelectScope={handleSelectCategory}
+                onToggleTag={handleToggleTag}
+              />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -710,21 +977,29 @@ export function SearchTab({
 function SearchResultCard({
   hit,
   terms,
+  entryTypes,
+  selectedTags,
   syncing,
   onOpenEntry,
   onViewEvolution,
   onOpenSourceFile,
   onRevealSourceFile,
-  onSyncSource
+  onSyncSource,
+  onSelectScope,
+  onToggleTag
 }: {
   hit: KbSearchHit
   terms: string[]
+  entryTypes?: KbEntryTypeConfig[]
+  selectedTags: string[]
   syncing: boolean
   onOpenEntry: (relativePath: string, heading?: string) => Promise<void>
   onViewEvolution: (relativePath: string) => void
   onOpenSourceFile: (relativePath: string) => Promise<void>
   onRevealSourceFile: (relativePath: string) => Promise<void>
   onSyncSource: () => void
+  onSelectScope: (space: string, category: string) => void
+  onToggleTag: (tag: string) => void
 }) {
   const pathDisplay = hit.category ? `${hit.space} / ${hit.category}` : hit.space
   const dateDisplay = formatShortDate(hit.updatedAt || hit.capturedAt)
@@ -733,6 +1008,7 @@ function SearchResultCard({
   const hasLinkedSource = hit.sourceType === 'file' && Boolean(hit.sourcePath)
   const isSourceMissing = hit.sourceSyncState === 'missing'
   const isSourceModified = hit.sourceSyncState === 'modified'
+  const selectedTagSet = new Set(selectedTags.map((t) => t.toLowerCase()))
 
   return (
     <div className="kb-row">
@@ -748,7 +1024,7 @@ function SearchResultCard({
               {hit.title}
             </button>
 
-            <span className="kb-badge kb-badge-info">{ENTRY_TYPE_LABELS[hit.type] || hit.type}</span>
+            <span className="kb-badge kb-badge-info">{getEntryTypeLabel(hit.type, entryTypes)}</span>
             <span className="kb-badge kb-badge-muted">{SOURCE_TYPE_LABELS[hit.sourceType] || hit.sourceType}</span>
             {hit.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
             {hit.status === 'superseded' && <span className="kb-badge kb-badge-warn">已过时</span>}
@@ -781,14 +1057,30 @@ function SearchResultCard({
             )}
           </div>
 
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--kb-text-subtle)' }}>
-            <span>{pathDisplay}</span>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs" style={{ color: 'var(--kb-text-subtle)' }}>
+            <button
+              type="button"
+              className="kb-meta-pill-btn"
+              title={`点击筛选「${pathDisplay}」下的条目`}
+              onClick={() => onSelectScope(hit.space, hit.category || '')}
+            >
+              📁 {pathDisplay}
+            </button>
             {dateDisplay && <span>· {dateDisplay}</span>}
-            {hit.tags.map((tag) => (
-              <span key={tag} className="kb-badge kb-badge-muted">
-                #{tag}
-              </span>
-            ))}
+            {hit.tags.map((tag) => {
+              const tagActive = selectedTagSet.has(tag.toLowerCase())
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`kb-meta-pill-btn ${tagActive ? 'active' : ''}`}
+                  title={tagActive ? `点击取消按 #${tag} 筛选` : `点击按 #${tag} 筛选`}
+                  onClick={() => onToggleTag(tag)}
+                >
+                  #{tag}
+                </button>
+              )
+            })}
           </div>
         </div>
 

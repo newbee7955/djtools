@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type {
   KbConfigPatch,
+  KbEntryTypeConfig,
+  KbEntryTypeFieldDef,
   KbFileIngestMode,
   KbPrivacy,
   KbSpaceConfig,
@@ -25,6 +27,27 @@ interface SettingsTabProps {
 
 const INVALID_SPACE_RE =
   /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const ENTRY_TYPE_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/
+const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
+const BUILTIN_TYPE_IDS = new Set(['problem', 'knowledge', 'reference', 'journal', 'idea'])
+const MAX_ENTRY_TYPES = 30
+const MAX_ENTRY_TYPE_FIELDS = 8
+
+interface FieldDraft {
+  uid: number
+  key: string
+  label: string
+  kind: 'text' | 'list'
+  keyTouched: boolean
+}
+
+function makeDefaultFieldKey(index: number, usedKeys: Set<string>): string {
+  let n = index + 1
+  while (usedKeys.has(`field_${n}`)) {
+    n += 1
+  }
+  return `field_${n}`
+}
 
 const INDEX_STATE_LABELS: Record<string, { label: string; cls: string }> = {
   idle: { label: '空闲就绪', cls: 'kb-badge-ok' },
@@ -55,6 +78,17 @@ export function SettingsTab({
   const [newSpaceName, setNewSpaceName] = useState('')
   const [newSpacePrivacy, setNewSpacePrivacy] = useState<KbPrivacy>('normal')
   const [spaceError, setSpaceError] = useState<string | null>(null)
+
+  // Custom entry type editor state
+  const fieldUidRef = useRef(1)
+  const [typeEditorOpen, setTypeEditorOpen] = useState(false)
+  const [editingTypeId, setEditingTypeId] = useState<string | null>(null)
+  const [typeLabel, setTypeLabel] = useState('')
+  const [typeIdInput, setTypeIdInput] = useState('')
+  const [typeDesc, setTypeDesc] = useState('')
+  const [typeFields, setTypeFields] = useState<FieldDraft[]>([])
+  const [typeError, setTypeError] = useState<string | null>(null)
+  const [confirmDeleteTypeId, setConfirmDeleteTypeId] = useState<string | null>(null)
 
   const [clipboardShortcut, setClipboardShortcut] = useState('')
   const [screenshotShortcut, setScreenshotShortcut] = useState('')
@@ -157,6 +191,180 @@ export function SettingsTab({
     }
     setThresholdError(null)
     await onUpdateConfig({ maxAttachmentBytes: Math.round(mb * 1024 * 1024) })
+  }
+
+  const entryTypes = config.entryTypes ?? []
+
+  const openCreateTypeEditor = () => {
+    const uid = fieldUidRef.current++
+    setEditingTypeId(null)
+    setTypeLabel('')
+    setTypeIdInput('')
+    setTypeDesc('')
+    setTypeFields([{ uid, key: '', label: '', kind: 'text', keyTouched: false }])
+    setTypeError(null)
+    setConfirmDeleteTypeId(null)
+    setTypeEditorOpen(true)
+  }
+
+  const openEditTypeEditor = (item: KbEntryTypeConfig) => {
+    setEditingTypeId(item.id)
+    setTypeLabel(item.label)
+    setTypeIdInput(item.id)
+    setTypeDesc(item.description ?? '')
+    setTypeFields(
+      item.fields.map((f) => ({
+        uid: fieldUidRef.current++,
+        key: f.key,
+        label: f.label,
+        kind: f.kind,
+        keyTouched: true
+      }))
+    )
+    setTypeError(null)
+    setConfirmDeleteTypeId(null)
+    setTypeEditorOpen(true)
+  }
+
+  const closeTypeEditor = () => {
+    setTypeEditorOpen(false)
+    setEditingTypeId(null)
+    setTypeError(null)
+  }
+
+  const handleAddFieldRow = () => {
+    if (typeFields.length >= MAX_ENTRY_TYPE_FIELDS) return
+    const uid = fieldUidRef.current++
+    setTypeFields((prev) => [...prev, { uid, key: '', label: '', kind: 'text', keyTouched: false }])
+    setTypeError(null)
+  }
+
+  const handleRemoveFieldRow = (uid: number) => {
+    if (typeFields.length <= 1) return
+    setTypeFields((prev) => prev.filter((f) => f.uid !== uid))
+    setTypeError(null)
+  }
+
+  const handleFieldLabelChange = (uid: number, nextLabel: string) => {
+    setTypeFields((prev) => {
+      const usedKeys = new Set(
+        prev.filter((item) => item.uid !== uid && item.key.trim()).map((item) => item.key.trim())
+      )
+      return prev.map((item, idx) => {
+        if (item.uid !== uid) return item
+        let nextKey = item.key
+        if (!item.keyTouched && !item.key.trim() && nextLabel.trim()) {
+          nextKey = makeDefaultFieldKey(idx, usedKeys)
+        }
+        return { ...item, label: nextLabel, key: nextKey }
+      })
+    })
+    setTypeError(null)
+  }
+
+  const handleFieldKeyChange = (uid: number, nextKey: string) => {
+    setTypeFields((prev) =>
+      prev.map((item) =>
+        item.uid === uid ? { ...item, key: nextKey, keyTouched: true } : item
+      )
+    )
+    setTypeError(null)
+  }
+
+  const handleFieldKindChange = (uid: number, nextKind: 'text' | 'list') => {
+    setTypeFields((prev) =>
+      prev.map((item) => (item.uid === uid ? { ...item, kind: nextKind } : item))
+    )
+  }
+
+  const handleSaveEntryType = async () => {
+    const trimmedLabel = typeLabel.trim()
+    const trimmedId = (editingTypeId ?? typeIdInput).trim().toLowerCase()
+    const trimmedDesc = typeDesc.trim()
+
+    if (!trimmedLabel) {
+      setTypeError('类型中文名称不能为空')
+      return
+    }
+    if (trimmedLabel.length > 24) {
+      setTypeError('类型中文名称不能超过 24 个字符')
+      return
+    }
+    if (!ENTRY_TYPE_ID_RE.test(trimmedId)) {
+      setTypeError('类型标识须以小写英文字母开头，仅含小写字母、数字、_ 或 -，长度 2~32 位（如 meeting、decision）')
+      return
+    }
+    if (!editingTypeId && entryTypes.some((t) => t.id === trimmedId)) {
+      setTypeError(`类型标识「${trimmedId}」已存在，请更换其他标识`)
+      return
+    }
+    if (!editingTypeId && entryTypes.length >= MAX_ENTRY_TYPES) {
+      setTypeError(`条目类型总数不能超过 ${MAX_ENTRY_TYPES} 个`)
+      return
+    }
+    if (trimmedDesc.length > 120) {
+      setTypeError('简要说明不能超过 120 个字符')
+      return
+    }
+    if (typeFields.length < 1 || typeFields.length > MAX_ENTRY_TYPE_FIELDS) {
+      setTypeError(`模板小节数量需为 1 ~ ${MAX_ENTRY_TYPE_FIELDS} 个`)
+      return
+    }
+
+    const normalizedFields: KbEntryTypeFieldDef[] = []
+    const seenKeys = new Set<string>()
+    for (let i = 0; i < typeFields.length; i++) {
+      const f = typeFields[i]
+      const fLabel = f.label.trim()
+      if (!fLabel) {
+        setTypeError(`第 ${i + 1} 个小节的标题不能为空`)
+        return
+      }
+      if (fLabel.length > 24) {
+        setTypeError(`第 ${i + 1} 个小节标题「${fLabel}」不能超过 24 个字符`)
+        return
+      }
+      let fKey = f.key.trim()
+      if (!fKey) {
+        fKey = makeDefaultFieldKey(i, seenKeys)
+      }
+      if (!FIELD_KEY_RE.test(fKey)) {
+        setTypeError(`第 ${i + 1} 个小节的字段键名「${fKey}」格式无效（须以英文字母开头，仅含字母/数字/_，最多 32 位）`)
+        return
+      }
+      if (seenKeys.has(fKey)) {
+        setTypeError(`字段键名「${fKey}」重复，请修改为唯一键名`)
+        return
+      }
+      seenKeys.add(fKey)
+      normalizedFields.push({ key: fKey, label: fLabel, kind: f.kind })
+    }
+
+    const nextItem: KbEntryTypeConfig = {
+      id: trimmedId,
+      label: trimmedLabel,
+      ...(trimmedDesc ? { description: trimmedDesc } : {}),
+      builtin: BUILTIN_TYPE_IDS.has(trimmedId),
+      fields: normalizedFields
+    }
+
+    const nextTypes = editingTypeId
+      ? entryTypes.map((t) => (t.id === editingTypeId ? nextItem : t))
+      : [...entryTypes, nextItem]
+
+    setTypeError(null)
+    await onUpdateConfig({ entryTypes: nextTypes })
+    closeTypeEditor()
+  }
+
+  const handleDeleteEntryType = async (targetId: string) => {
+    if (BUILTIN_TYPE_IDS.has(targetId)) return
+    const nextTypes = entryTypes.filter((t) => t.id !== targetId)
+    setConfirmDeleteTypeId(null)
+    if (editingTypeId === targetId) {
+      closeTypeEditor()
+    }
+    await onUpdateConfig({ entryTypes: nextTypes })
   }
 
   const indexMeta = INDEX_STATE_LABELS[index.state] ?? { label: index.state, cls: 'kb-badge-muted' }
@@ -292,6 +500,271 @@ export function SettingsTab({
         {spaceError && (
           <div className="mt-2 text-xs" style={{ color: 'var(--kb-red)' }}>
             {spaceError}
+          </div>
+        )}
+      </div>
+
+      {/* 2.5 条目类型与模板 */}
+      <div className="kb-card">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="!mb-0">条目类型与模板</h2>
+            <span className="kb-badge kb-badge-muted">{entryTypes.length} 种类型</span>
+          </div>
+          {!typeEditorOpen && (
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm kb-btn-primary"
+              disabled={busy || entryTypes.length >= MAX_ENTRY_TYPES}
+              onClick={openCreateTypeEditor}
+            >
+              + 新建自定义类型
+            </button>
+          )}
+        </div>
+
+        <p className="mt-0 mb-3 text-xs leading-relaxed" style={{ color: 'var(--kb-text-muted)' }}>
+          AI 收录时会自动匹配以下类型并按模板结构化输出；若内容明显属于未覆盖的高频结构，AI 会在确认卡片中建议新建类型，经你勾选采纳后自动加入此处。
+        </p>
+
+        {/* 已有类型列表 */}
+        <div className="flex flex-col gap-2">
+          {entryTypes.map((item) => {
+            const isBuiltin = Boolean(item.builtin) || BUILTIN_TYPE_IDS.has(item.id)
+            const isConfirmingDel = confirmDeleteTypeId === item.id
+            return (
+              <div key={item.id} className="kb-row kb-type-card !py-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold" style={{ color: 'var(--kb-text-heading)' }}>
+                        {item.label}
+                      </span>
+                      <code className="kb-md-inline-code !text-[11px]">{item.id}</code>
+                      <span className={`kb-badge ${isBuiltin ? 'kb-badge-info' : 'kb-badge-purple'}`}>
+                        {isBuiltin ? '内置' : '自定义'}
+                      </span>
+                    </div>
+
+                    {item.description && (
+                      <div className="mt-1 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                        {item.description}
+                      </div>
+                    )}
+
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {item.fields.map((f) => (
+                        <span key={f.key} className="kb-type-field-chip" title={`字段键名：${f.key}`}>
+                          <span>{f.label}</span>
+                          <span className="kb-type-field-kind">· {f.kind === 'list' ? '列表' : '文本'}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {!isBuiltin && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        className="kb-btn kb-btn-sm"
+                        disabled={busy}
+                        onClick={() => openEditTypeEditor(item)}
+                      >
+                        编辑
+                      </button>
+                      {isConfirmingDel ? (
+                        <>
+                          <button
+                            type="button"
+                            className="kb-btn kb-btn-sm kb-btn-danger"
+                            disabled={busy}
+                            onClick={() => void handleDeleteEntryType(item.id)}
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            type="button"
+                            className="kb-btn kb-btn-sm"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteTypeId(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="kb-btn kb-btn-sm kb-btn-danger"
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteTypeId(item.id)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* 内联新建 / 编辑自定义类型表单 */}
+        {typeEditorOpen && (
+          <div className="kb-type-editor mt-3">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold" style={{ color: 'var(--kb-text-heading)' }}>
+                {editingTypeId ? `编辑自定义类型：${editingTypeId}` : '新建自定义类型'}
+              </span>
+              <button type="button" className="kb-btn kb-btn-sm" disabled={busy} onClick={closeTypeEditor}>
+                取消
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                  类型中文名称 <span style={{ color: 'var(--kb-red)' }}>*</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={24}
+                  className="kb-input w-full"
+                  placeholder="例如：会议纪要、架构决策、代码片段"
+                  value={typeLabel}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setTypeLabel(e.target.value)
+                    setTypeError(null)
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                  类型标识（英文 slug） <span style={{ color: 'var(--kb-red)' }}>*</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={32}
+                  className="kb-input w-full font-mono"
+                  placeholder="如 meeting、decision、snippet"
+                  value={typeIdInput}
+                  disabled={busy || Boolean(editingTypeId)}
+                  onChange={(e) => {
+                    setTypeIdInput(e.target.value.toLowerCase())
+                    setTypeError(null)
+                  }}
+                />
+                {editingTypeId && (
+                  <div className="mt-1 text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                    编辑已有类型时标识不可修改，避免影响已收录条目
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <label className="mb-1 block text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                简要说明（选填，供 AI 匹配类型时参考）
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                className="kb-input w-full"
+                placeholder="例如：记录会议参会人、核心议题、最终决议与待办行动项"
+                value={typeDesc}
+                disabled={busy}
+                onChange={(e) => {
+                  setTypeDesc(e.target.value)
+                  setTypeError(null)
+                }}
+              />
+            </div>
+
+            <div className="mt-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold" style={{ color: 'var(--kb-text-secondary)' }}>
+                  模板小节列表（{typeFields.length} / {MAX_ENTRY_TYPE_FIELDS}）
+                </span>
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm"
+                  disabled={busy || typeFields.length >= MAX_ENTRY_TYPE_FIELDS}
+                  onClick={handleAddFieldRow}
+                >
+                  + 添加小节
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {typeFields.map((field, idx) => (
+                  <div key={field.uid} className="flex flex-wrap items-center gap-2">
+                    <span className="w-5 text-center font-mono text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                      {idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      className="kb-input min-w-[140px] flex-1"
+                      placeholder="小节标题（如 参会人员 / 决议）"
+                      value={field.label}
+                      disabled={busy}
+                      onChange={(e) => handleFieldLabelChange(field.uid, e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      maxLength={32}
+                      className="kb-input w-36 font-mono"
+                      placeholder={`键名（如 field_${idx + 1}）`}
+                      value={field.key}
+                      disabled={busy}
+                      onChange={(e) => handleFieldKeyChange(field.uid, e.target.value)}
+                    />
+                    <select
+                      className="kb-select w-24"
+                      value={field.kind}
+                      disabled={busy}
+                      onChange={(e) => handleFieldKindChange(field.uid, e.target.value as 'text' | 'list')}
+                    >
+                      <option value="text">文本</option>
+                      <option value="list">列表</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-sm kb-btn-danger"
+                      disabled={busy || typeFields.length <= 1}
+                      onClick={() => handleRemoveFieldRow(field.uid)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-1.5 text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                提示：输入小节标题后如未手动填写键名，将自动生成默认安全键名（如 field_1）。
+              </div>
+            </div>
+
+            {typeError && (
+              <div className="mt-3 text-xs" style={{ color: 'var(--kb-red)' }}>
+                {typeError}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <button type="button" className="kb-btn kb-btn-sm" disabled={busy} onClick={closeTypeEditor}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-primary"
+                disabled={busy}
+                onClick={() => void handleSaveEntryType()}
+              >
+                保存类型
+              </button>
+            </div>
           </div>
         )}
       </div>

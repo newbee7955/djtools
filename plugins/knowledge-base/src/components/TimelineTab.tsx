@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KbEntryType,
+  KbEntryTypeConfig,
   KbStatusResponse,
   KbTimelineDayGroup,
   KbTimelineRequest,
@@ -9,16 +10,18 @@ import type {
   KbTopicEvolutionResponse
 } from '@doujiao/plugin-sdk'
 import {
-  ENTRY_TYPE_LABELS,
   TIMELINE_KIND_META,
   extractEntryDisplayTitle,
   formatDateTime,
   formatShortDate,
-  formatTimeOnly
+  formatTimeOnly,
+  getEntryTypeLabel,
+  getEntryTypeOptions
 } from '../utils/format'
 
 interface TimelineTabProps {
   status: KbStatusResponse | null
+  entryTypes?: KbEntryTypeConfig[]
   active: boolean
   evolutionTarget: { path: string; seq: number } | null
   onGetTimeline: (req?: KbTimelineRequest) => Promise<KbTimelineResponse>
@@ -64,12 +67,15 @@ function mergeDayGroups(
 
 export function TimelineTab({
   status,
+  entryTypes,
   active,
   evolutionTarget,
   onGetTimeline,
   onGetTopicEvolution,
   onOpenEntry
 }: TimelineTabProps) {
+  const effectiveEntryTypes = entryTypes ?? status?.config.entryTypes
+  const entryTypeOptions = useMemo(() => getEntryTypeOptions(effectiveEntryTypes), [effectiveEntryTypes])
   const [mode, setMode] = useState<TimelineViewMode>('global')
 
   // Global timeline state
@@ -241,9 +247,9 @@ export function TimelineTab({
                 onChange={(e) => setTypeFilter(e.target.value as '' | KbEntryType)}
               >
                 <option value="">全部类型</option>
-                {(Object.keys(ENTRY_TYPE_LABELS) as KbEntryType[]).map((t) => (
-                  <option key={t} value={t}>
-                    {ENTRY_TYPE_LABELS[t]}
+                {entryTypeOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
                   </option>
                 ))}
               </select>
@@ -347,7 +353,7 @@ export function TimelineTab({
                                     {ev.title}
                                   </button>
                                   <span className="kb-badge kb-badge-muted">
-                                    {ENTRY_TYPE_LABELS[ev.type] || ev.type}
+                                    {getEntryTypeLabel(ev.type, effectiveEntryTypes)}
                                   </span>
                                   {ev.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
                                 </div>
@@ -495,7 +501,7 @@ export function TimelineTab({
                                 {node.status === 'superseded' ? '已过时' : '有效'}
                               </span>
                               <span className="kb-badge kb-badge-info">
-                                {ENTRY_TYPE_LABELS[node.type] || node.type}
+                                {getEntryTypeLabel(node.type, effectiveEntryTypes)}
                               </span>
                               {node.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
                             </div>

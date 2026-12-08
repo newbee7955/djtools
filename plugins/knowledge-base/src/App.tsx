@@ -11,12 +11,15 @@ import {
   type KbPendingEntry,
   type KbPromoteSummaryInput,
   type KbRagStreamEvent,
+  type KbRenameCategoryRequest,
+  type KbRenameTagRequest,
   type KbSearchFilters,
   type KbSourceEntryStatus,
   type KbSourceRemapMapping,
   type KbSourceSyncOptions,
   type KbStatusResponse,
   type KbSummarizeSearchRequest,
+  type KbTaxonomyResponse,
   type KbTimelineRequest
 } from '@doujiao/plugin-sdk'
 import { SearchTab } from './components/SearchTab'
@@ -31,6 +34,7 @@ type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'settings'
 export default function App() {
   const [tab, setTab] = useState<TabId>('search')
   const [status, setStatus] = useState<KbStatusResponse | null>(null)
+  const [taxonomy, setTaxonomy] = useState<KbTaxonomyResponse | null>(null)
   const [pendingEntries, setPendingEntries] = useState<KbPendingEntry[]>([])
   const [jobs, setJobs] = useState<KbJobRecord[]>([])
   const [sourceStatuses, setSourceStatuses] = useState<KbSourceEntryStatus[]>([])
@@ -57,6 +61,7 @@ export default function App() {
 
   // RAG streaming event listeners forwarded from single api.onProgress subscription
   const ragListenersRef = useRef<Set<(ev: KbRagStreamEvent) => void>>(new Set())
+  const taxonomyRefreshTimerRef = useRef<number | null>(null)
 
   const subscribeRagEvent = useCallback((listener: (ev: KbRagStreamEvent) => void) => {
     ragListenersRef.current.add(listener)
@@ -80,6 +85,12 @@ export default function App() {
     setStatus(nextStatus)
   }, [api])
 
+  const refreshTaxonomy = useCallback(async () => {
+    if (!api) return
+    const nextTaxonomy = await api.getTaxonomy()
+    setTaxonomy(nextTaxonomy)
+  }, [api])
+
   const refreshSources = useCallback(async () => {
     if (!api) return
     const nextSources = await api.listSourceStatuses()
@@ -101,11 +112,11 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     if (!api) return
     try {
-      await Promise.all([refreshStatus(), refreshRecords()])
+      await Promise.all([refreshStatus(), refreshRecords(), refreshTaxonomy()])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err))
     }
-  }, [api, refreshStatus, refreshRecords])
+  }, [api, refreshStatus, refreshRecords, refreshTaxonomy])
 
   const handleOpenDirectoryScanByPath = useCallback(
     async (dirPath: string) => {
@@ -234,6 +245,15 @@ export default function App() {
     const unsubProgress = api.onProgress((ev) => {
       if (ev.type === 'index') {
         setStatus((prev) => (prev ? { ...prev, index: ev.status } : prev))
+        if (ev.status.state === 'idle') {
+          if (taxonomyRefreshTimerRef.current !== null) {
+            window.clearTimeout(taxonomyRefreshTimerRef.current)
+          }
+          taxonomyRefreshTimerRef.current = window.setTimeout(() => {
+            taxonomyRefreshTimerRef.current = null
+            void refreshTaxonomy().catch(() => {})
+          }, 350)
+        }
       } else if (ev.type === 'model') {
         setStatus((prev) => (prev ? { ...prev, model: ev.status } : prev))
         if (ev.status.state === 'downloading') {
@@ -269,11 +289,15 @@ export default function App() {
     })
 
     return () => {
+      if (taxonomyRefreshTimerRef.current !== null) {
+        window.clearTimeout(taxonomyRefreshTimerRef.current)
+        taxonomyRefreshTimerRef.current = null
+      }
       unsubProgress()
       unsubShown?.()
       unsubIntent?.()
     }
-  }, [api, sdk, refreshAll, refreshStatus, handleOpenDirectoryScanByPath])
+  }, [api, sdk, refreshAll, refreshStatus, refreshTaxonomy, handleOpenDirectoryScanByPath])
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true)
@@ -300,11 +324,57 @@ export default function App() {
   }, [])
 
   const handleSearch = useCallback(
-    async (query: string, filters?: KbSearchFilters) => {
+    async (query: string, filters?: KbSearchFilters, limit?: number) => {
       if (!api) throw new Error('知识库接口不可用')
-      return api.search({ query, filters, limit: 20 })
+      return api.search({ query, filters, limit: limit ?? 20 })
     },
     [api]
+  )
+
+  const handleRenameCategory = useCallback(
+    async (req: KbRenameCategoryRequest) => {
+      if (!api) throw new Error('知识库接口不可用')
+      setErrorMsg(null)
+      const res = await api.renameCategory(req)
+      await Promise.all([
+        refreshTaxonomy().catch(() => {}),
+        refreshRecords().catch(() => {}),
+        refreshStatus().catch(() => {})
+      ])
+      const targetDesc = req.toCategory.trim()
+        ? `${req.space}/${req.toCategory.trim()}`
+        : `${req.space}（根目录）`
+      setNoticeMsg(
+        `分类整理完成：已将「${req.space}/${req.fromCategory}」下 ${res.movedCount} 篇条目移动至「${targetDesc}」${
+          res.updatedRefCount > 0 ? `，同步更新 ${res.updatedRefCount} 处关联引用` : ''
+        }`
+      )
+      return res
+    },
+    [api, refreshTaxonomy, refreshRecords, refreshStatus]
+  )
+
+  const handleRenameTag = useCallback(
+    async (req: KbRenameTagRequest) => {
+      if (!api) throw new Error('知识库接口不可用')
+      setErrorMsg(null)
+      const res = await api.renameTag(req)
+      await Promise.all([
+        refreshTaxonomy().catch(() => {}),
+        refreshRecords().catch(() => {}),
+        refreshStatus().catch(() => {})
+      ])
+      const toTrimmed = req.toTag.trim()
+      if (toTrimmed) {
+        setNoticeMsg(
+          `标签整理完成：已将 #${req.fromTag} 重命名/合并为 #${toTrimmed}（共更新 ${res.updatedCount} 篇条目）`
+        )
+      } else {
+        setNoticeMsg(`标签整理完成：已从 ${res.updatedCount} 篇条目中移除标签 #${req.fromTag}`)
+      }
+      return res
+    },
+    [api, refreshTaxonomy, refreshRecords, refreshStatus]
   )
 
   const handleOpenEntry = useCallback(
@@ -524,7 +594,7 @@ export default function App() {
           ? `已完成 AI 归类：${res.classification.title} → ${res.relativePath}`
           : `处理完成（AI 状态：${res.classification.ai.status}）`
       )
-      await Promise.all([refreshRecords(), refreshStatus()])
+      await Promise.all([refreshRecords(), refreshStatus(), refreshTaxonomy()])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err))
     }
@@ -539,7 +609,7 @@ export default function App() {
           ? '已撤销该合并记录并恢复原条目内容'
           : '已撤销该收录记录并将文件移入回收站'
       )
-      await Promise.all([refreshRecords(), refreshStatus()])
+      await Promise.all([refreshRecords(), refreshStatus(), refreshTaxonomy()])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err))
     }
@@ -553,7 +623,7 @@ export default function App() {
         setEvolutionTarget(null)
         if (res.status) setStatus(res.status)
         else await refreshStatus()
-        await refreshRecords()
+        await Promise.all([refreshRecords(), refreshTaxonomy()])
         const brokenCount = res.brokenSourceCount ?? 0
         if (brokenCount > 0) {
           setNoticeMsg(
@@ -573,7 +643,7 @@ export default function App() {
         setEvolutionTarget(null)
         if (res.status) setStatus(res.status)
         else await refreshStatus()
-        await refreshRecords()
+        await Promise.all([refreshRecords(), refreshTaxonomy()])
         const brokenCount = res.brokenSourceCount ?? 0
         if (brokenCount > 0) {
           setNoticeMsg(
@@ -589,6 +659,7 @@ export default function App() {
     runAction(async () => {
       const next = await api.updateConfig(patch)
       setStatus(next)
+      await refreshTaxonomy().catch(() => {})
       setNoticeMsg('知识库配置已保存')
     })
 
@@ -738,6 +809,7 @@ export default function App() {
         <SearchTab
           key={kbRootKey}
           status={status}
+          taxonomy={taxonomy}
           onSearch={handleSearch}
           onOpenEntry={handleOpenEntry}
           onGoSettings={() => setTab('settings')}
@@ -750,6 +822,8 @@ export default function App() {
           onRevealSourceFile={handleRevealSourceFile}
           onSyncSourceEntry={handleSyncSourceEntry}
           onMarkSuperseded={handleMarkSuperseded}
+          onRenameCategory={handleRenameCategory}
+          onRenameTag={handleRenameTag}
           subscribeRagEvent={subscribeRagEvent}
         />
       </div>
@@ -778,6 +852,7 @@ export default function App() {
         <TimelineTab
           key={kbRootKey}
           status={status}
+          entryTypes={status?.config.entryTypes}
           active={tab === 'timeline'}
           evolutionTarget={evolutionTarget}
           onGetTimeline={handleGetTimeline}
@@ -789,6 +864,7 @@ export default function App() {
       {tab === 'records' && (
         <RecordsTab
           key={kbRootKey}
+          entryTypes={status?.config.entryTypes}
           pendingEntries={pendingEntries}
           jobs={jobs}
           sourceStatuses={sourceStatuses}
