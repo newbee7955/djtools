@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   KB_ENTRY_TYPE_ID_RE,
@@ -163,6 +163,7 @@ export class KbIndexCoordinator {
   private readonly debounceTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly progressListeners = new Set<(progress: KbIndexProgress) => void>()
   private readonly idleWaiters = new Set<() => void>()
+  private queuePersistTimer: ReturnType<typeof setTimeout> | null = null
 
   private watcher: FSWatcher | null = null
   private pumpPromise: Promise<void> | null = null
@@ -225,6 +226,7 @@ export class KbIndexCoordinator {
         dims: this.dims
       })
       this.started = true
+      await this.restoreQueue()
     }
 
     if (this.watchEnabled && !this.watcher) {
@@ -251,6 +253,10 @@ export class KbIndexCoordinator {
       clearTimeout(timer)
     }
     this.debounceTimers.clear()
+    if (this.queuePersistTimer) {
+      clearTimeout(this.queuePersistTimer)
+      this.queuePersistTimer = null
+    }
 
     if (this.watcher) {
       try {
@@ -260,6 +266,9 @@ export class KbIndexCoordinator {
       }
       this.watcher = null
     }
+
+    // Persist remaining queue for crash-safe resume before resolving waiters
+    await this.persistQueue().catch(() => {})
 
     for (const task of this.queue.values()) {
       for (const waiter of task.waiters) {
@@ -799,6 +808,55 @@ export class KbIndexCoordinator {
     return result
   }
 
+  private queueFilePath(): string {
+    return path.join(this.rootDir, '.kb', 'index-queue.json')
+  }
+
+  private scheduleQueuePersist(): void {
+    if (this.queuePersistTimer) return
+    this.queuePersistTimer = setTimeout(() => {
+      this.queuePersistTimer = null
+      void this.persistQueue().catch(() => {})
+    }, 500)
+    this.queuePersistTimer.unref?.()
+  }
+
+  private async persistQueue(): Promise<void> {
+    try {
+      const dir = path.join(this.rootDir, '.kb')
+      await mkdir(dir, { recursive: true })
+      if (this.queue.size === 0 && !this.inFlightRelPath) {
+        await unlink(this.queueFilePath()).catch(() => {})
+        return
+      }
+      const payload = [...this.queue.values()].map((t) => ({
+        relPath: t.relPath,
+        priority: t.priority,
+        forceReembed: t.forceReembed,
+      }))
+      await writeFile(this.queueFilePath(), JSON.stringify({ v: 1, items: payload }), 'utf8')
+    } catch {
+      // Best effort: queue persistence must never block indexing
+    }
+  }
+
+  private async restoreQueue(): Promise<void> {
+    try {
+      const raw = await readFile(this.queueFilePath(), 'utf8')
+      const parsed = JSON.parse(raw) as { items?: Array<{ relPath?: string; priority?: KbTaskPriority; forceReembed?: boolean }> }
+      if (!Array.isArray(parsed.items)) return
+      for (const item of parsed.items.slice(0, 1000)) {
+        if (!item || typeof item.relPath !== 'string' || !item.relPath.trim()) continue
+        const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!rel || rel.includes('..')) continue
+        const priority: KbTaskPriority = item.priority === 'ingest' || item.priority === 'edit' || item.priority === 'rebuild' ? item.priority : 'edit'
+        this.enqueueInternal(rel, priority, Boolean(item.forceReembed))
+      }
+    } catch {
+      // Missing or corrupt queue file: start fresh via scanAndSync
+    }
+  }
+
   private enqueueInternal(
     relPath: string,
     priority: KbTaskPriority,
@@ -835,6 +893,7 @@ export class KbIndexCoordinator {
       seq: this.nextSeq++,
       waiters: waiter ? [waiter] : []
     })
+    this.scheduleQueuePersist()
   }
 
   private hasRunnableTasks(): boolean {
@@ -972,6 +1031,11 @@ export class KbIndexCoordinator {
       this.vectorCache = this.store.loadVectorCache()
       this.vectorCacheDirty = false
       this.processedSinceCacheLoad = 0
+    }
+
+    // Queue drained: clean up persisted queue file
+    if (this.queue.size === 0 && this.started) {
+      void this.persistQueue().catch(() => {})
     }
 
     this.state = this.paused ? 'paused' : 'idle'
