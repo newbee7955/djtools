@@ -40,6 +40,10 @@ export interface KbIndexProgress {
   docCount: number
   chunkCount: number
   vectorCount: number
+  /** Active embedding dims (0 when no embedder / FTS-only). */
+  dims: number
+  /** Estimated in-memory vector matrix bytes (vectorCount * dims, int8). */
+  vectorBytes: number
   error?: string
 }
 
@@ -396,6 +400,7 @@ export class KbIndexCoordinator {
       }
     }
     const queued = this.queue.size + (this.inFlightRelPath ? 1 : 0)
+    const dims = this.vectorCache.dims > 0 ? this.vectorCache.dims : this.dims
     return {
       state: this.state,
       processed: this.processedCount,
@@ -406,6 +411,8 @@ export class KbIndexCoordinator {
       docCount,
       chunkCount,
       vectorCount,
+      dims,
+      vectorBytes: vectorCount * dims,
       ...(this.lastError ? { error: this.lastError } : {})
     }
   }

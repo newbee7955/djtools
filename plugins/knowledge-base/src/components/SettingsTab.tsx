@@ -49,6 +49,14 @@ function makeDefaultFieldKey(index: number, usedKeys: Set<string>): string {
   return `field_${n}`
 }
 
+// 暴力检索规模水位：块数或向量内存接近上限时提示考虑 HNSW/IVF 或拆分知识库
+const VECTOR_SCALE_CHUNK_WARN = 40000
+const VECTOR_SCALE_BYTES_WARN = 150 * 1024 * 1024
+
+function isVectorScaleHot(index: { chunkCount?: number; vectorBytes?: number }): boolean {
+  return (index.chunkCount ?? 0) >= VECTOR_SCALE_CHUNK_WARN || (index.vectorBytes ?? 0) >= VECTOR_SCALE_BYTES_WARN
+}
+
 const INDEX_STATE_LABELS: Record<string, { label: string; cls: string }> = {
   idle: { label: '空闲就绪', cls: 'kb-badge-ok' },
   scanning: { label: '扫描文件中', cls: 'kb-badge-info' },
@@ -1086,13 +1094,22 @@ export function SettingsTab({
           </div>
           <div className="kb-row">
             <div className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-              int8 向量条目
+              int8 向量条目{typeof index.dims === 'number' && index.dims > 0 ? `（${index.dims} 维）` : ''}
             </div>
             <div className="mt-1 text-2xl font-extrabold" style={{ color: 'var(--kb-text-heading)' }}>
               {index.vectorCount}
             </div>
+            <div className="mt-1 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+              内存占用约 {formatBytes(index.vectorBytes ?? 0)}
+            </div>
           </div>
         </div>
+
+        {isVectorScaleHot(index) && (
+          <div className="mt-2 text-xs" style={{ color: 'var(--kb-amber)' }}>
+            块数/向量内存接近暴力检索上限（5 万块 / 约 200MB），搜索可能变慢；届时建议启用向量索引（HNSW/IVF）或拆分知识库。
+          </div>
+        )}
 
         {(index.state === 'scanning' || index.state === 'indexing' || index.queued > 0) && (
           <div className="mt-3 text-xs" style={{ color: 'var(--kb-text-muted)' }}>

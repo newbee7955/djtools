@@ -465,3 +465,77 @@ test('card-logic and card-window support custom entryTypes dropdown and suggeste
   assert.equal(decisions[0].adoptSuggestedType, true)
   assert.equal(decisions[0].overrides.type, 'meeting')
 })
+
+test('high-risk cards pause auto-save and wait for manual confirmation', () => {
+  const winSrc = readFileSync(new URL('../src/main/kb/card-window.ts', import.meta.url), 'utf8')
+  const match = winSrc.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(match)
+  const { document, cards } = createMockDom()
+  let onStateCb = null
+
+  const sandbox = {
+    document,
+    window: {
+      kbCardAPI: {
+        onState: (cb) => {
+          onStateCb = cb
+          return () => {}
+        },
+        decide: () => Promise.resolve(),
+        ready: () => Promise.resolve()
+      }
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Set,
+    Map,
+    Array,
+    String,
+    Boolean,
+    Math,
+    Object
+  }
+  sandbox.window.window = sandbox.window
+  vm.runInNewContext(match[1], sandbox)
+
+  const base = (jobId, extra = {}) => ({
+    jobId,
+    title: `标题-${jobId}`,
+    space: '开发',
+    category: '后端',
+    isNewCategory: false,
+    type: 'knowledge',
+    tags: [],
+    privacy: 'normal',
+    summaryFirstLine: '摘要',
+    spaces: ['开发'],
+    categoryTree: { 开发: ['后端'] },
+    aiStatus: 'done',
+    autoSaveMs: 5000,
+    queuedMoreCount: 0,
+    ...extra
+  })
+
+  onStateCb(
+    [
+      base('job-update', {
+        relations: [{ targetPath: '开发/后端/old.md', targetTitle: '旧', relation: 'update', reason: '已升级' }]
+      }),
+      base('job-conflict', {
+        relations: [{ targetPath: '开发/后端/old2.md', targetTitle: '旧2', relation: 'conflict', reason: '结论相反' }]
+      }),
+      base('job-sens', { sensitiveWarning: ['检测到疑似 API Key'] }),
+      base('job-private', { privacy: 'private' }),
+      base('job-normal')
+    ],
+    0
+  )
+
+  assert.equal(cards.children.length, 5)
+  // High-risk cards must wait for manual confirmation instead of auto-saving
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal(cards.children[i].querySelector('.cd').textContent, '等待确认')
+  }
+  // Ordinary cards keep the 5s countdown
+  assert.match(cards.children[4].querySelector('.cd').textContent, /秒后自动保存/)
+})

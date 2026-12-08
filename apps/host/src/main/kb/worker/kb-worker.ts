@@ -340,7 +340,9 @@ export class KbWorkerRuntime {
             needsRebuild: false,
             docCount: 0,
             chunkCount: 0,
-            vectorCount: 0
+            vectorCount: 0,
+            dims: 0,
+            vectorBytes: 0
           }
         }
         return this.coordinator.getStatus()

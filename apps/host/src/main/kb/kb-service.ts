@@ -1601,6 +1601,8 @@ export class KbService {
           docCount: 0,
           chunkCount: 0,
           vectorCount: 0,
+          dims: 0,
+          vectorBytes: 0,
           ...(workerError ? { error: workerError } : {})
         }
     const model = await this.modelManager.getStatus()

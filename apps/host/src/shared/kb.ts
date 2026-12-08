@@ -328,6 +328,10 @@ export interface KbIndexStatus {
   docCount: number
   chunkCount: number
   vectorCount: number
+  /** Active embedding dims (0 when FTS-only). */
+  dims: number
+  /** Estimated in-memory vector bytes (vectorCount * dims, int8). */
+  vectorBytes: number
   error?: string
 }
 

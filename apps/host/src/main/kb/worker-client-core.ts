@@ -131,7 +131,9 @@ function createDefaultProgress(): KbIndexProgress {
     needsRebuild: false,
     docCount: 0,
     chunkCount: 0,
-    vectorCount: 0
+    vectorCount: 0,
+    dims: 0,
+    vectorBytes: 0
   }
 }
 
