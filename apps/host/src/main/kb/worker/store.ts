@@ -559,7 +559,6 @@ export class KbIndexStore {
           input.aiStatus,
           docId
         )
-        db.prepare('DELETE FROM chunks WHERE doc_id = ?').run(docId)
       } else {
         const res = db
           .prepare(
@@ -596,30 +595,96 @@ export class KbIndexStore {
         `INSERT INTO chunks (doc_id, ord, heading, text, segmented, text_hash, is_summary)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
+      const updateChunk = db.prepare(
+        `UPDATE chunks SET ord = ?, heading = ?, text = ?, segmented = ?, text_hash = ?, is_summary = ?
+         WHERE id = ? AND doc_id = ?`
+      )
       const insertVector = db.prepare(
-        'INSERT INTO vectors (chunk_id, scale, data) VALUES (?, ?, ?)'
+        'INSERT INTO vectors (chunk_id, scale, data) VALUES (?, ?, ?) ON CONFLICT(chunk_id) DO UPDATE SET scale = excluded.scale, data = excluded.data'
       )
 
-      for (const chunk of input.chunks) {
-        const segmented =
-          chunk.segmented ??
-          segmentZh(
-            chunk.isSummary || chunk.ord === 0
-              ? [input.title, ...input.tags, chunk.heading, chunk.text].filter(Boolean).join(' ')
-              : [chunk.heading, chunk.text].filter(Boolean).join(' ')
+      if (existing) {
+        // Diff reuse: keep chunk IDs stable for unchanged textHash to avoid FTS/vector churn
+        const oldRows = db
+          .prepare('SELECT id, text_hash AS textHash FROM chunks WHERE doc_id = ? ORDER BY id ASC')
+          .all(docId) as Array<{ id: number; textHash: string }>
+        const byHash = new Map<string, number[]>()
+        for (const r of oldRows) {
+          const k = String(r.textHash)
+          if (!byHash.has(k)) byHash.set(k, [])
+          byHash.get(k)!.push(Number(r.id))
+        }
+        const reusedIds = new Set<number>()
+        for (const chunk of input.chunks) {
+          const segmented =
+            chunk.segmented ??
+            segmentZh(
+              chunk.isSummary || chunk.ord === 0
+                ? [input.title, ...input.tags, chunk.heading, chunk.text].filter(Boolean).join(' ')
+                : [chunk.heading, chunk.text].filter(Boolean).join(' ')
+            )
+          const queue = byHash.get(chunk.textHash)
+          const reuseId = queue && queue.length > 0 ? queue.shift()! : null
+          if (reuseId !== null) {
+            updateChunk.run(
+              chunk.ord,
+              chunk.heading,
+              chunk.text,
+              segmented,
+              chunk.textHash,
+              chunk.isSummary ? 1 : 0,
+              reuseId,
+              docId
+            )
+            reusedIds.add(reuseId)
+            if (chunk.vector) {
+              insertVector.run(reuseId, chunk.vector.scale, chunk.vector.data)
+            }
+          } else {
+            const chunkRes = insertChunk.run(
+              docId,
+              chunk.ord,
+              chunk.heading,
+              chunk.text,
+              segmented,
+              chunk.textHash,
+              chunk.isSummary ? 1 : 0
+            )
+            const chunkId = Number(chunkRes.lastInsertRowid)
+            reusedIds.add(chunkId)
+            if (chunk.vector) {
+              insertVector.run(chunkId, chunk.vector.scale, chunk.vector.data)
+            }
+          }
+        }
+        if (reusedIds.size === 0) {
+          db.prepare('DELETE FROM chunks WHERE doc_id = ?').run(docId)
+        } else {
+          const placeholders = [...reusedIds].map(() => '?').join(',')
+          db.prepare(`DELETE FROM chunks WHERE doc_id = ? AND id NOT IN (${placeholders})`).run(docId, ...[...reusedIds])
+        }
+      } else {
+        for (const chunk of input.chunks) {
+          const segmented =
+            chunk.segmented ??
+            segmentZh(
+              chunk.isSummary || chunk.ord === 0
+                ? [input.title, ...input.tags, chunk.heading, chunk.text].filter(Boolean).join(' ')
+                : [chunk.heading, chunk.text].filter(Boolean).join(' ')
+            )
+          const chunkRes = insertChunk.run(
+            docId,
+            chunk.ord,
+            chunk.heading,
+            chunk.text,
+            segmented,
+            chunk.textHash,
+            chunk.isSummary ? 1 : 0
           )
-        const chunkRes = insertChunk.run(
-          docId,
-          chunk.ord,
-          chunk.heading,
-          chunk.text,
-          segmented,
-          chunk.textHash,
-          chunk.isSummary ? 1 : 0
-        )
-        const chunkId = Number(chunkRes.lastInsertRowid)
-        if (chunk.vector) {
-          insertVector.run(chunkId, chunk.vector.scale, chunk.vector.data)
+          const chunkId = Number(chunkRes.lastInsertRowid)
+          if (chunk.vector) {
+            insertVector.run(chunkId, chunk.vector.scale, chunk.vector.data)
+          }
         }
       }
 
