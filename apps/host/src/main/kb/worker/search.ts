@@ -349,9 +349,13 @@ export function hybridSearch(
     }
   }
 
-  const ftsQuery = buildFtsQuery(params.query)
-  if (ftsQuery) {
-    const ftsTop = store.ftsSearch(ftsQuery, BRANCH_TOP_K, allowedDocIds)
+  const andQuery = buildFtsQuery(params.query, 'and')
+  if (andQuery) {
+    let ftsTop = store.ftsSearch(andQuery, BRANCH_TOP_K, allowedDocIds)
+    if (ftsTop.length === 0) {
+      const orQuery = buildFtsQuery(params.query, 'or')
+      if (orQuery !== andQuery) ftsTop = store.ftsSearch(orQuery, BRANCH_TOP_K, allowedDocIds)
+    }
     for (let idx = 0; idx < ftsTop.length; idx += 1) {
       const item = ftsTop[idx]
       const ftsRank = idx + 1

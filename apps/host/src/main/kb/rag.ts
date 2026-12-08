@@ -79,6 +79,7 @@ export interface RagAskDeps {
   getAdjacentChunks?: GetAdjacentChunksFn
   ensureCloudConsent?: () => Promise<boolean>
   tokenBudget?: number
+  minVectorScore?: number
 }
 
 export interface RagSummarizeDeps {
@@ -481,17 +482,20 @@ export async function buildRagCitationsAndContext(
   const maxImageBytes = Math.max(0, options?.maxImageBytes ?? RAG_MAX_IMAGE_THUMBNAIL_BYTES)
 
   // Pre-verify disk privacy to defend against stale-index entries recently flipped to `privacy: private`
+  // Parallelize with concurrency 8 (was sequential lstat+readFile per hit)
   const initialSafeHits = hits.filter((h) => h && h.privacy !== 'private')
   const preProbed = new Map<string, EntryProbeInfo>()
   const safeHits: KbSearchHit[] = []
-  for (const hit of initialSafeHits) {
-    let probe = preProbed.get(hit.path)
-    if (!probe) {
-      probe = await probeEntryMetadata(rootDir, hit, 0)
+  const CONCURRENCY = 8
+  for (let i = 0; i < initialSafeHits.length; i += CONCURRENCY) {
+    const batch = initialSafeHits.slice(i, i + CONCURRENCY)
+    const probes = await Promise.all(batch.map((hit) => probeEntryMetadata(rootDir, hit, 0)))
+    for (let j = 0; j < batch.length; j += 1) {
+      const hit = batch[j]
+      const probe = probes[j]
       preProbed.set(hit.path, probe)
+      if (!probe.isPrivate) safeHits.push(hit)
     }
-    if (probe.isPrivate) continue
-    safeHits.push(hit)
   }
 
   const docRelationsMap = new Map<string, { supersedes: string[]; supersededBy: string | null }>()
@@ -797,11 +801,14 @@ export async function buildRagCitationsAndContext(
 }
 
 async function buildFallbackCitations(rootDir: string, hits: readonly KbSearchHit[]): Promise<KbChatCitation[]> {
+  const candidates = hits.filter((h) => h && h.privacy !== 'private').slice(0, 3)
+  const probes = await Promise.all(
+    candidates.map((hit) => probeEntryMetadata(rootDir, hit, RAG_MAX_IMAGE_THUMBNAIL_BYTES))
+  )
   const out: KbChatCitation[] = []
-  const candidates = hits.filter((h) => h && h.privacy !== 'private')
-  for (const hit of candidates) {
-    if (out.length >= 3) break
-    const probe = await probeEntryMetadata(rootDir, hit, RAG_MAX_IMAGE_THUMBNAIL_BYTES)
+  for (let i = 0; i < candidates.length; i += 1) {
+    const hit = candidates[i]
+    const probe = probes[i]
     if (probe.isPrivate) continue
     const topSnippet = hit.snippets?.[0]
     out.push({
@@ -1045,8 +1052,9 @@ export async function askKnowledgeBaseStream(
     const nonPrivateHits = (searchRes.hits ?? []).filter((h) => h && h.privacy !== 'private')
     const anyFtsHit = nonPrivateHits.some((h) => h.ftsHit)
     const topVectorScore = nonPrivateHits.reduce((best, h) => Math.max(best, h.maxVectorScore ?? 0), 0)
+    const minScore = deps.minVectorScore ?? RAG_MIN_VECTOR_SCORE
     const failsRelevanceGate =
-      nonPrivateHits.length === 0 || (!anyFtsHit && topVectorScore < RAG_MIN_VECTOR_SCORE)
+      nonPrivateHits.length === 0 || (!anyFtsHit && topVectorScore < minScore)
 
     const nowUser = new Date().toISOString()
     const userMessage: KbChatMessage = {
