@@ -165,3 +165,15 @@ test('account window only enables OS capture exclusion while this desktop is act
  assert.match(win,/shouldProtectAccountWindow/)
  assert.match(win,/service\.onEvent\(/)
 })
+test('account window boot state is only clearable by the running preload',()=>{
+ // Static boot indicator: visible until the preload ready handler hides it,
+ // so a dead preload can never present a silently dead window.
+ assert.match(remoteAccountHtml, /id="bootmsg"/)
+ assert.ok(remoteAccountHtml.indexOf('id="bootmsg"')<remoteAccountHtml.indexOf('id="guest"'))
+})
+test('account window escalates a never-loading preload instead of staying dead',async()=>{
+ const w=await readFile(new URL('../src/main/container/remote-account-window.ts',import.meta.url),'utf8')
+ assert.match(w,/remote-account:loaded/)
+ assert.match(w,/preload-error/)
+ assert.match(w,/账号窗口初始化失败/)
+})

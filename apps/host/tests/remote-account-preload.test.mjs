@@ -4,7 +4,7 @@ import { register } from 'node:module'
 import { readFile } from 'node:fs/promises'
 
 register('./electron-stub-loader.mjs', import.meta.url)
-const { ipcRenderer, invokeCalls, onceHandlers, resetIpcStub } = await import('./electron-ipc-stub.mjs')
+const { ipcRenderer, invokeCalls, sentMessages, onceHandlers, resetIpcStub } = await import('./electron-ipc-stub.mjs')
 
 function makeElement(tag = 'div') {
   return {
@@ -144,4 +144,18 @@ test('account window surfaces invoke errors in the message line', async () => {
   } finally {
     stub.ipcRenderer.invoke = origInvoke
   }
+})
+
+test('ready clears the boot indicator and acks the main process', async () => {
+  resetIpcStub()
+  installDom()
+  await import('../src/preload/remote-account.ts?isolate=boot')
+  const { document: doc } = globalThis
+  assert.equal(doc.getElementById('bootmsg').hidden, false)
+  ipcRenderer.__nextResult = { origin: 'x', publicKey: '', deviceCode: '', displayName: '', email: null }
+  onceHandlers.get('remote-account:ready')({}, { origin: 'https://acct.test:9443' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(doc.getElementById('bootmsg').hidden, true)
+  assert.ok(sentMessages.some((m) => m.channel === 'remote-account:loaded'))
+  await new Promise((r) => setTimeout(r, 60))
 })

@@ -25,6 +25,8 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
     return result
   }
   let mode:'login'|'register'|'reset'='login', selected='', busy=false
+  el('bootmsg').hidden = true
+  try { ipcRenderer.send('remote-account:loaded') } catch {}
   el('origin').textContent = model.origin
   function form(next:typeof mode) {
     mode=next;clearHuman()
