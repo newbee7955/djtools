@@ -76,6 +76,7 @@ import { initKbDirectory, KbConfigStore, validateSpaces, type KbBackupPayload } 
 import { KbIngestPipeline } from './kb-ingest-pipeline.ts'
 import { collectPendingEntries } from './pending-entries.ts'
 import {
+  RAG_MIN_VECTOR_SCORE,
   askKnowledgeBaseStream,
   promoteSummaryToChat,
   summarizeSearchResultsStream,
@@ -553,8 +554,18 @@ export class KbService {
     return this.chatStore
   }
 
-  private buildRagAiClient(aiCore: AiServiceCore): RagAiClient {
-    return {
+  /**
+   * Resolve the RAG relevance-gate threshold for the active embedding backend.
+   * Local bge int8 vectors are calibrated at 0.45; remote high-dim embeddings
+   * baseline higher, so use a stricter gate. TODO: calibrate both against the
+   * 50-query recall benchmark (kb-benchmark.test.mjs) with real user corpora.
+   */
+  private resolveRagMinScore(): number {
+    if (this.activeEmbeddingKey?.startsWith('remote:')) return 0.5
+    return RAG_MIN_VECTOR_SCORE
+  }
+
+  private buildRagAiClient(aiCore: AiServiceCore): RagAiClient {    return {
       chat: (purpose, request, options) => aiCore.chat(purpose, request, options),
       chatStream: (purpose, request, onDelta, options) => aiCore.chatStream(purpose, request, onDelta, options)
     }
@@ -1260,7 +1271,8 @@ export class KbService {
           search: (searchReq) => this.search(searchReq),
           getAdjacentChunks: (pairs) =>
             this.workerClient ? this.workerClient.getAdjacentChunks(pairs) : Promise.resolve([]),
-          ensureCloudConsent: () => this.ensureCloudConsent(aiCore, false)
+          ensureCloudConsent: () => this.ensureCloudConsent(aiCore, false),
+          minVectorScore: this.resolveRagMinScore()
         },
         { ...req, requestId },
         (event) => {

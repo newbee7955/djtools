@@ -125,6 +125,20 @@ function sanitizeScope(scope?: KbChatScope): KbChatScope | undefined {
   }
 }
 
+const ANAPHORA_RE = /(这|那|它|其|上述|刚才|上文|它们|这些|那些)/
+
+/**
+ * Heuristic: skip the LLM rewrite pass when a follow-up looks self-contained
+ * (no anaphora markers and long enough to carry its own entities). Saves one
+ * LLM round-trip on turn 2+.
+ */
+export function shouldRewriteFollowUp(question: string): boolean {
+  const q = String(question ?? '').trim()
+  if (!q) return false
+  if (q.length < 12) return true
+  return ANAPHORA_RE.test(q)
+}
+
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true
   if (err instanceof Error) {
@@ -1024,7 +1038,7 @@ export async function askKnowledgeBaseStream(
     }
 
     let effectiveQuery = question
-    if (priorMessages.length > 0) {
+    if (priorMessages.length > 0 && shouldRewriteFollowUp(question)) {
       await assertCloudConsent(deps.ensureCloudConsent)
       consentVerified = true
       effectiveQuery = await rewriteFollowUpQuery(deps.ai, question, priorMessages, signal)
