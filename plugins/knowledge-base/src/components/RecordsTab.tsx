@@ -24,6 +24,8 @@ import {
 type SourceFilterStatus = 'all' | 'modified' | 'missing' | 'synced'
 
 const INITIAL_VISIBLE_SOURCES = 50
+const INITIAL_VISIBLE_PENDING = 30
+const INITIAL_VISIBLE_JOBS = 30
 
 interface RecordsTabProps {
   entryTypes?: KbEntryTypeConfig[]
@@ -79,6 +81,8 @@ export function RecordsTab({
   const [sourceFilterText, setSourceFilterText] = useState('')
   const [sourceStatusFilter, setSourceStatusFilter] = useState<SourceFilterStatus>('all')
   const [showAllSources, setShowAllSources] = useState(false)
+  const [showAllPending, setShowAllPending] = useState(false)
+  const [showAllJobs, setShowAllJobs] = useState(false)
   const [syncNotice, setSyncNotice] = useState<{ type: 'success' | 'warn' | 'error'; text: string } | null>(null)
 
   // Broken source-link batch remap UI state
@@ -125,6 +129,16 @@ export function RecordsTab({
   const visibleSources = useMemo(
     () => (showAllSources ? filteredSources : filteredSources.slice(0, INITIAL_VISIBLE_SOURCES)),
     [filteredSources, showAllSources]
+  )
+
+  const visiblePendingEntries = useMemo(
+    () => (showAllPending ? pendingEntries : pendingEntries.slice(0, INITIAL_VISIBLE_PENDING)),
+    [pendingEntries, showAllPending]
+  )
+
+  const visibleJobs = useMemo(
+    () => (showAllJobs ? jobs : jobs.slice(0, INITIAL_VISIBLE_JOBS)),
+    [jobs, showAllJobs]
   )
 
   const selectedRemapMappings = useMemo<KbSourceRemapMapping[]>(() => {
@@ -776,8 +790,9 @@ export function RecordsTab({
         {pendingEntries.length === 0 ? (
           <div className="kb-empty !py-6">暂无待归类条目，所有内容均已整理完成。</div>
         ) : (
+          <>
           <div className="flex flex-col gap-2.5">
-            {pendingEntries.map((entry) => {
+            {visiblePendingEntries.map((entry) => {
               const isWorking = reprocessingPath === entry.relativePath
               return (
                 <div key={entry.relativePath} className="kb-row">
@@ -840,6 +855,23 @@ export function RecordsTab({
               )
             })}
           </div>
+          {pendingEntries.length > INITIAL_VISIBLE_PENDING && (
+            <div className="mt-3 flex items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--kb-border)' }}>
+              <span className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                当前显示 {visiblePendingEntries.length} / {pendingEntries.length} 条
+              </span>
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm"
+                onClick={() => setShowAllPending((prev) => !prev)}
+              >
+                {showAllPending
+                  ? `收起至前 ${INITIAL_VISIBLE_PENDING} 条`
+                  : `显示全部（共 ${pendingEntries.length} 条）`}
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
 
@@ -858,8 +890,9 @@ export function RecordsTab({
         {jobs.length === 0 ? (
           <div className="kb-empty !py-6">暂无收录历史记录。</div>
         ) : (
+          <>
           <div className="flex flex-col gap-2">
-            {jobs.map((job) => {
+            {visibleJobs.map((job) => {
               const stateMeta = JOB_STATE_META[job.state] ?? { label: job.state, badgeClass: 'kb-badge-muted' }
               const { undoable, expired24h } = isJobUndoable(job)
               const displayName =
@@ -938,6 +971,23 @@ export function RecordsTab({
               )
             })}
           </div>
+          {jobs.length > INITIAL_VISIBLE_JOBS && (
+            <div className="mt-3 flex items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--kb-border)' }}>
+              <span className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                当前显示 {visibleJobs.length} / {jobs.length} 条
+              </span>
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm"
+                onClick={() => setShowAllJobs((prev) => !prev)}
+              >
+                {showAllJobs
+                  ? `收起至前 ${INITIAL_VISIBLE_JOBS} 条`
+                  : `显示全部（共 ${jobs.length} 条）`}
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>
