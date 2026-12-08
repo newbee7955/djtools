@@ -199,6 +199,7 @@ function buildCardHtml(): string {
   .row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
   .title { font-weight: 600; color: #f8fafc; width: 100%; background: rgba(30, 41, 59, 0.65); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 6px; padding: 4px 7px; font-size: 12px; }
   select, input.cat, input.tags { background: #1e293b; color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 6px; padding: 3px 6px; font-size: 11px; min-width: 0; }
+  select:disabled { opacity: 0.55; cursor: not-allowed; }
   input.cat, input.tags { flex: 1; }
   input:focus, select:focus { outline: 1px solid #10b981; border-color: #10b981; }
   .warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.28); border-radius: 6px; padding: 4px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.35; }
@@ -435,8 +436,16 @@ function buildCardHtml(): string {
       if (t.id === state.type) opt.selected = true;
       typeSel.appendChild(opt);
     }
+    let adoptChk = null;
     typeSel.value = state.type;
-    typeSel.onchange = () => { state.type = typeSel.value; };
+    typeSel.onchange = () => {
+      state.type = typeSel.value;
+      if (adoptChk && adoptChk.checked) {
+        adoptChk.checked = false;
+        state.adoptSuggestedType = false;
+        typeSel.disabled = false;
+      }
+    };
 
     const privSel = document.createElement('select');
     privSel.className = 'priv';
@@ -470,12 +479,14 @@ function buildCardHtml(): string {
       suggestTitle.textContent = '✨ AI 建议新建类型：' + c.suggestedNewType.label + '（' + c.suggestedNewType.id + '）';
       const adoptLabel = document.createElement('label');
       adoptLabel.className = 'adopt-type-label';
-      const adoptChk = document.createElement('input');
+      adoptChk = document.createElement('input');
       adoptChk.type = 'checkbox';
       adoptChk.className = 'adopt-type-chk';
       adoptChk.checked = false;
       adoptChk.onchange = () => {
-        state.adoptSuggestedType = Boolean(adoptChk.checked);
+        const checked = Boolean(adoptChk.checked);
+        state.adoptSuggestedType = checked;
+        typeSel.disabled = checked;
       };
       const adoptText = document.createElement('span');
       adoptText.textContent = '采纳并加入类型表';

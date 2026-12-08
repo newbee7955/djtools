@@ -998,7 +998,7 @@ test('hybridSearch supports browse-mode empty query across space, categoryPrefix
       ['开发/前端/React/note.md']
     )
 
-    // 3. Filter by tags
+    // 3. Filter by tags (including case-insensitive matching)
     const tagRes = hybridSearch(store, cache, {
       query: '',
       queryVector: null,
@@ -1007,6 +1007,26 @@ test('hybridSearch supports browse-mode empty query across space, categoryPrefix
     assert.deepEqual(
       tagRes.hits.map((h) => h.path),
       ['开发/前端/React/note.md', '开发/前端工程/vite.md']
+    )
+
+    const ciTagRes = hybridSearch(store, cache, {
+      query: '',
+      queryVector: null,
+      filters: { tags: ['react', '前端'] }
+    })
+    assert.deepEqual(
+      ciTagRes.hits.map((h) => h.path),
+      ['开发/前端/React/note.md']
+    )
+
+    const ciUpperTagRes = hybridSearch(store, cache, {
+      query: 'React',
+      queryVector: null,
+      filters: { tags: ['REACT'] }
+    })
+    assert.deepEqual(
+      ciUpperTagRes.hits.map((h) => h.path),
+      ['开发/前端/React/note.md']
     )
 
     // 4. Filter by custom entry type

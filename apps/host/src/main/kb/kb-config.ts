@@ -20,6 +20,7 @@ import {
 } from '../../shared/kb.ts'
 
 const INVALID_SPACE_RE = /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
 const BUILTIN_ENTRY_TYPE_SET = new Set<string>(KB_ENTRY_TYPES)
 const MAX_ENTRY_TYPES = 30
@@ -65,11 +66,12 @@ function sanitizeBackupEntryTypes(rawTypes: unknown): KbEntryTypeConfig[] {
     const candidate = item as Partial<KbEntryTypeConfig>
     const id = typeof candidate.id === 'string' ? candidate.id.trim() : ''
     if (!KB_ENTRY_TYPE_ID_RE.test(id) || seenIds.has(id)) continue
-    const label = typeof candidate.label === 'string' ? candidate.label.trim() : ''
+    if (typeof candidate.label !== 'string' || CONTROL_CHAR_RE.test(candidate.label)) continue
+    const label = candidate.label.trim()
     if (!label || label.length > 24) continue
     let description: string | undefined
     if (candidate.description !== undefined) {
-      if (typeof candidate.description !== 'string') continue
+      if (typeof candidate.description !== 'string' || CONTROL_CHAR_RE.test(candidate.description)) continue
       const trimmedDesc = candidate.description.trim()
       if (trimmedDesc.length > 120) continue
       if (trimmedDesc) description = trimmedDesc
@@ -87,7 +89,11 @@ function sanitizeBackupEntryTypes(rawTypes: unknown): KbEntryTypeConfig[] {
       }
       const f = rawField as Partial<KbEntryTypeFieldDef>
       const key = typeof f.key === 'string' ? f.key.trim() : ''
-      const fieldLabel = typeof f.label === 'string' ? f.label.trim() : ''
+      if (typeof f.label !== 'string' || CONTROL_CHAR_RE.test(f.label)) {
+        fieldsValid = false
+        break
+      }
+      const fieldLabel = f.label.trim()
       if (!FIELD_KEY_RE.test(key) || seenKeys.has(key) || !fieldLabel || fieldLabel.length > 24) {
         fieldsValid = false
         break
@@ -134,13 +140,16 @@ export function validateEntryTypes(entryTypes: KbEntryTypeConfig[]): KbEntryType
     if (seenIds.has(id)) {
       throw new Error(`条目类型 ID 重复：${id}`)
     }
-    const label = typeof item.label === 'string' ? item.label.trim() : ''
+    if (typeof item.label !== 'string' || CONTROL_CHAR_RE.test(item.label)) {
+      throw new Error(`条目类型「${id}」的名称无效`)
+    }
+    const label = item.label.trim()
     if (!label || label.length > 24) {
       throw new Error(`条目类型「${id}」的名称无效`)
     }
     let description: string | undefined
     if (item.description !== undefined) {
-      if (typeof item.description !== 'string') {
+      if (typeof item.description !== 'string' || CONTROL_CHAR_RE.test(item.description)) {
         throw new Error(`条目类型「${id}」的描述格式无效`)
       }
       const trimmedDesc = item.description.trim()
@@ -167,7 +176,10 @@ export function validateEntryTypes(entryTypes: KbEntryTypeConfig[]): KbEntryType
       if (seenKeys.has(key)) {
         throw new Error(`条目类型「${id}」的字段 key 重复：${key}`)
       }
-      const fieldLabel = typeof field.label === 'string' ? field.label.trim() : ''
+      if (typeof field.label !== 'string' || CONTROL_CHAR_RE.test(field.label)) {
+        throw new Error(`条目类型「${id}」的字段「${key}」名称无效`)
+      }
+      const fieldLabel = field.label.trim()
       if (!fieldLabel || fieldLabel.length > 24) {
         throw new Error(`条目类型「${id}」的字段「${key}」名称无效`)
       }
@@ -498,6 +510,37 @@ export class KbConfigStore {
       await this.init()
       const next = this.buildNextConfig(patch)
       return this.persistAndApply(next)
+    })
+  }
+
+  /**
+   * Atomically validate and append a custom entry type if it does not already exist and the
+   * 30-type cap has not been reached. Serialized through the store's write queue to prevent
+   * lost updates across concurrent ingest confirmations.
+   */
+  public async addEntryTypeIfRoom(
+    newType: KbEntryTypeConfig
+  ): Promise<{ added: boolean; entryTypes: KbEntryTypeConfig[] }> {
+    return this.serializeWrite(async () => {
+      await this.init()
+      const validatedSingle = validateEntryTypes([newType])
+      const targetId = typeof newType?.id === 'string' ? newType.id.trim() : ''
+      const normalizedNew = validatedSingle.find((t) => t.id === targetId)
+      if (!normalizedNew) {
+        throw new Error('条目类型配置格式无效')
+      }
+      const current = this.getConfig()
+      if (current.entryTypes.some((t) => t.id === normalizedNew.id)) {
+        return { added: false, entryTypes: cloneEntryTypes(current.entryTypes) }
+      }
+      if (current.entryTypes.length >= MAX_ENTRY_TYPES) {
+        return { added: false, entryTypes: cloneEntryTypes(current.entryTypes) }
+      }
+      const next = this.buildNextConfig({
+        entryTypes: [...current.entryTypes, normalizedNew]
+      })
+      const applied = await this.persistAndApply(next)
+      return { added: true, entryTypes: applied.entryTypes }
     })
   }
 

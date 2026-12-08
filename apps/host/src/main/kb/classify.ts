@@ -13,6 +13,7 @@ import type { AiChatMessage, AiChatRequest, AiChatResult } from '../ai/openai-co
 import { sanitizeCategoryPath } from './entry-writer.ts'
 
 const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
 export interface ClassifyInput {
   spaces: string[]
@@ -139,10 +140,15 @@ function sanitizeSuggestedNewType(
   const rec = raw as Record<string, unknown>
   const id = typeof rec.id === 'string' ? rec.id.trim().toLowerCase() : ''
   if (!KB_ENTRY_TYPE_ID_RE.test(id) || existingTypeIds.has(id)) return undefined
-  const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+  if (typeof rec.label !== 'string' || CONTROL_CHAR_RE.test(rec.label)) return undefined
+  const label = rec.label.trim()
   if (!label || label.length > 24) return undefined
-  const rawDesc = typeof rec.description === 'string' ? rec.description.trim() : ''
-  const description = rawDesc ? rawDesc.slice(0, 120) : undefined
+  let description: string | undefined
+  if (rec.description !== undefined && rec.description !== null) {
+    if (typeof rec.description !== 'string' || CONTROL_CHAR_RE.test(rec.description)) return undefined
+    const rawDesc = rec.description.trim()
+    description = rawDesc ? rawDesc.slice(0, 120) : undefined
+  }
   if (!Array.isArray(rec.fields) || rec.fields.length < 1 || rec.fields.length > 6) return undefined
 
   const seenKeys = new Set<string>()
@@ -151,7 +157,8 @@ function sanitizeSuggestedNewType(
     if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined
     const f = item as Record<string, unknown>
     const key = typeof f.key === 'string' ? f.key.trim() : ''
-    const fieldLabel = typeof f.label === 'string' ? f.label.trim() : ''
+    if (typeof f.label !== 'string' || CONTROL_CHAR_RE.test(f.label)) return undefined
+    const fieldLabel = f.label.trim()
     const kind = f.kind
     if (!FIELD_KEY_RE.test(key) || seenKeys.has(key) || !fieldLabel || fieldLabel.length > 24) {
       return undefined

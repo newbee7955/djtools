@@ -227,7 +227,7 @@ test('collectPendingEntries scans only 收件箱/ plus SQLite-reported pending p
     )
     writeFileSync(
       join(root, '开发', 'vault-pending.md'),
-      '---\ntitle: 开发空间待处理\nspace: 开发\nai:\n  status: pending\n---\n\n> **摘要**：通过索引查出\n',
+      '---\ntitle: 开发空间待处理\nspace: 开发\ntype: meeting\nai:\n  status: pending\n---\n\n> **摘要**：通过索引查出\n',
       'utf8'
     )
     writeFileSync(
@@ -252,6 +252,8 @@ test('collectPendingEntries scans only 收件箱/ plus SQLite-reported pending p
       combined.map((e) => e.relativePath).sort(),
       [`${KB_RESERVED_INBOX_SPACE}/inbox-note.md`, '开发/vault-pending.md'].sort()
     )
+    const vaultPending = combined.find((e) => e.relativePath === '开发/vault-pending.md')
+    assert.equal(vaultPending?.type, 'meeting')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -359,6 +361,96 @@ test('validateEntryTypes and KbConfigStore persist custom entry types, backup/me
       overwritten.entryTypes.map((t) => t.id),
       ['book_note', 'knowledge']
     )
+
+    // Control characters / newlines rejected in validateEntryTypes & backup import
+    assert.throws(
+      () => validateEntryTypes([{ id: 'bad1', label: '非法\n标题', fields: [{ key: 'a', label: 'A', kind: 'text' }] }]),
+      /名称无效/
+    )
+    assert.throws(
+      () =>
+        validateEntryTypes([
+          { id: 'bad2', label: '正常', description: '含换行\r\n注入', fields: [{ key: 'a', label: 'A', kind: 'text' }] }
+        ]),
+      /描述格式无效/
+    )
+    assert.throws(
+      () =>
+        validateEntryTypes([
+          { id: 'bad3', label: '正常', fields: [{ key: 'a', label: '小节\n## 注入', kind: 'text' }] }
+        ]),
+      /字段「a」名称无效/
+    )
+    const backupWithControlChars = await reloaded.importFromBackup(
+      {
+        entryTypes: [
+          { id: 'evil_label', label: '坏\n名', fields: [{ key: 'a', label: 'A', kind: 'text' }] },
+          { id: 'evil_desc', label: '好名', description: '坏\t描述', fields: [{ key: 'a', label: 'A', kind: 'text' }] },
+          { id: 'evil_field', label: '好名', fields: [{ key: 'a', label: '坏\u0000小节', kind: 'text' }] },
+          { id: 'clean_type', label: '干净类型', fields: [{ key: 'summary', label: '要点', kind: 'text' }] }
+        ]
+      },
+      'merge'
+    )
+    assert.equal(backupWithControlChars.entryTypes.some((t) => t.id.startsWith('evil_')), false)
+    assert.equal(backupWithControlChars.entryTypes.some((t) => t.id === 'clean_type'), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('KbConfigStore.addEntryTypeIfRoom serializes concurrent additions and caps gracefully at 30 types', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-addtype-'))
+  try {
+    const configPath = join(dir, 'kb-config.json')
+    const store = new KbConfigStore({ configPath, defaultRootDir: join(dir, 'kb') })
+    await store.init()
+
+    // Reject control chars even through addEntryTypeIfRoom
+    await assert.rejects(
+      () =>
+        store.addEntryTypeIfRoom({
+          id: 'bad_ctrl',
+          label: '坏\n名',
+          fields: [{ key: 'a', label: 'A', kind: 'text' }]
+        }),
+      /名称无效/
+    )
+
+    // Concurrent additions of distinct and duplicate types must not lose updates
+    const [r1, r2, r3] = await Promise.all([
+      store.addEntryTypeIfRoom({ id: 'type_a', label: '类型A', fields: [{ key: 'a', label: 'A', kind: 'text' }] }),
+      store.addEntryTypeIfRoom({ id: 'type_b', label: '类型B', fields: [{ key: 'b', label: 'B', kind: 'list' }] }),
+      store.addEntryTypeIfRoom({ id: 'type_a', label: '类型A重复', fields: [{ key: 'a', label: 'A', kind: 'text' }] })
+    ])
+    assert.equal(r1.added, true)
+    assert.equal(r2.added, true)
+    assert.equal(r3.added, false)
+    assert.equal(store.getConfig().entryTypes.some((t) => t.id === 'type_a'), true)
+    assert.equal(store.getConfig().entryTypes.some((t) => t.id === 'type_b'), true)
+
+    // Fill up to 30 types and verify 31st returns { added: false } without throwing
+    let count = store.getConfig().entryTypes.length
+    let seq = 1
+    while (count < 30) {
+      const res = await store.addEntryTypeIfRoom({
+        id: `cap_${seq++}`,
+        label: `容量${seq}`,
+        fields: [{ key: 'content', label: '内容', kind: 'text' }]
+      })
+      assert.equal(res.added, true)
+      count = res.entryTypes.length
+    }
+    assert.equal(store.getConfig().entryTypes.length, 30)
+
+    const overflow = await store.addEntryTypeIfRoom({
+      id: 'cap_overflow',
+      label: '超出上限',
+      fields: [{ key: 'content', label: '内容', kind: 'text' }]
+    })
+    assert.equal(overflow.added, false)
+    assert.equal(overflow.entryTypes.length, 30)
+    assert.equal(overflow.entryTypes.some((t) => t.id === 'cap_overflow'), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -755,19 +755,25 @@ export class KbIngestPipeline {
       let finalType = decision.overrides?.type ?? classification.type
       if (decision.adoptSuggestedType && classification.suggestedNewType) {
         const suggested = classification.suggestedNewType
-        if (!activeEntryTypes.some((t) => t.id === suggested.id)) {
-          const newType: KbEntryTypeConfig = {
-            id: suggested.id,
-            label: suggested.label,
-            ...(suggested.description ? { description: suggested.description } : {}),
-            fields: suggested.fields.map((f) => ({ key: f.key, label: f.label, kind: f.kind }))
-          }
-          const updatedCfg = await this.deps.configStore.updateConfig({
-            entryTypes: [...activeEntryTypes, newType]
-          })
-          activeEntryTypes = updatedCfg.entryTypes
+        const newType: KbEntryTypeConfig = {
+          id: suggested.id,
+          label: suggested.label,
+          ...(suggested.description ? { description: suggested.description } : {}),
+          fields: suggested.fields.map((f) => ({ key: f.key, label: f.label, kind: f.kind }))
         }
-        finalType = suggested.id
+        try {
+          const { entryTypes } = await this.deps.configStore.addEntryTypeIfRoom(newType)
+          activeEntryTypes = entryTypes
+          finalType = activeEntryTypes.some((t) => t.id === suggested.id) ? suggested.id : classification.type
+        } catch {
+          activeEntryTypes = this.deps.configStore.getConfig().entryTypes
+          finalType = classification.type
+        }
+      }
+      if (!activeEntryTypes.some((t) => t.id === finalType)) {
+        finalType = activeEntryTypes.some((t) => t.id === classification.type)
+          ? classification.type
+          : 'knowledge'
       }
       const finalTags = decision.overrides?.tags ?? classification.tags
       const finalSpaceCfg = cfg.spaces.find((s) => s.name === finalSpace)

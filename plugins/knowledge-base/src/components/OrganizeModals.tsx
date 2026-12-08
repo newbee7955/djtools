@@ -49,9 +49,13 @@ export function CategoryOrganizeModal({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [open, submitting, onClose])
 
+  const fromLower = fromCategory.toLowerCase()
   const mergeOptions = useMemo(
-    () => existingCategories.filter((cat) => cat && cat !== fromCategory),
-    [existingCategories, fromCategory]
+    () =>
+      existingCategories.filter(
+        (cat) => cat && cat !== fromCategory && !cat.toLowerCase().startsWith(`${fromLower}/`)
+      ),
+    [existingCategories, fromCategory, fromLower]
   )
 
   if (!open) return null
@@ -65,6 +69,10 @@ export function CategoryOrganizeModal({
     if (submitting) return
     if (normalizedTarget === fromCategory) {
       setError('目标分类路径与原分类相同，请输入新的分类路径或留空移回空间根目录')
+      return
+    }
+    if (normalizedTarget && normalizedTarget.toLowerCase().startsWith(`${fromLower}/`)) {
+      setError('不能将分类移动到自身的子分类下')
       return
     }
     setSubmitting(true)
@@ -301,7 +309,7 @@ export function TagOrganizeModal({
   if (!open) return null
 
   const selectedStat = tags.find((t) => t.tag === selectedTag) ?? null
-  const normalizedTarget = newTagName.trim().replace(/^#+/, '')
+  const normalizedTarget = newTagName.trim().replace(/^#+/, '').trim()
   const isMerge = Boolean(normalizedTarget && mergeTagOptions.includes(normalizedTarget))
 
   const handleRenameOrMerge = async (e: React.FormEvent) => {

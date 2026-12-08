@@ -33,6 +33,7 @@ export type KbWorkerMethod =
   | 'init'
   | 'search'
   | 'enqueue'
+  | 'delete-paths'
   | 'rebuild'
   | 'pause'
   | 'resume'
@@ -259,6 +260,19 @@ export class KbWorkerClientCore {
       await this.callRpc('enqueue', { relPath, priority })
     } catch {
       // Never block ingestion when worker is transiently restarting or unavailable
+    }
+  }
+
+  /** Explicitly delete one or more KB-relative document paths from the worker SQLite index. */
+  public async deletePaths(relPaths: string[]): Promise<number> {
+    if (!Array.isArray(relPaths) || relPaths.length === 0 || this.stopping || this.circuitBroken || !this.proc) {
+      return 0
+    }
+    try {
+      const res = (await this.callRpc('delete-paths', { relPaths })) as { deleted?: number } | undefined
+      return typeof res?.deleted === 'number' ? res.deleted : 0
+    } catch {
+      return 0
     }
   }
 

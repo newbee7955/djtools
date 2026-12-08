@@ -451,6 +451,39 @@ export class KbIndexCoordinator {
     })
   }
 
+  /** Explicitly delete one or more KB-relative document paths from SQLite and refresh the vector cache. */
+  public deletePaths(relPaths: ReadonlyArray<string>): number {
+    if (this.stopped || !this.started || !Array.isArray(relPaths) || relPaths.length === 0) {
+      return 0
+    }
+    let deletedCount = 0
+    for (const rawPath of relPaths) {
+      if (typeof rawPath !== 'string') continue
+      const normalized = normalizeRelPath(rawPath)
+      if (!normalized || isIgnoredRelPath(normalized)) continue
+      const pendingDebounce = this.debounceTimers.get(normalized)
+      if (pendingDebounce) {
+        clearTimeout(pendingDebounce)
+        this.debounceTimers.delete(normalized)
+      }
+      const queuedTask = this.queue.get(normalized)
+      if (queuedTask) {
+        this.queue.delete(normalized)
+        for (const w of queuedTask.waiters) w.resolve()
+      }
+      if (this.store.deleteDocument(normalized)) {
+        deletedCount += 1
+      }
+    }
+    if (deletedCount > 0) {
+      this.vectorCache = this.store.loadVectorCache()
+      this.vectorCacheDirty = false
+      this.processedSinceCacheLoad = 0
+      this.emitProgress()
+    }
+    return deletedCount
+  }
+
   /** Scan all KB Markdown files and queue a full index rebuild. */
   public async rebuildAll(): Promise<void> {
     if (this.stopped) return

@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_KB_ENTRY_TYPES } from '../src/shared/kb.ts'
 import { initKbDirectory } from '../src/main/kb/kb-config.ts'
 import { normalizeParsedFrontMatter, parseEntryMarkdown, serializeEntryMarkdown } from '../src/main/kb/entry-writer.ts'
 import { buildKbTaxonomy, renameOrMergeCategory, renameOrMergeTag } from '../src/main/kb/taxonomy.ts'
+import { KbIndexCoordinator } from '../src/main/kb/worker/watcher.ts'
 
 function createTempKb() {
   const dir = mkdtempSync(join(tmpdir(), 'kb-taxonomy-'))
@@ -484,7 +485,122 @@ test('renameOrMergeTag renames, merges with deduplication, deletes tags, and ski
     await assert.rejects(() => renameOrMergeTag(dir, { fromTag: 'a'.repeat(51), toTag: 'x' }), /原标签无效/)
     await assert.rejects(() => renameOrMergeTag(dir, { fromTag: 'x', toTag: 'a'.repeat(51) }), /50/)
     await assert.rejects(() => renameOrMergeTag(dir, { fromTag: 'Kubernetes', toTag: 'Kubernetes' }), /相同/)
+    await assert.rejects(() => renameOrMergeTag(dir, { fromTag: 'k8s\n', toTag: 'ok' }), /原标签无效/)
+    await assert.rejects(() => renameOrMergeTag(dir, { fromTag: 'Kubernetes', toTag: 'bad\ntag' }), /非法控制字符/)
+    await assert.rejects(() => renameOrMergeTag(dir, { fromTag: 'Kubernetes', toTag: 'bad\u0000tag' }), /非法控制字符/)
   } finally {
+    cleanup()
+  }
+})
+
+test('renameOrMergeCategory rejects descendant targets and >3-segment or unsanitized fromCategory', async () => {
+  const { dir, cleanup } = createTempKb()
+  try {
+    await initKbDirectory(dir, [{ name: '开发', defaultPrivacy: 'normal' }])
+    writeRawEntry(dir, '开发/前端/a.md', { title: 'A', space: '开发', category: '前端' })
+
+    // Descendant target rejected
+    await assert.rejects(
+      () => renameOrMergeCategory(dir, { space: '开发', fromCategory: '前端', toCategory: '前端/React' }),
+      /不能将分类移动到自身的子分类下/
+    )
+    if (process.platform === 'win32') {
+      await assert.rejects(
+        () => renameOrMergeCategory(dir, { space: '开发', fromCategory: 'React', toCategory: 'react/Hooks' }),
+        /不能将分类移动到自身的子分类下/
+      )
+    }
+
+    // >3-segment fromCategory rejected (must not silently truncate to 3 segments!)
+    await assert.rejects(
+      () => renameOrMergeCategory(dir, { space: '开发', fromCategory: 'a/b/c/d', toCategory: 'x' }),
+      /源分类路径无效/
+    )
+    // Segment exceeding 40 chars rejected without silent truncation
+    await assert.rejects(
+      () => renameOrMergeCategory(dir, { space: '开发', fromCategory: 'a'.repeat(45), toCategory: 'x' }),
+      /源分类路径无效/
+    )
+    // Empty/trailing/control-char segments rejected
+    await assert.rejects(
+      () => renameOrMergeCategory(dir, { space: '开发', fromCategory: '前端/', toCategory: 'x' }),
+      /源分类路径无效/
+    )
+    await assert.rejects(
+      () => renameOrMergeCategory(dir, { space: '开发', fromCategory: '前端\n恶意', toCategory: 'x' }),
+      /源分类路径无效/
+    )
+    await assert.rejects(
+      () => renameOrMergeCategory(dir, { space: '开发', fromCategory: '前端', toCategory: '目标\n换行' }),
+      /目标分类路径无效/
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+test('renameOrMergeCategory handles case-only rename and deletePaths prevents duplicate SQLite rows', async () => {
+  const { dir, cleanup } = createTempKb()
+  const coordinator = new KbIndexCoordinator({
+    rootDir: dir,
+    watchEnabled: false,
+    embedder: null
+  })
+  try {
+    await initKbDirectory(dir, [{ name: '开发', defaultPrivacy: 'normal' }])
+    writeRawEntry(dir, '开发/frontend/react/a.md', {
+      title: 'React 笔记',
+      space: '开发',
+      category: 'frontend/react'
+    })
+    writeRawEntry(dir, '开发/ref.md', {
+      title: '引用条目',
+      space: '开发',
+      category: '',
+      related: ['开发/frontend/react/a.md']
+    })
+
+    await coordinator.start()
+    assert.equal(coordinator.listDocuments().length, 2)
+
+    const res = await renameOrMergeCategory(
+      dir,
+      { space: '开发', fromCategory: 'frontend/react', toCategory: 'Frontend/React' },
+      {
+        onEntriesChanged: async ({ removedPaths, addedOrUpdatedPaths }) => {
+          if (removedPaths.length > 0) {
+            coordinator.deletePaths(removedPaths)
+          }
+          for (const p of addedOrUpdatedPaths) {
+            await coordinator.enqueue(p, 'ingest')
+          }
+        }
+      }
+    )
+
+    assert.equal(res.movedCount, 1)
+    assert.deepEqual(res.items, [
+      { oldPath: '开发/frontend/react/a.md', newPath: '开发/Frontend/React/a.md' }
+    ])
+
+    // Verify exact directory casing on disk
+    assert.ok(readdirSync(join(dir, '开发')).includes('Frontend'))
+    assert.ok(readdirSync(join(dir, '开发', 'Frontend')).includes('React'))
+
+    const moved = readEntry(dir, '开发/Frontend/React/a.md')
+    assert.equal(moved.fm.category, 'Frontend/React')
+    const refEntry = readEntry(dir, '开发/ref.md')
+    assert.deepEqual(refEntry.fm.related, ['开发/Frontend/React/a.md'])
+
+    // Verify SQLite has zero duplicate rows and exact new casing
+    const indexedDocs = coordinator.listDocuments()
+    assert.equal(indexedDocs.length, 2)
+    assert.deepEqual(
+      indexedDocs.map((d) => d.path).sort(),
+      ['开发/Frontend/React/a.md', '开发/ref.md'].sort()
+    )
+  } finally {
+    await coordinator.stop()
     cleanup()
   }
 })

@@ -312,6 +312,98 @@ export class KbJobManager {
   }
 
   /**
+   * Remap moved KB-relative entry paths across `.kb/hashes.json` and `.kb/jobs/*.json`
+   * after a category rename or merge so duplicate detection and 24-hour undo stay valid.
+   */
+  public async remapEntryPaths(movedMap: ReadonlyMap<string, string>): Promise<void> {
+    if (!movedMap || movedMap.size === 0) return
+    const lookup = new Map<string, string>()
+    for (const [oldPath, newPath] of movedMap.entries()) {
+      const cleanOld = typeof oldPath === 'string' ? oldPath.replace(/\\/g, '/').trim() : ''
+      const cleanNew = typeof newPath === 'string' ? newPath.replace(/\\/g, '/').trim() : ''
+      if (cleanOld && cleanNew && cleanOld !== cleanNew) {
+        lookup.set(cleanOld, cleanNew)
+      }
+    }
+    if (lookup.size === 0) return
+
+    await this.serializeHash(async () => {
+      const map = await this.readHashesMap()
+      let changed = false
+      for (const [sha, entry] of Object.entries(map)) {
+        const currentPath = typeof entry?.path === 'string' ? entry.path.replace(/\\/g, '/').trim() : ''
+        const mapped = currentPath ? lookup.get(currentPath) : undefined
+        if (mapped && mapped !== entry.path) {
+          map[sha] = { ...entry, path: mapped }
+          changed = true
+        }
+      }
+      if (changed) {
+        await atomicWriteJson(this.hashesPath(), map)
+      }
+    })
+
+    const jobsDir = path.join(this.rootDir, '.kb', 'jobs')
+    let files: string[]
+    try {
+      files = await readdir(jobsDir)
+    } catch {
+      return
+    }
+
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue
+      const jobId = file.slice(0, -5)
+      if (!JOB_ID_RE.test(jobId)) continue
+      await this.serializeJob(jobId, async () => {
+        const current = await this.readJobRaw(jobId)
+        if (!current) return
+        let changed = false
+        const patch: Partial<KbJobRecord> = {}
+
+        if (typeof current.writtenPath === 'string' && current.writtenPath.trim()) {
+          const norm = current.writtenPath.replace(/\\/g, '/').trim()
+          const mapped = lookup.get(norm)
+          if (mapped && mapped !== current.writtenPath) {
+            patch.writtenPath = mapped
+            changed = true
+          }
+        }
+
+        if (typeof current.mergedIntoPath === 'string' && current.mergedIntoPath.trim()) {
+          const norm = current.mergedIntoPath.replace(/\\/g, '/').trim()
+          const mapped = lookup.get(norm)
+          if (mapped && mapped !== current.mergedIntoPath) {
+            patch.mergedIntoPath = mapped
+            changed = true
+          }
+        }
+
+        if (Array.isArray(current.relationSnapshots) && current.relationSnapshots.length > 0) {
+          let snapsChanged = false
+          const nextSnaps = current.relationSnapshots.map((snap) => {
+            const norm = typeof snap?.relativePath === 'string' ? snap.relativePath.replace(/\\/g, '/').trim() : ''
+            const mapped = norm ? lookup.get(norm) : undefined
+            if (mapped && mapped !== snap.relativePath) {
+              snapsChanged = true
+              return { ...snap, relativePath: mapped }
+            }
+            return snap
+          })
+          if (snapsChanged) {
+            patch.relationSnapshots = nextSnaps
+            changed = true
+          }
+        }
+
+        if (changed) {
+          await this.applyJobPatch(current, patch)
+        }
+      })
+    }
+  }
+
+  /**
    * Cancel a job during the confirmation window or revert a saved entry within 24 hours
    * by trashing its written Markdown file and removing its deduplication hash.
    */

@@ -16,7 +16,7 @@ interface SettingsTabProps {
   downloadingPending: boolean
   onSelectDirectory: () => Promise<void>
   onOpenExistingDirectory: () => Promise<void>
-  onUpdateConfig: (patch: KbConfigPatch) => Promise<void>
+  onUpdateConfig: (patch: KbConfigPatch) => Promise<boolean | void>
   onDownloadModel: () => Promise<void>
   onCancelModelDownload: () => Promise<void>
   onImportModel: (mode: 'zip' | 'directory') => Promise<void>
@@ -95,9 +95,20 @@ export function SettingsTab({
   const [maxAttachmentMb, setMaxAttachmentMb] = useState('20')
   const [thresholdError, setThresholdError] = useState<string | null>(null)
 
+  const cfgRootDir = config?.rootDir
+  const cfgEntryTypes = config?.entryTypes
   const cfgClipboardShortcut = config?.clipboardShortcut
   const cfgScreenshotShortcut = config?.screenshotShortcut
   const cfgMaxAttachmentBytes = config?.maxAttachmentBytes
+
+  useEffect(() => {
+    setConfirmDeleteTypeId(null)
+    if (editingTypeId && cfgEntryTypes && !cfgEntryTypes.some((t) => t.id === editingTypeId)) {
+      setTypeEditorOpen(false)
+      setEditingTypeId(null)
+      setTypeError(null)
+    }
+  }, [cfgRootDir, cfgEntryTypes, editingTypeId])
 
   useEffect(() => {
     if (cfgClipboardShortcut === undefined) return
@@ -144,8 +155,10 @@ export function SettingsTab({
       ...config.spaces,
       { name: trimmed, defaultPrivacy: newSpacePrivacy }
     ]
-    await onUpdateConfig({ spaces: nextSpaces })
-    setNewSpaceName('')
+    const ok = await onUpdateConfig({ spaces: nextSpaces })
+    if (ok !== false) {
+      setNewSpaceName('')
+    }
   }
 
   const handleToggleSpacePrivacy = async (targetName: string) => {
@@ -311,6 +324,14 @@ export function SettingsTab({
       return
     }
 
+    const usedKeys = new Set<string>()
+    for (const f of typeFields) {
+      const explicitKey = f.key.trim()
+      if (explicitKey) {
+        usedKeys.add(explicitKey)
+      }
+    }
+
     const normalizedFields: KbEntryTypeFieldDef[] = []
     const seenKeys = new Set<string>()
     for (let i = 0; i < typeFields.length; i++) {
@@ -326,7 +347,8 @@ export function SettingsTab({
       }
       let fKey = f.key.trim()
       if (!fKey) {
-        fKey = makeDefaultFieldKey(i, seenKeys)
+        fKey = makeDefaultFieldKey(i, usedKeys)
+        usedKeys.add(fKey)
       }
       if (!FIELD_KEY_RE.test(fKey)) {
         setTypeError(`第 ${i + 1} 个小节的字段键名「${fKey}」格式无效（须以英文字母开头，仅含字母/数字/_，最多 32 位）`)
@@ -353,8 +375,10 @@ export function SettingsTab({
       : [...entryTypes, nextItem]
 
     setTypeError(null)
-    await onUpdateConfig({ entryTypes: nextTypes })
-    closeTypeEditor()
+    const ok = await onUpdateConfig({ entryTypes: nextTypes })
+    if (ok !== false) {
+      closeTypeEditor()
+    }
   }
 
   const handleDeleteEntryType = async (targetId: string) => {

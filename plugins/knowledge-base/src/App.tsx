@@ -299,13 +299,15 @@ export default function App() {
     }
   }, [api, sdk, refreshAll, refreshStatus, refreshTaxonomy, handleOpenDirectoryScanByPath])
 
-  const runAction = async (fn: () => Promise<void>) => {
+  const runAction = async (fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true)
     setErrorMsg(null)
     try {
       await fn()
+      return true
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err))
+      return false
     } finally {
       setBusy(false)
     }
@@ -563,8 +565,8 @@ export default function App() {
     )
   }
 
-  const handleCaptureClipboard = () =>
-    runAction(async () => {
+  const handleCaptureClipboard = async () => {
+    await runAction(async () => {
       const created = await api.captureClipboard()
       if (created.length === 0) {
         setNoticeMsg('当前剪贴板为空或无支持收录的内容')
@@ -573,9 +575,10 @@ export default function App() {
       }
       await refreshRecords()
     })
+  }
 
-  const handleCaptureScreenshot = () =>
-    runAction(async () => {
+  const handleCaptureScreenshot = async () => {
+    await runAction(async () => {
       const created = await api.captureScreenshot()
       if (!created) {
         setNoticeMsg('已取消截图收录')
@@ -584,6 +587,7 @@ export default function App() {
       }
       await refreshRecords()
     })
+  }
 
   const handleReprocessEntry = async (relativePath: string) => {
     setErrorMsg(null)
@@ -615,8 +619,8 @@ export default function App() {
     }
   }
 
-  const handleSelectDirectory = () =>
-    runAction(async () => {
+  const handleSelectDirectory = async () => {
+    await runAction(async () => {
       const res = await api.selectDirectory()
       if (!res.canceled) {
         setTargetChatSession(null)
@@ -634,9 +638,10 @@ export default function App() {
         }
       }
     })
+  }
 
-  const handleOpenExistingDirectory = () =>
-    runAction(async () => {
+  const handleOpenExistingDirectory = async () => {
+    await runAction(async () => {
       const res = await api.openExistingDirectory()
       if (!res.canceled) {
         setTargetChatSession(null)
@@ -654,8 +659,9 @@ export default function App() {
         }
       }
     })
+  }
 
-  const handleUpdateConfig = (patch: KbConfigPatch) =>
+  const handleUpdateConfig = (patch: KbConfigPatch): Promise<boolean> =>
     runAction(async () => {
       const next = await api.updateConfig(patch)
       setStatus(next)
@@ -690,33 +696,37 @@ export default function App() {
     setNoticeMsg('已取消模型下载')
   }
 
-  const handleImportModel = (mode: 'zip' | 'directory') =>
-    runAction(async () => {
+  const handleImportModel = async (mode: 'zip' | 'directory') => {
+    await runAction(async () => {
       const res = await api.importModel({ mode })
       if (!res.canceled) {
         await refreshStatus()
         setNoticeMsg('离线向量模型导入成功')
       }
     })
+  }
 
-  const handlePauseIndex = () =>
-    runAction(async () => {
+  const handlePauseIndex = async () => {
+    await runAction(async () => {
       await api.pauseIndex()
       await refreshStatus()
     })
+  }
 
-  const handleResumeIndex = () =>
-    runAction(async () => {
+  const handleResumeIndex = async () => {
+    await runAction(async () => {
       await api.resumeIndex()
       await refreshStatus()
     })
+  }
 
-  const handleRebuildIndex = () =>
-    runAction(async () => {
+  const handleRebuildIndex = async () => {
+    await runAction(async () => {
       await api.rebuildIndex()
       await refreshStatus()
       setNoticeMsg('已触发全量重建索引')
     })
+  }
 
   const recordsBadgeTotal = pendingEntries.length + sourceIssueCount
   const kbRootKey = status?.config.rootDir ?? 'default'

@@ -133,8 +133,9 @@ function matchesFilters(doc: KbDocumentRecord, filters?: KbSearchFilters): boole
   if (filters.type && doc.type !== filters.type) return false
   if (filters.sourceType && doc.sourceType !== filters.sourceType) return false
   if (filters.tags && filters.tags.length > 0) {
+    const docTagsLower = new Set(doc.tags.map((t) => t.toLowerCase()))
     for (const tag of filters.tags) {
-      if (!doc.tags.includes(tag)) return false
+      if (!docTagsLower.has(tag.toLowerCase())) return false
     }
   }
   const docTimestamp = doc.updatedAt || doc.capturedAt
@@ -225,7 +226,7 @@ export function hybridSearch(
   const limit = Math.max(1, params.limit ?? DEFAULT_LIMIT)
   const filters = params.filters
 
-  if (params.query.trim() === '') {
+  if (params.query.trim() === '' && params.queryVector == null) {
     const matchedDocs = store
       .listAllDocuments()
       .filter((doc) => matchesFilters(doc, filters))

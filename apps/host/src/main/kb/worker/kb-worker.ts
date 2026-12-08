@@ -300,6 +300,17 @@ export class KbWorkerRuntime {
         return { ok: true }
       }
 
+      case 'delete-paths': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as { relPaths?: unknown }
+        if (!Array.isArray(params.relPaths)) {
+          throw new Error('kb-worker delete-paths requires relPaths array')
+        }
+        const relPaths = params.relPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        const deleted = coordinator.deletePaths(relPaths)
+        return { ok: true, deleted }
+      }
+
       case 'rebuild': {
         const coordinator = this.requireCoordinator()
         await coordinator.rebuildAll()

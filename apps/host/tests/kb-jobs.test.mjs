@@ -236,3 +236,58 @@ test('KbJobManager computes retry backoff and schedules retries until exhausted'
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('KbJobManager.remapEntryPaths updates hashes.json and job records after category move', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-jobs-remap-'))
+  try {
+    const root = join(dir, 'kb')
+    await initKbDirectory(root, [{ name: '开发', defaultPrivacy: 'normal' }])
+    const mgr = new KbJobManager(root, { trashItem: async () => {} })
+
+    await mgr.registerContentHash('sha-a', '开发/前端/a.md', '条目 A')
+    await mgr.registerContentHash('sha-stay', '开发/后端/stay.md', '保持不变')
+
+    const jobA = await mgr.createJob({ sourceType: 'clipboard', isImage: false, privacy: 'normal' })
+    await mgr.updateJob(jobA.id, {
+      state: 'written',
+      writtenPath: '开发/前端/a.md',
+      relationSnapshots: [
+        {
+          relativePath: '开发/前端/b.md',
+          status: 'active',
+          supersededBy: null,
+          supersedes: [],
+          related: []
+        }
+      ],
+      writtenAt: Date.now()
+    })
+
+    const jobMerged = await mgr.createJob({ sourceType: 'clipboard', isImage: false, privacy: 'normal' })
+    await mgr.updateJob(jobMerged.id, {
+      state: 'written',
+      writtenPath: '开发/前端/b.md',
+      mergedIntoPath: '开发/前端/b.md',
+      writtenAt: Date.now()
+    })
+
+    const movedMap = new Map([
+      ['开发/前端/a.md', '开发/Web前端/a.md'],
+      ['开发/前端/b.md', '开发/Web前端/b.md']
+    ])
+    await mgr.remapEntryPaths(movedMap)
+
+    assert.deepEqual(await mgr.findDuplicateBySha256('sha-a'), { path: '开发/Web前端/a.md', title: '条目 A' })
+    assert.deepEqual(await mgr.findDuplicateBySha256('sha-stay'), { path: '开发/后端/stay.md', title: '保持不变' })
+
+    const updatedA = await mgr.getJob(jobA.id)
+    assert.equal(updatedA?.writtenPath, '开发/Web前端/a.md')
+    assert.equal(updatedA?.relationSnapshots?.[0]?.relativePath, '开发/Web前端/b.md')
+
+    const updatedMerged = await mgr.getJob(jobMerged.id)
+    assert.equal(updatedMerged?.writtenPath, '开发/Web前端/b.md')
+    assert.equal(updatedMerged?.mergedIntoPath, '开发/Web前端/b.md')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

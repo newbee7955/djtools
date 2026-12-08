@@ -644,6 +644,13 @@ test('KbWorkerRuntime and KbWorkerClientCore integrate over parentPort RPC with 
     // All 3 docs are visible in listDocuments
     const allDocs = await client.listDocuments()
     assert.equal(allDocs.length, 3)
+
+    // deletePaths RPC explicitly removes indexed document & refreshes vector cache
+    const deletedCount = await client.deletePaths(['开发/second.md', '开发/nonexistent.md'])
+    assert.equal(deletedCount, 1)
+    const afterDeleteDocs = await client.listDocuments()
+    assert.equal(afterDeleteDocs.length, 2)
+    assert.equal(afterDeleteDocs.some((d) => d.path === '开发/second.md'), false)
   } finally {
     await client.dispose()
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

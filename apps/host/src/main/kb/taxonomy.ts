@@ -22,12 +22,14 @@ import {
   normalizeParsedFrontMatter,
   parseEntryMarkdown,
   sanitizeCategoryPath,
+  sanitizePathSegment,
   serializeEntryMarkdown,
   updateEntryFrontMatterAtomic
 } from './entry-writer.ts'
 
 const INVALID_SPACE_SEGMENT_RE =
   /[\\/:*?"<>|\u0000-\u001f]|^[. ]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 const MAX_TAG_LENGTH = 50
 const MAX_SPACE_LENGTH = 40
 
@@ -255,7 +257,35 @@ function normalizePosixPath(p: string): string {
   return String(p ?? '').replace(/\\/g, '/').trim()
 }
 
+function validateFromCategory(raw: string): string {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) {
+    throw new Error('源分类路径无效')
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('源分类路径无效')
+  }
+  const rawParts = trimmed.split(/[\\/]+/)
+  if (rawParts.length < 1 || rawParts.length > 3) {
+    throw new Error('源分类路径无效')
+  }
+  const validated: string[] = []
+  for (const rawSeg of rawParts) {
+    const seg = rawSeg.trim()
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
+      throw new Error('源分类路径无效')
+    }
+    const sanitized = sanitizePathSegment(seg, 40)
+    if (!sanitized || sanitized !== seg) {
+      throw new Error('源分类路径无效')
+    }
+    validated.push(sanitized)
+  }
+  return validated.join('/')
+}
+
 function hasUnsafeCategorySegment(raw: string): boolean {
+  if (CONTROL_CHAR_RE.test(raw)) return true
   const parts = raw
     .split(/[\\/]+/)
     .map((seg) => seg.trim())
@@ -484,19 +514,19 @@ export async function renameOrMergeCategory(
   }
 
   const space = validateOrganizeSpace(req.space)
-  const rawFrom = typeof req.fromCategory === 'string' ? req.fromCategory.trim() : ''
-  const fromCategory = hasUnsafeCategorySegment(rawFrom) ? '' : sanitizeCategoryPath(rawFrom)
-  if (!fromCategory) {
-    throw new Error('源分类路径无效')
-  }
+  const fromCategory = validateFromCategory(req.fromCategory)
 
-  const rawTo = typeof req.toCategory === 'string' ? req.toCategory.trim() : ''
+  const rawTo = typeof req.toCategory === 'string' ? req.toCategory : ''
+  if (CONTROL_CHAR_RE.test(rawTo)) {
+    throw new Error('目标分类路径无效')
+  }
+  const trimmedTo = rawTo.trim()
   let toCategory = ''
-  if (rawTo !== '') {
-    if (hasUnsafeCategorySegment(rawTo)) {
+  if (trimmedTo !== '') {
+    if (hasUnsafeCategorySegment(trimmedTo)) {
       throw new Error('目标分类路径无效')
     }
-    const sanitizedTo = sanitizeCategoryPath(rawTo)
+    const sanitizedTo = sanitizeCategoryPath(trimmedTo)
     if (!sanitizedTo) {
       throw new Error('目标分类路径无效')
     }
@@ -506,6 +536,15 @@ export async function renameOrMergeCategory(
   if (fromCategory === toCategory) {
     throw new Error('源分类与目标分类相同，无需移动')
   }
+
+  const fromCmp = process.platform === 'win32' ? fromCategory.toLowerCase() : fromCategory
+  const toCmp = process.platform === 'win32' ? toCategory.toLowerCase() : toCategory
+  if (toCmp && toCmp.startsWith(`${fromCmp}/`)) {
+    throw new Error('不能将分类移动到自身的子分类下')
+  }
+
+  const isCaseOnlyRename =
+    process.platform === 'win32' && toCategory !== '' && fromCategory.toLowerCase() === toCategory.toLowerCase()
 
   // Validate space root and source category directory inside rootDir
   workspaceChild(rootDir, space, false)
@@ -532,6 +571,31 @@ export async function renameOrMergeCategory(
   const assetsRootAbs = path.resolve(canonicalRoot, 'assets')
   const { files, dirs } = await scanCategoryMarkdownFiles(rootDir, fromDirRel, fromDirAbs)
 
+  // On Windows case-insensitive filesystems, perform a two-step sibling rename for every segment whose casing differs.
+  if (isCaseOnlyRename) {
+    const fromSegments = fromCategory.split('/')
+    const toSegments = toCategory.split('/')
+    let parentRel = space
+    for (let i = 0; i < fromSegments.length; i += 1) {
+      const fromSeg = fromSegments[i]
+      const toSeg = toSegments[i]
+      if (fromSeg !== toSeg) {
+        const parentAbs = workspaceChild(rootDir, parentRel, false)
+        const srcSegAbs = path.join(parentAbs, fromSeg)
+        const dstSegAbs = path.join(parentAbs, toSeg)
+        const tempSegAbs = path.join(parentAbs, `${fromSeg}.__kb_case_${randomUUID().slice(0, 8)}__`)
+        await rename(srcSegAbs, tempSegAbs)
+        try {
+          await rename(tempSegAbs, dstSegAbs)
+        } catch (err) {
+          await rename(tempSegAbs, srcSegAbs).catch(() => {})
+          throw err
+        }
+      }
+      parentRel = `${parentRel}/${toSeg}`
+    }
+  }
+
   const items: Array<{ oldPath: string; newPath: string }> = []
   const movedMap = new Map<string, string>()
   const nowIso = new Date().toISOString()
@@ -546,7 +610,15 @@ export async function renameOrMergeCategory(
     const targetDirAbs = workspaceChild(rootDir, targetDirRel, false)
     await mkdir(targetDirAbs, { recursive: true })
 
-    const rawMarkdown = await readFile(file.absPath, 'utf8')
+    const currentFileAbs = isCaseOnlyRename
+      ? workspaceChild(
+          rootDir,
+          `${space}/${toCategory}${file.subCategory ? `/${file.subCategory}` : ''}/${file.fileName}`,
+          false
+        )
+      : file.absPath
+
+    const rawMarkdown = await readFile(currentFileAbs, 'utf8')
     const { frontMatter: rawFm, body } = parseEntryMarkdown(rawMarkdown)
     const fm = normalizeParsedFrontMatter(rawFm)
 
@@ -554,7 +626,7 @@ export async function renameOrMergeCategory(
     if (fm.attachment) {
       const nextAttachment = rewriteAttachmentPath(
         fm.attachment,
-        path.dirname(file.absPath),
+        path.dirname(currentFileAbs),
         targetDirAbs,
         assetsRootAbs
       )
@@ -574,7 +646,7 @@ export async function renameOrMergeCategory(
     let candidateRel = `${targetDirRel}/${candidateName}`
     let candidateAbs = workspaceChild(rootDir, candidateRel, false)
     let suffix = 2
-    while (existsSync(candidateAbs) && !isSameFilePath(file.absPath, candidateAbs)) {
+    while (existsSync(candidateAbs) && !isSameFilePath(currentFileAbs, candidateAbs)) {
       candidateName = `${base}-${suffix}${ext}`
       candidateRel = `${targetDirRel}/${candidateName}`
       candidateAbs = workspaceChild(rootDir, candidateRel, false)
@@ -583,8 +655,8 @@ export async function renameOrMergeCategory(
 
     const nextMarkdown = serializeEntryMarkdown(fm, nextBody)
     await atomicWriteUtf8(candidateAbs, nextMarkdown)
-    if (!isSameFilePath(file.absPath, candidateAbs)) {
-      await unlink(file.absPath)
+    if (!isSameFilePath(currentFileAbs, candidateAbs)) {
+      await unlink(currentFileAbs)
     }
 
     items.push({ oldPath: file.oldRelPath, newPath: candidateRel })
@@ -650,12 +722,14 @@ export async function renameOrMergeCategory(
   }
 
   // Best-effort bottom-up cleanup of empty old directories under <rootDir>/<space>/<fromCategory>
-  const dirsBottomUp = [...new Set(dirs)].sort((a, b) => b.length - a.length)
-  for (const dirAbs of dirsBottomUp) {
-    try {
-      await rmdir(dirAbs)
-    } catch {
-      // Ignore ENOTEMPTY / ENOENT / EBUSY
+  if (!isCaseOnlyRename) {
+    const dirsBottomUp = [...new Set(dirs)].sort((a, b) => b.length - a.length)
+    for (const dirAbs of dirsBottomUp) {
+      try {
+        await rmdir(dirAbs)
+      } catch {
+        // Ignore ENOTEMPTY / ENOENT / EBUSY
+      }
     }
   }
 
@@ -698,12 +772,17 @@ export async function renameOrMergeTag(
     throw new Error('知识库目录不能为空')
   }
 
-  const fromTag = typeof req.fromTag === 'string' ? req.fromTag.trim() : ''
-  if (!fromTag || fromTag.length > MAX_TAG_LENGTH) {
+  const rawFromTag = typeof req.fromTag === 'string' ? req.fromTag : ''
+  const fromTag = rawFromTag.trim()
+  if (!fromTag || fromTag.length > MAX_TAG_LENGTH || CONTROL_CHAR_RE.test(rawFromTag)) {
     throw new Error('原标签无效')
   }
 
-  const toTag = typeof req.toTag === 'string' ? req.toTag.trim() : ''
+  const rawToTag = typeof req.toTag === 'string' ? req.toTag : ''
+  if (CONTROL_CHAR_RE.test(rawToTag)) {
+    throw new Error('目标标签包含非法控制字符')
+  }
+  const toTag = rawToTag.trim()
   if (toTag.length > MAX_TAG_LENGTH) {
     throw new Error(`目标标签不能超过 ${MAX_TAG_LENGTH} 个字符`)
   }

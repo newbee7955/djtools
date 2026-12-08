@@ -395,4 +395,29 @@ test('buildClassifyMessages and parseClassifyOutput support custom entryTypes an
     DEFAULT_KB_ENTRY_TYPES
   )
   assert.equal(badFieldsDropped.suggestedNewType, undefined)
+
+  // Control characters / newlines in suggestedNewType label, description, or field.label are dropped
+  for (const badSuggestion of [
+    { id: 'ctrl_a', label: '食谱\n注入', fields: [{ key: 'steps', label: '步骤', kind: 'list' }] },
+    { id: 'ctrl_b', label: '食谱', description: '说明\r\n换行', fields: [{ key: 'steps', label: '步骤', kind: 'list' }] },
+    { id: 'ctrl_c', label: '食谱', fields: [{ key: 'steps', label: '步骤\n## 注入', kind: 'list' }] }
+  ]) {
+    const parsed = parseClassifyOutput(
+      JSON.stringify({
+        space: '生活',
+        category: '',
+        isNewCategory: false,
+        type: 'knowledge',
+        title: '控制字符测试',
+        tags: [],
+        summary: '摘要',
+        fields: { details: '内容' },
+        suggestedNewType: badSuggestion
+      }),
+      ['生活'],
+      false,
+      DEFAULT_KB_ENTRY_TYPES
+    )
+    assert.equal(parsed.suggestedNewType, undefined)
+  }
 })

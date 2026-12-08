@@ -284,7 +284,7 @@ test('card-logic sanitizeDecision, computeBounds, and resolveUnexpectedCloseActi
         title: '标题',
         space: '开发',
         category: '前端/React',
-        type: 'invalid-type',
+        type: 'INVALID TYPE!',
         tags: [' a ', 123, '', 'b'],
         privacy: 'secret',
         extra: 'ignored'

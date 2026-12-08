@@ -1351,13 +1351,28 @@ export class KbService {
     await this.ensureInitialized()
     return this.runDirectorySwitch(async () => {
       const cfg = this.configStore.getConfig()
-      return renameOrMergeCategory(cfg.rootDir, req, {
+      const result = await renameOrMergeCategory(cfg.rootDir, req, {
         onEntriesChanged: async ({ removedPaths, addedOrUpdatedPaths }) => {
-          const allPaths = [...removedPaths, ...addedOrUpdatedPaths]
-          if (allPaths.length === 0 || !this.workerClient) return
-          await Promise.all(allPaths.map((p) => this.workerClient?.enqueueFile(p, 'ingest')))
+          if (!this.workerClient) return
+          if (removedPaths.length > 0) {
+            await this.workerClient.deletePaths(removedPaths)
+          }
+          if (addedOrUpdatedPaths.length > 0) {
+            await Promise.all(addedOrUpdatedPaths.map((p) => this.workerClient?.enqueueFile(p, 'ingest')))
+          }
         }
       })
+      if (result.items.length > 0 && this.jobManager) {
+        const movedMap = new Map<string, string>(
+          result.items
+            .filter((item) => item.oldPath !== item.newPath)
+            .map((item) => [item.oldPath, item.newPath])
+        )
+        if (movedMap.size > 0) {
+          await this.jobManager.remapEntryPaths(movedMap)
+        }
+      }
+      return result
     })
   }
 

@@ -81,6 +81,11 @@ export class KbWorkerClient {
     return this.core.enqueueFile(relPath, priority)
   }
 
+  /** Explicitly delete one or more KB-relative document paths from `kb-worker`. */
+  public deletePaths(relPaths: string[]): Promise<number> {
+    return this.core.deletePaths(relPaths)
+  }
+
   /** Trigger a full index rebuild inside `kb-worker`. */
   public rebuildAll(): Promise<void> {
     return this.core.rebuildAll()

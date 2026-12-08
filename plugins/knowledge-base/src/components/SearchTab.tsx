@@ -248,6 +248,7 @@ export function SearchTab({
       setLastSearchedFilters(undefined)
       setLastWasBrowse(false)
       setSearchError(null)
+      setSearching(false)
       return
     }
     if (immediateSearchRef.current) {
@@ -780,7 +781,12 @@ export function SearchTab({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span style={{ color: 'var(--kb-text-muted)' }}>当前浏览：</span>
               <strong style={{ color: 'var(--kb-text-heading)' }}>{browseBreadcrumbLabel}</strong>
-              <span style={{ color: 'var(--kb-text-subtle)' }}>· 共 {response.hits.length} 篇</span>
+              <span style={{ color: 'var(--kb-text-subtle)' }}>
+                ·{' '}
+                {!lastSearchedQuery.trim() && response.hits.length === BROWSE_LIMIT
+                  ? `已展示最新 ${BROWSE_LIMIT} 篇`
+                  : `共 ${response.hits.length} 篇`}
+              </span>
             </div>
             <button type="button" className="kb-btn kb-btn-sm" onClick={handleResetFilters}>
               清除筛选
@@ -797,7 +803,9 @@ export function SearchTab({
             <div className="flex flex-wrap items-center gap-2">
               <span>
                 {lastWasBrowse
-                  ? `共展示 ${response.hits.length} 条条目`
+                  ? !lastSearchedQuery.trim() && response.hits.length === BROWSE_LIMIT
+                    ? `已展示最新 ${BROWSE_LIMIT} 篇`
+                    : `共展示 ${response.hits.length} 条条目`
                   : `共找到 ${response.hits.length} 条匹配条目`}
               </span>
               {lastWasBrowse ? (

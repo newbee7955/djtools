@@ -1,7 +1,7 @@
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  KB_ENTRY_TYPES,
+  KB_ENTRY_TYPE_ID_RE,
   KB_RESERVED_INBOX_SPACE,
   type KbAiStatus,
   type KbEntryType,
@@ -73,10 +73,8 @@ async function parsePendingEntryFile(
       : relParts.length > 2
         ? relParts.slice(1, -1).join('/')
         : ''
-  const rawType = typeof frontMatter.type === 'string' ? frontMatter.type : ''
-  const type: KbEntryType = (KB_ENTRY_TYPES as readonly string[]).includes(rawType)
-    ? (rawType as KbEntryType)
-    : 'knowledge'
+  const rawType = typeof frontMatter.type === 'string' ? frontMatter.type.trim().toLowerCase() : ''
+  const type: KbEntryType = KB_ENTRY_TYPE_ID_RE.test(rawType) ? rawType : 'knowledge'
   const tags = Array.isArray(frontMatter.tags)
     ? frontMatter.tags.map((t) => String(t).trim()).filter(Boolean)
     : []
