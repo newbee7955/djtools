@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { createReadStream, existsSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, realpath, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -109,6 +109,29 @@ function normalizeStringArray(value: unknown): string[] {
   return value.map((item) => String(item).trim()).filter(Boolean)
 }
 
+/** Stream-hash a large file without loading it fully into memory (for link-only fallback dedup). */
+function hashFileSha256Stream(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', reject)
+    stream.on('end', () => {
+      try {
+        resolve(hash.digest('hex'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  })
+}
+
+/** True when a parse error means "can't extract text, but a link-only entry still makes sense". */
+function isLinkOnlyEligibleParseError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return msg.includes('100MB') || msg.includes('不支持的文件格式') || msg.includes('文件解析超时')
+}
+
 /**
  * Pure-Node ingestion orchestrator: handles text, images (direct vision), and parsed files,
  * running SHA-256 deduplication, sensitive-content gating, AI classification, confirmation cards,
@@ -199,39 +222,84 @@ export class KbIngestPipeline {
   }
 
   public async ingestFile(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
-    const parsed = await parseFileForKb(filePath)
-    const st = await lstat(filePath)
-    const sourceMtime = Math.round(st.mtimeMs)
-    if (parsed.kind === 'image') {
-      return this.ingestImage({
-        bytes: parsed.bytes,
+    try {
+      const parsed = await parseFileForKb(filePath)
+      const st = await lstat(filePath)
+      const sourceMtime = Math.round(st.mtimeMs)
+      if (parsed.kind === 'image') {
+        return this.ingestImage({
+          bytes: parsed.bytes,
+          sourceType: 'file',
+          sourceName: parsed.fileName,
+          sourcePath: filePath,
+          sourceMtime,
+          privacy
+        })
+      }
+      const cfg = this.deps.configStore.getConfig()
+      await initKbDirectory(cfg.rootDir, cfg.spaces)
+      const job = await this.deps.jobManager.createJob({
         sourceType: 'file',
         sourceName: parsed.fileName,
         sourcePath: filePath,
-        sourceMtime,
-        privacy
+        sourceSize: parsed.size,
+        isImage: false,
+        privacy: privacy ?? 'normal',
+        payloadBytes: Buffer.from(parsed.text, 'utf8'),
+        payloadExt: '.txt'
       })
+      return this.finishPipeline(job, {
+        isImage: false,
+        extractedText: parsed.text,
+        attachmentBytes: parsed.rawBytes,
+        attachmentName: parsed.fileName,
+        sourceSha256: parsed.sha256,
+        sourceSize: parsed.size,
+        sourceMtime
+      })
+    } catch (err) {
+      if (!isLinkOnlyEligibleParseError(err)) throw err
+      return this.ingestFileLinkOnly(filePath, err, privacy)
     }
+  }
+
+  /**
+   * Link-only fallback for files whose text can't be extracted (oversize/unsupported/timeout):
+   * records a placeholder entry (title + source link, no attachment copy, no AI call) instead of throwing.
+   */
+  public async ingestFileLinkOnly(filePath: string, cause: unknown, privacy?: KbPrivacy): Promise<KbJobRecord> {
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    const st = await lstat(filePath)
+    if (st.isSymbolicLink() || !st.isFile()) throw cause
+    const sourceMtime = Math.round(st.mtimeMs)
+    const sourceSize = st.size
+    const fileName = path.basename(filePath)
+    let sourceSha256 = ''
+    try {
+      sourceSha256 = await hashFileSha256Stream(filePath)
+    } catch {
+      sourceSha256 = `unhashable-${sourceSize}-${sourceMtime}`
+    }
+    const sizeMb = (sourceSize / 1024 / 1024).toFixed(1)
+    const note = `（文件未解析：${reason}；大小约 ${sizeMb}MB，仅记录引用，可打开源文件查看。）`
     const cfg = this.deps.configStore.getConfig()
     await initKbDirectory(cfg.rootDir, cfg.spaces)
     const job = await this.deps.jobManager.createJob({
       sourceType: 'file',
-      sourceName: parsed.fileName,
+      sourceName: fileName,
       sourcePath: filePath,
-      sourceSize: parsed.size,
+      sourceSize,
       isImage: false,
-      privacy: privacy ?? 'normal',
-      payloadBytes: Buffer.from(parsed.text, 'utf8'),
-      payloadExt: '.txt'
+      privacy: privacy ?? 'normal'
     })
     return this.finishPipeline(job, {
       isImage: false,
-      extractedText: parsed.text,
-      attachmentBytes: parsed.rawBytes,
-      attachmentName: parsed.fileName,
-      sourceSha256: parsed.sha256,
-      sourceSize: parsed.size,
-      sourceMtime
+      extractedText: note,
+      sourceSha256,
+      sourceSize,
+      sourceMtime,
+      preferredTitle: fileName.replace(/\.[^.]+$/, '').slice(0, 80) || fileName,
+      skipAiClassification: reason
     })
   }
 
@@ -543,6 +611,7 @@ export class KbIngestPipeline {
       sourceMtime?: number
       preferredTitle?: string
       preferredSpace?: string
+      skipAiClassification?: string
     }
   ): Promise<KbJobRecord> {
     try {
@@ -582,7 +651,13 @@ export class KbIngestPipeline {
         titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : preferredTitle
       }
       let classification: KbClassifyResult
-      if (!cfg.aiEnabled || isPrivateRequested) {
+      if (data.skipAiClassification) {
+        classification = buildInboxFallback(
+          { ...fallbackInput, titleOverride: preferredTitle ?? fallbackInput.titleOverride },
+          'pending',
+          `未解析正文（${data.skipAiClassification}），仅记录引用`
+        )
+      } else if (!cfg.aiEnabled || isPrivateRequested) {
         classification = buildInboxFallback(
           fallbackInput,
           'skipped',
