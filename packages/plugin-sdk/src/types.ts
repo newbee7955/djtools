@@ -1085,7 +1085,30 @@ export interface DiskCleanerApi {
   onTaskProgress(callback: (event: DiskTaskProgressEvent) => void): () => void;
 }
 
-export type KbEntryType = 'problem' | 'knowledge' | 'reference' | 'journal' | 'idea';
+export type KbBuiltinEntryType = 'problem' | 'knowledge' | 'reference' | 'journal' | 'idea';
+export type KbEntryType = string;
+
+export interface KbEntryTypeFieldDef {
+  key: string;
+  label: string;
+  kind: 'text' | 'list';
+}
+
+export interface KbEntryTypeConfig {
+  id: string;
+  label: string;
+  description?: string;
+  builtin?: boolean;
+  fields: KbEntryTypeFieldDef[];
+}
+
+export interface KbSuggestedEntryType {
+  id: string;
+  label: string;
+  description?: string;
+  fields: KbEntryTypeFieldDef[];
+}
+
 export type KbPrivacy = 'normal' | 'private';
 export type KbEntryStatus = 'active' | 'superseded';
 export type KbAiStatus = 'done' | 'pending' | 'skipped';
@@ -1116,6 +1139,7 @@ export interface KbAiMeta {
 export interface KbConfig {
   rootDir: string;
   spaces: KbSpaceConfig[];
+  entryTypes: KbEntryTypeConfig[];
   clipboardShortcut: string;
   screenshotShortcut: string;
   maxAttachmentBytes: number;
@@ -1134,6 +1158,7 @@ export interface KbClassifyResult {
   tags: string[];
   summary: string;
   fields: Record<string, string | string[]>;
+  suggestedNewType?: KbSuggestedEntryType;
   content?: string;
   ai: KbAiMeta;
 }
@@ -1680,10 +1705,69 @@ export interface KbReprocessResult {
   classification: KbClassifyResult;
 }
 
+export interface KbCategoryTreeNode {
+  name: string;
+  path: string;
+  directCount: number;
+  totalCount: number;
+  children: KbCategoryTreeNode[];
+}
+
+export interface KbSpaceTreeNode {
+  name: string;
+  defaultPrivacy: KbPrivacy;
+  isInbox?: boolean;
+  directCount: number;
+  totalCount: number;
+  categories: KbCategoryTreeNode[];
+}
+
+export interface KbTagStat {
+  tag: string;
+  count: number;
+}
+
+export interface KbTypeStat {
+  id: string;
+  label: string;
+  builtin: boolean;
+  count: number;
+}
+
+export interface KbTaxonomyResponse {
+  totalDocs: number;
+  spaces: KbSpaceTreeNode[];
+  tags: KbTagStat[];
+  types: KbTypeStat[];
+}
+
+export interface KbRenameCategoryRequest {
+  space: string;
+  fromCategory: string;
+  toCategory: string;
+}
+
+export interface KbCategoryOrganizeResult {
+  movedCount: number;
+  updatedRefCount: number;
+  items: Array<{ oldPath: string; newPath: string }>;
+}
+
+export interface KbRenameTagRequest {
+  fromTag: string;
+  toTag: string;
+}
+
+export interface KbTagOrganizeResult {
+  updatedCount: number;
+  updatedPaths: string[];
+}
+
 export type KbConfigPatch = Partial<
   Pick<
     KbConfig,
     | 'spaces'
+    | 'entryTypes'
     | 'clipboardShortcut'
     | 'screenshotShortcut'
     | 'maxAttachmentBytes'
@@ -1771,6 +1855,9 @@ export interface KbPluginApi {
   selectDirectoryForIngest(): Promise<KbDirectorySelectScanResult>;
   scanDirectoryForIngest(dirPath: string): Promise<KbDirectoryScanResult>;
   ingestDirectoryBatch(request: KbDirectoryBatchIngestRequest): Promise<KbDirectoryBatchIngestResult>;
+  getTaxonomy(): Promise<KbTaxonomyResponse>;
+  renameCategory(request: KbRenameCategoryRequest): Promise<KbCategoryOrganizeResult>;
+  renameTag(request: KbRenameTagRequest): Promise<KbTagOrganizeResult>;
   onProgress(callback: (event: KbProgressEvent) => void): () => void;
 }
 

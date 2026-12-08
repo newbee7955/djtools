@@ -10,7 +10,7 @@ import {
 } from '../src/main/services/config-backup-kb-core.ts'
 import { KbConfigStore } from '../src/main/kb/kb-config.ts'
 import { AiServiceCore } from '../src/main/ai/ai-service-core.ts'
-import { KB_RESERVED_INBOX_SPACE } from '../src/shared/kb.ts'
+import { DEFAULT_KB_ENTRY_TYPES, KB_RESERVED_INBOX_SPACE } from '../src/shared/kb.ts'
 
 function createMockSafeStorage(machineTag) {
   const prefix = `safe:${machineTag}:`
@@ -39,12 +39,27 @@ test('Cross-machine encrypted AES-256-GCM round-trip for knowledgeBase and aiPro
     })
     await kbStoreA.init()
     const customRootA = join(dirA, 'custom-kb-root')
+    const customEntryTypesA = [
+      ...DEFAULT_KB_ENTRY_TYPES,
+      {
+        id: 'meeting_notes',
+        label: '会议纪要',
+        description: '项目例会决议与行动项',
+        builtin: false,
+        fields: [
+          { key: 'attendees', label: '参会人', kind: 'list' },
+          { key: 'decisions', label: '决议', kind: 'text' },
+          { key: 'actions', label: '行动项', kind: 'list' }
+        ]
+      }
+    ]
     await kbStoreA.updateConfig({
       rootDir: customRootA,
       spaces: [
         { name: '研发', defaultPrivacy: 'normal' },
         { name: '日记', defaultPrivacy: 'private' }
       ],
+      entryTypes: customEntryTypesA,
       clipboardShortcut: 'CommandOrControl+Shift+C',
       screenshotShortcut: 'CommandOrControl+Shift+S',
       maxAttachmentBytes: 50 * 1024 * 1024,
@@ -194,6 +209,7 @@ test('Cross-machine encrypted AES-256-GCM round-trip for knowledgeBase and aiPro
       { name: '研发', defaultPrivacy: 'normal' },
       { name: '日记', defaultPrivacy: 'private' }
     ])
+    assert.deepEqual(restoredKb.entryTypes, customEntryTypesA)
     assert.equal(restoredKb.clipboardShortcut, 'CommandOrControl+Shift+C')
     assert.equal(restoredKb.screenshotShortcut, 'CommandOrControl+Shift+S')
     assert.equal(restoredKb.maxAttachmentBytes, 50 * 1024 * 1024)
@@ -221,6 +237,16 @@ test('KbConfigStore & AiServiceCore merge mode preserves existing spaces/provide
       spaces: [
         { name: '开发', defaultPrivacy: 'normal' },
         { name: '私密笔记', defaultPrivacy: 'private' }
+      ],
+      entryTypes: [
+        ...DEFAULT_KB_ENTRY_TYPES,
+        {
+          id: 'book_note',
+          label: '读书笔记',
+          description: '原始读书笔记模板',
+          builtin: false,
+          fields: [{ key: 'book', label: '书名', kind: 'text' }]
+        }
       ],
       clipboardShortcut: 'CommandOrControl+Alt+1'
     })
@@ -250,6 +276,23 @@ test('KbConfigStore & AiServiceCore merge mode preserves existing spaces/provide
           { name: 'Assets', defaultPrivacy: 'normal' },
           { name: '开发', defaultPrivacy: 'private' }, // existing space name should keep existing config in merge mode
           { name: '学习', defaultPrivacy: 'normal' }
+        ],
+        entryTypes: [
+          { id: 'Invalid ID!', label: '恶意类型', fields: [{ key: 'a', label: 'A', kind: 'text' }] },
+          {
+            id: 'book_note',
+            label: '冲突覆盖尝试', // existing entryType id should keep existing config in merge mode
+            fields: [{ key: 'other', label: '其他', kind: 'text' }]
+          },
+          {
+            id: 'recipe',
+            label: '食谱记录',
+            description: '食材与步骤',
+            fields: [
+              { key: 'ingredients', label: '食材', kind: 'list' },
+              { key: 'steps', label: '步骤', kind: 'text' }
+            ]
+          }
         ],
         clipboardShortcut: '',
         screenshotShortcut: 'CommandOrControl+Alt+9',
@@ -303,6 +346,22 @@ test('KbConfigStore & AiServiceCore merge mode preserves existing spaces/provide
       { name: '私密笔记', defaultPrivacy: 'private' },
       { name: '学习', defaultPrivacy: 'normal' }
     ])
+    // Custom entryTypes merged: invalid id skipped, existing 'book_note' preserved, new 'recipe' appended
+    const mergedBookNote = mergedKb.entryTypes.find((t) => t.id === 'book_note')
+    const mergedRecipe = mergedKb.entryTypes.find((t) => t.id === 'recipe')
+    assert.equal(mergedBookNote?.label, '读书笔记')
+    assert.equal(mergedBookNote?.description, '原始读书笔记模板')
+    assert.deepEqual(mergedRecipe, {
+      id: 'recipe',
+      label: '食谱记录',
+      description: '食材与步骤',
+      builtin: false,
+      fields: [
+        { key: 'ingredients', label: '食材', kind: 'list' },
+        { key: 'steps', label: '步骤', kind: 'text' }
+      ]
+    })
+    assert.equal(mergedKb.entryTypes.some((t) => t.id === 'Invalid ID!'), false)
     // Empty shortcut in merge mode does not wipe existing shortcut
     assert.equal(mergedKb.clipboardShortcut, 'CommandOrControl+Alt+1')
     // Non-empty shortcut applied

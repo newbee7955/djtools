@@ -1300,5 +1300,20 @@ export function registerPluginIpcBridge(): void {
     return KbService.getInstance().ingestDirectoryBatch(request)
   })
 
+  handle('plugin:kb:get-taxonomy', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getTaxonomy()
+  })
+
+  handle('plugin:kb:rename-category', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().renameCategory(request)
+  })
+
+  handle('plugin:kb:rename-tag', async (_event, request) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().renameTag(request)
+  })
+
   registerDiskCleanerIpc()
 }

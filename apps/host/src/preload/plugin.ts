@@ -599,6 +599,9 @@ const sdk: DoujiaoSDK = {
     selectDirectoryForIngest: () => ipcRenderer.invoke('plugin:kb:select-directory-ingest'),
     scanDirectoryForIngest: (dirPath) => ipcRenderer.invoke('plugin:kb:scan-directory-ingest', dirPath),
     ingestDirectoryBatch: (request) => ipcRenderer.invoke('plugin:kb:ingest-directory-batch', request),
+    getTaxonomy: () => ipcRenderer.invoke('plugin:kb:get-taxonomy'),
+    renameCategory: (request) => ipcRenderer.invoke('plugin:kb:rename-category', request),
+    renameTag: (request) => ipcRenderer.invoke('plugin:kb:rename-tag', request),
     onProgress: (callback: (event: KbProgressEvent) => void) => {
       const handler = (_: any, event: KbProgressEvent) => {
         try {

@@ -47,7 +47,10 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:apply-source-remap',
   'plugin:kb:select-directory-ingest',
   'plugin:kb:scan-directory-ingest',
-  'plugin:kb:ingest-directory-batch'
+  'plugin:kb:ingest-directory-batch',
+  'plugin:kb:get-taxonomy',
+  'plugin:kb:rename-category',
+  'plugin:kb:rename-tag'
 ]
 
 const KB_INGEST_CHANNELS = ['plugin:kb:ingest-text', 'plugin:kb:ingest-image']
@@ -155,15 +158,23 @@ test('plugin:kb:search validates query, limit, and metadata filters strictly', (
     ])
   )
 
-  // Empty query with filters is valid
+  // Empty query (browse mode) with or without filters is valid
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:search', [{ query: '' }]))
   assert.doesNotThrow(() =>
     validatePluginArguments('plugin:kb:search', [{ query: '', filters: { space: '收件箱' } }])
   )
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:search', [{ query: 'a'.repeat(500), filters: { type: 'meeting_notes' } }])
+  )
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:search', [{ query: '', filters: { type: 'book-review-2' } }])
+  )
 
-  // Non-string or oversized query rejected
+  // Non-string, oversized (>500), or NUL-byte query rejected
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 123 }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: null }]))
-  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'a'.repeat(2001) }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'a'.repeat(501) }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'bad\0query' }]))
 
   // Invalid limit rejected
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', limit: 0 }]))
@@ -177,7 +188,11 @@ test('plugin:kb:search validates query, limit, and metadata filters strictly', (
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: [] }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { unknownKey: 'x' } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { space: 42 } }]))
-  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { type: 'invalid' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { type: 'BadUpper' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { type: '1bad' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { type: 'a' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { type: 'bad/type' } }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { type: 'a'.repeat(33) } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { sourceType: 'web' } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { privacy: 'secret' } }]))
   assert.throws(() => validatePluginArguments('plugin:kb:search', [{ query: 'test', filters: { excludePrivate: 'yes' } }]))
@@ -375,9 +390,12 @@ test('M5 RAG, chat, relations, timeline, and source-sync channels validate argum
       { space: '开发', type: 'knowledge', dateFrom: '2026-01-01', dateTo: '2026-12-31', excludePrivate: true, limit: 50, offset: 0 }
     ])
   )
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:timeline', [{ type: 'meeting_notes' }]))
   assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ limit: 0 }]))
   assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ offset: -1 }]))
-  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ type: 'unknown' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ type: 'Invalid Type!' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ type: '1bad' }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ type: 'x' }]))
   assert.throws(() => validatePluginArguments('plugin:kb:timeline', [{ extra: true }]))
 
   // plugin:kb:topic-evolution, open-source-file, reveal-source-file
@@ -586,6 +604,236 @@ test('M6.1 directory ingest channels validate arguments strictly', () => {
   )
 })
 
+test('taxonomy, organize, and update-config.entryTypes validate arguments strictly', () => {
+  // get-taxonomy takes 0 arguments
+  assert.doesNotThrow(() => validatePluginArguments('plugin:kb:get-taxonomy', []))
+  assert.throws(() => validatePluginArguments('plugin:kb:get-taxonomy', ['unexpected']))
+  assert.throws(() => validatePluginArguments('plugin:kb:get-taxonomy', [{}]))
+
+  // rename-category
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: '前端/React', toCategory: '前端/React19' }
+    ])
+  )
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: '旧分类', toCategory: '' }
+    ])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:rename-category', []))
+  assert.throws(() => validatePluginArguments('plugin:kb:rename-category', ['开发']))
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '', fromCategory: 'a', toCategory: 'b' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: 'a'.repeat(41), fromCategory: 'a', toCategory: 'b' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发\x00', fromCategory: 'a', toCategory: 'b' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: '   ', toCategory: 'b' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: 'a'.repeat(161), toCategory: 'b' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: 'a\nb', toCategory: 'b' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: 'a', toCategory: 'b'.repeat(161) }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: 'a', toCategory: 'b\x1f' }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: 'a', toCategory: 123 }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-category', [
+      { space: '开发', fromCategory: 'a', toCategory: 'b', extra: true }
+    ])
+  )
+
+  // rename-tag
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'react', toTag: 'React' }])
+  )
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'obsolete', toTag: '' }])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:rename-tag', []))
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: '', toTag: 'new' }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'a'.repeat(51), toTag: 'new' }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'bad\0tag', toTag: 'new' }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'old', toTag: 'b'.repeat(51) }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'old', toTag: 'bad\ntag' }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'old', toTag: null }])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:rename-tag', [{ fromTag: 'old', toTag: 'new', extra: 1 }])
+  )
+
+  // update-config entryTypes
+  const validEntryType = {
+    id: 'meeting_notes',
+    label: '会议纪要',
+    description: '记录参会人、结论与待办',
+    builtin: false,
+    fields: [
+      { key: 'attendees', label: '参会人', kind: 'list' },
+      { key: 'summary', label: '会议结论', kind: 'text' }
+    ]
+  }
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      {
+        entryTypes: [
+          {
+            id: 'knowledge',
+            label: '知识笔记',
+            builtin: true,
+            fields: [{ key: 'keyPoints', label: '要点', kind: 'list' }]
+          },
+          validEntryType
+        ]
+      }
+    ])
+  )
+  assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ entryTypes: [] }]))
+  assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ entryTypes: 'bad' }]))
+  const tooManyTypes = Array.from({ length: 31 }, (_, i) => ({
+    id: `custom_${i}`,
+    label: `类型${i}`,
+    fields: [{ key: 'body', label: '内容', kind: 'text' }]
+  }))
+  assert.throws(() => validatePluginArguments('plugin:kb:update-config', [{ entryTypes: tooManyTypes }]))
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, id: 'BadUpper' }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [validEntryType, validEntryType] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, label: '' }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, label: 'a'.repeat(25) }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, description: 'a'.repeat(121) }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, builtin: 'yes' }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, unknownKey: 1 }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      { entryTypes: [{ ...validEntryType, fields: [] }] }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      {
+        entryTypes: [
+          {
+            ...validEntryType,
+            fields: Array.from({ length: 9 }, (_, i) => ({ key: `f${i}`, label: `字段${i}`, kind: 'text' }))
+          }
+        ]
+      }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      {
+        entryTypes: [
+          { ...validEntryType, fields: [{ key: '1invalid', label: '字段', kind: 'text' }] }
+        ]
+      }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      {
+        entryTypes: [
+          {
+            ...validEntryType,
+            fields: [
+              { key: 'dup', label: '字段1', kind: 'text' },
+              { key: 'dup', label: '字段2', kind: 'list' }
+            ]
+          }
+        ]
+      }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      {
+        entryTypes: [
+          { ...validEntryType, fields: [{ key: 'ok', label: '字段', kind: 'number' }] }
+        ]
+      }
+    ])
+  )
+  assert.throws(() =>
+    validatePluginArguments('plugin:kb:update-config', [
+      {
+        entryTypes: [
+          { ...validEntryType, fields: [{ key: 'ok', label: '字段', kind: 'text', extra: true }] }
+        ]
+      }
+    ])
+  )
+})
+
 test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered in policy', async () => {
   const [bridgeSrc, preloadSrc] = await Promise.all([
     readFile(new URL('../src/main/ipc/bridge.ts', import.meta.url), 'utf8'),
@@ -593,7 +841,7 @@ test('every plugin:kb:* channel in bridge.ts and preload/plugin.ts is registered
   ])
 
   const bridgeChannels = [...bridgeSrc.matchAll(/handle\(\s*'(plugin:kb:[^']+)'/g)].map((m) => m[1])
-  assert.ok(bridgeChannels.length >= 42, `expected >= 42 kb channels in bridge.ts, got ${bridgeChannels.length}`)
+  assert.ok(bridgeChannels.length >= 45, `expected >= 45 kb channels in bridge.ts, got ${bridgeChannels.length}`)
 
   const allKnown = new Set([...KB_MANAGEMENT_CHANNELS, ...KB_INGEST_CHANNELS])
   for (const ch of bridgeChannels) {

@@ -10,6 +10,7 @@ import {
   type KbAskRequest,
   type KbAskResult,
   type KbCancelAskResult,
+  type KbCategoryOrganizeResult,
   type KbChatSession,
   type KbChatSessionSummary,
   type KbConfig,
@@ -32,6 +33,8 @@ import {
   type KbProgressEvent,
   type KbPromoteSummaryInput,
   type KbRemapRootSelectionResult,
+  type KbRenameCategoryRequest,
+  type KbRenameTagRequest,
   type KbReprocessResult,
   type KbSearchHit,
   type KbSearchRequest,
@@ -48,6 +51,8 @@ import {
   type KbSummarizeSearchRequest,
   type KbSummarizeSearchResult,
   type KbSupersedeResult,
+  type KbTagOrganizeResult,
+  type KbTaxonomyResponse,
   type KbTimelineRequest,
   type KbTimelineResponse,
   type KbTopicEvolutionResponse
@@ -89,6 +94,7 @@ import {
   syncSourceEntry,
   type KbSourceSyncDeps
 } from './source-sync.ts'
+import { buildKbTaxonomy, renameOrMergeCategory, renameOrMergeTag } from './taxonomy.ts'
 import { buildGlobalTimeline, buildTopicEvolution } from './timeline.ts'
 import { KbWorkerClient, type KbEmbeddingMode, type KbReloadModelParams } from './worker-client.ts'
 
@@ -1335,6 +1341,39 @@ export class KbService {
     return buildTopicEvolution(docs, relativePath)
   }
 
+  public async getTaxonomy(): Promise<KbTaxonomyResponse> {
+    await this.ensureInitialized()
+    const docs = this.workerClient ? await this.workerClient.listDocuments().catch(() => []) : []
+    return buildKbTaxonomy(docs, this.configStore.getConfig())
+  }
+
+  public async renameCategory(req: KbRenameCategoryRequest): Promise<KbCategoryOrganizeResult> {
+    await this.ensureInitialized()
+    return this.runDirectorySwitch(async () => {
+      const cfg = this.configStore.getConfig()
+      return renameOrMergeCategory(cfg.rootDir, req, {
+        onEntriesChanged: async ({ removedPaths, addedOrUpdatedPaths }) => {
+          const allPaths = [...removedPaths, ...addedOrUpdatedPaths]
+          if (allPaths.length === 0 || !this.workerClient) return
+          await Promise.all(allPaths.map((p) => this.workerClient?.enqueueFile(p, 'ingest')))
+        }
+      })
+    })
+  }
+
+  public async renameTag(req: KbRenameTagRequest): Promise<KbTagOrganizeResult> {
+    await this.ensureInitialized()
+    return this.runDirectorySwitch(async () => {
+      const cfg = this.configStore.getConfig()
+      return renameOrMergeTag(cfg.rootDir, req, {
+        onEntriesChanged: async (updatedPaths) => {
+          if (updatedPaths.length === 0 || !this.workerClient) return
+          await Promise.all(updatedPaths.map((p) => this.workerClient?.enqueueFile(p, 'ingest')))
+        }
+      })
+    })
+  }
+
   public async listSourceStatuses(): Promise<KbSourceEntryStatus[]> {
     await this.ensureInitialized()
     return scanSourceSyncStatuses(this.configStore.getConfig().rootDir)
@@ -1515,6 +1554,7 @@ export class KbService {
     await this.ensureInitialized()
     const cleanPatch: Partial<KbConfig> = {}
     if (patch.spaces !== undefined) cleanPatch.spaces = patch.spaces
+    if (patch.entryTypes !== undefined) cleanPatch.entryTypes = patch.entryTypes
     if (patch.clipboardShortcut !== undefined) cleanPatch.clipboardShortcut = patch.clipboardShortcut
     if (patch.screenshotShortcut !== undefined) cleanPatch.screenshotShortcut = patch.screenshotShortcut
     if (patch.maxAttachmentBytes !== undefined) cleanPatch.maxAttachmentBytes = patch.maxAttachmentBytes

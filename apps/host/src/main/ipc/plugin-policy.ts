@@ -1,4 +1,4 @@
-import { KB_ENTRY_TYPES } from '../../shared/kb.ts'
+import { KB_ENTRY_TYPE_ID_RE } from '../../shared/kb.ts'
 
 interface Frame {
   url: string
@@ -89,7 +89,7 @@ register(
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
 register(
   'kb',
-  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag',
   'knowledge.base',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -240,8 +240,8 @@ shape('disk-cleaner', {
   'clean-items clean-elevated run-migration rollback-migration cleanup-migration-backup open-in-explorer open-system-setting': 'o',
 })
 shape('kb', {
-  'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat ingest-directory-batch': 'o',
-  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses preview-source-remap select-directory-ingest':
+  'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat ingest-directory-batch rename-category rename-tag': 'o',
+  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses preview-source-remap select-directory-ingest get-taxonomy':
     '',
   'list-jobs': 'n?',
   'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file scan-directory-ingest': 's',
@@ -256,6 +256,7 @@ shape('kb', {
 const KB_CHAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KB_REQUEST_ID_RE = /^[A-Za-z0-9_-]{4,80}$/
 const KB_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+const KB_ENTRY_TYPE_FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value)
@@ -299,7 +300,7 @@ function validateKbSearchFilters(filters: unknown): void {
         if (typeof value !== 'string' || value.length > 300) throw Error('筛选分类无效')
         break
       case 'type':
-        if (typeof value !== 'string' || !(KB_ENTRY_TYPES as readonly string[]).includes(value))
+        if (typeof value !== 'string' || !KB_ENTRY_TYPE_ID_RE.test(value))
           throw Error('筛选类型无效')
         break
       case 'tags':
@@ -332,6 +333,75 @@ function validateKbSearchFilters(filters: unknown): void {
         break
       default:
         throw Error('检索筛选字段无效')
+    }
+  }
+}
+
+function validateKbEntryTypesConfig(value: unknown): void {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 30) {
+    throw Error('知识库条目类型配置无效')
+  }
+  const seenIds = new Set<string>()
+  for (const item of value) {
+    if (!isPlainRecord(item)) throw Error('知识库条目类型配置无效')
+    for (const key of Object.keys(item)) {
+      if (key !== 'id' && key !== 'label' && key !== 'description' && key !== 'builtin' && key !== 'fields') {
+        throw Error('知识库条目类型配置字段无效')
+      }
+    }
+    if (typeof item.id !== 'string' || !KB_ENTRY_TYPE_ID_RE.test(item.id) || seenIds.has(item.id)) {
+      throw Error('知识库条目类型 ID 无效')
+    }
+    seenIds.add(item.id)
+    if (
+      typeof item.label !== 'string' ||
+      !item.label.trim() ||
+      item.label.length > 24 ||
+      KB_CONTROL_CHAR_RE.test(item.label)
+    ) {
+      throw Error('知识库条目类型名称无效')
+    }
+    if (
+      item.description !== undefined &&
+      (typeof item.description !== 'string' ||
+        item.description.length > 120 ||
+        KB_CONTROL_CHAR_RE.test(item.description))
+    ) {
+      throw Error('知识库条目类型描述无效')
+    }
+    if (item.builtin !== undefined && typeof item.builtin !== 'boolean') {
+      throw Error('知识库条目类型内置标记无效')
+    }
+    if (!Array.isArray(item.fields) || item.fields.length < 1 || item.fields.length > 8) {
+      throw Error('知识库条目类型字段列表无效')
+    }
+    const seenKeys = new Set<string>()
+    for (const field of item.fields) {
+      if (!isPlainRecord(field)) throw Error('知识库条目类型字段无效')
+      for (const fKey of Object.keys(field)) {
+        if (fKey !== 'key' && fKey !== 'label' && fKey !== 'kind') {
+          throw Error('知识库条目类型字段属性无效')
+        }
+      }
+      if (
+        typeof field.key !== 'string' ||
+        !KB_ENTRY_TYPE_FIELD_KEY_RE.test(field.key) ||
+        seenKeys.has(field.key)
+      ) {
+        throw Error('知识库条目类型字段键名无效')
+      }
+      seenKeys.add(field.key)
+      if (
+        typeof field.label !== 'string' ||
+        !field.label.trim() ||
+        field.label.length > 24 ||
+        KB_CONTROL_CHAR_RE.test(field.label)
+      ) {
+        throw Error('知识库条目类型字段名称无效')
+      }
+      if (field.kind !== 'text' && field.kind !== 'list') {
+        throw Error('知识库条目类型字段形态无效')
+      }
     }
   }
 }
@@ -437,7 +507,8 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     for (const key of Object.keys(req)) {
       if (key !== 'query' && key !== 'filters' && key !== 'limit') throw Error('检索参数无效')
     }
-    if (typeof req.query !== 'string' || req.query.length > 2000) throw Error('检索关键词无效')
+    if (typeof req.query !== 'string' || req.query.length > 500 || req.query.includes('\0'))
+      throw Error('检索关键词无效')
     if (
       req.limit !== undefined &&
       (typeof req.limit !== 'number' || !Number.isInteger(req.limit) || req.limit < 1 || req.limit > 200)
@@ -470,6 +541,9 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
             )
           )
             throw Error('知识库空间配置无效')
+          break
+        case 'entryTypes':
+          validateKbEntryTypesConfig(value)
           break
         case 'clipboardShortcut':
         case 'screenshotShortcut':
@@ -691,7 +765,7 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
           if (typeof value !== 'string' || value.length > 100) throw Error('时间线空间筛选无效')
           break
         case 'type':
-          if (typeof value !== 'string' || !(KB_ENTRY_TYPES as readonly string[]).includes(value))
+          if (typeof value !== 'string' || !KB_ENTRY_TYPE_ID_RE.test(value))
             throw Error('时间线类型筛选无效')
           break
         case 'dateFrom':
@@ -806,6 +880,60 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     }
     if (req.skipDuplicates !== undefined && typeof req.skipDuplicates !== 'boolean') {
       throw Error('批量收录去重开关无效')
+    }
+  }
+  if (channel === 'plugin:kb:rename-category') {
+    const req = args[0] as Record<string, unknown>
+    for (const key of Object.keys(req)) {
+      if (key !== 'space' && key !== 'fromCategory' && key !== 'toCategory') {
+        throw Error('分类整理参数字段无效')
+      }
+    }
+    if (
+      typeof req.space !== 'string' ||
+      !req.space.trim() ||
+      req.space.length > 40 ||
+      KB_CONTROL_CHAR_RE.test(req.space)
+    ) {
+      throw Error('整理空间名称无效')
+    }
+    if (
+      typeof req.fromCategory !== 'string' ||
+      !req.fromCategory.trim() ||
+      req.fromCategory.length > 160 ||
+      KB_CONTROL_CHAR_RE.test(req.fromCategory)
+    ) {
+      throw Error('源分类路径无效')
+    }
+    if (
+      typeof req.toCategory !== 'string' ||
+      req.toCategory.length > 160 ||
+      KB_CONTROL_CHAR_RE.test(req.toCategory)
+    ) {
+      throw Error('目标分类路径无效')
+    }
+  }
+  if (channel === 'plugin:kb:rename-tag') {
+    const req = args[0] as Record<string, unknown>
+    for (const key of Object.keys(req)) {
+      if (key !== 'fromTag' && key !== 'toTag') {
+        throw Error('标签整理参数字段无效')
+      }
+    }
+    if (
+      typeof req.fromTag !== 'string' ||
+      !req.fromTag.trim() ||
+      req.fromTag.length > 50 ||
+      KB_CONTROL_CHAR_RE.test(req.fromTag)
+    ) {
+      throw Error('原标签名称无效')
+    }
+    if (
+      typeof req.toTag !== 'string' ||
+      req.toTag.length > 50 ||
+      KB_CONTROL_CHAR_RE.test(req.toTag)
+    ) {
+      throw Error('目标标签名称无效')
     }
   }
 }
