@@ -1076,6 +1076,7 @@ export class KbService {
     await this.ensureInitialized()
     if (filePaths.length === 0) return []
     const results: KbJobRecord[] = []
+    const failures: Array<{ path: string; error: string }> = []
     let cursor = 0
     const workerCount = Math.min(BATCH_INGEST_CONCURRENCY, filePaths.length)
     const workers = Array.from({ length: workerCount }, async () => {
@@ -1087,11 +1088,34 @@ export class KbService {
           const job = await this.pipeline!.ingestFile(filePath, privacy)
           results.push(job)
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
           console.warn(`[KbService] 收录文件失败 (${filePath}):`, err)
+          failures.push({ path: filePath, error: msg })
         }
       }
     })
     await Promise.all(workers)
+    if (failures.length > 0 && !this.disposed) {
+      const shown = failures.slice(0, 5).map((f) => `• ${f.path}\n  原因：${f.error}`)
+      const more = failures.length > 5 ? `\n……等共 ${failures.length} 个文件` : ''
+      const detail = `${shown.join('\n')}${more}`
+      const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        title: '部分文件收录失败',
+        message: `${failures.length} 个文件未能收录到知识库`,
+        detail: `${detail}\n\n常见原因：超过 100MB 解析上限、或为旧版 .ppt（仅支持 .pptx）等。可拆小文件或转为支持格式后重试。`,
+        buttons: ['确定'],
+        defaultId: 0,
+        noLink: true,
+      }
+      try {
+        if (parentWin) await dialog.showMessageBox(parentWin, options)
+        else await dialog.showMessageBox(options)
+      } catch {
+        // Dialog must never break ingestion of successful files
+      }
+    }
     return results
   }
 
@@ -1174,7 +1198,7 @@ export class KbService {
     if (needsSupersededTitles) {
       const targetPaths = [
         ...new Set(
-          response.hits.map((h) => h.supersededBy).filter((p): p is string => typeof p === 'string' && p.trim())
+          response.hits.map((h) => h.supersededBy).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
         ),
       ].slice(0, 100)
       const docs = await client.getDocumentsByPaths(targetPaths).catch(() => [])

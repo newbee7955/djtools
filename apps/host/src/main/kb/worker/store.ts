@@ -457,7 +457,7 @@ export class KbIndexStore {
   }): Set<number> {
     const db = this.requireDb()
     const clauses: string[] = []
-    const params: unknown[] = []
+    const params: Array<string | number> = []
     if (filters.space) {
       clauses.push('space = ?')
       params.push(filters.space)
