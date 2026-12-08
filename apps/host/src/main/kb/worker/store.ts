@@ -637,8 +637,7 @@ export class KbIndexStore {
   }
 
   /** Load all stored int8 vectors into contiguous typed arrays for fast similarity scanning. */
-  public loadVectorCache(): VectorMemoryCache {
-    const db = this.requireDb()
+  public loadVectorCache(): VectorMemoryCache {    const db = this.requireDb()
     const meta = this.getMeta()
     const metaDims = Number(meta.dims) || 0
 
@@ -696,6 +695,32 @@ export class KbIndexStore {
   }
 
   /** Run an FTS5 BM25 search against `chunks_fts`, optionally restricted to allowed document IDs. */
+  public loadVectorsForDoc(docId: number): Array<{ chunkId: number; docId: number; scale: number; data: Int8Array }> {
+    const db = this.requireDb();
+    if (!Number.isInteger(docId) || docId <= 0) return [];
+    const rows = db
+      .prepare(
+        `SELECT v.chunk_id AS chunkId, c.doc_id AS docId, v.scale AS scale, v.data AS data
+         FROM vectors v JOIN chunks c ON c.id = v.chunk_id WHERE c.doc_id = ? ORDER BY v.chunk_id ASC`
+      )
+      .all(docId) as Array<{ chunkId: number; docId: number; scale: number; data: Uint8Array }>;
+    return rows
+      .filter((r) => r.data && r.data.byteLength > 0)
+      .map((r) => ({
+        chunkId: Number(r.chunkId),
+        docId: Number(r.docId),
+        scale: Number(r.scale),
+        data: new Int8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength).slice(),
+      }));
+  }
+
+  /** Load vectors for a document by its KB-relative path. */
+  public loadVectorsForDocByPath(docPath: string): Array<{ chunkId: number; docId: number; scale: number; data: Int8Array }> {
+    const doc = this.getDocumentByPath(docPath);
+    if (!doc) return [];
+    return this.loadVectorsForDoc(doc.id);
+  }
+
   public ftsSearch(ftsQuery: string, limit = 50, allowedDocIds?: Set<number>): KbFtsHit[] {
     if (!ftsQuery || !ftsQuery.trim() || limit <= 0) return []
     if (allowedDocIds && allowedDocIds.size === 0) return []

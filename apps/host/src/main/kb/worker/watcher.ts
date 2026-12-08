@@ -24,6 +24,7 @@ import {
   type UpsertChunkInput,
   type VectorMemoryCache
 } from './store.ts'
+import { patchVectorCacheForDoc, removeDocFromVectorCache } from './vector-cache.ts'
 
 export type KbTaskPriority = 'ingest' | 'edit' | 'rebuild'
 
@@ -463,6 +464,15 @@ export class KbIndexCoordinator {
     if (this.stopped || !this.started || !Array.isArray(relPaths) || relPaths.length === 0) {
       return 0
     }
+    // Resolve docIds before delete for incremental cache eviction
+    const docIdsToEvict: number[] = []
+    for (const rawPath of relPaths) {
+      if (typeof rawPath !== 'string') continue
+      const normalized = normalizeRelPath(rawPath)
+      if (!normalized || isIgnoredRelPath(normalized)) continue
+      const existing = this.store.getDocumentByPath(normalized)
+      if (existing) docIdsToEvict.push(existing.id)
+    }
     let deletedCount = 0
     for (const rawPath of relPaths) {
       if (typeof rawPath !== 'string') continue
@@ -483,9 +493,19 @@ export class KbIndexCoordinator {
       }
     }
     if (deletedCount > 0) {
-      this.vectorCache = this.store.loadVectorCache()
-      this.vectorCacheDirty = false
-      this.processedSinceCacheLoad = 0
+      if (this.vectorCache.dims > 0 && docIdsToEvict.length > 0 && docIdsToEvict.length <= 100) {
+        let next = this.vectorCache
+        for (const docId of docIdsToEvict) {
+          next = removeDocFromVectorCache(next, docId)
+        }
+        this.vectorCache = next
+        this.vectorCacheDirty = false
+        this.processedSinceCacheLoad = 0
+      } else {
+        this.vectorCache = this.store.loadVectorCache()
+        this.vectorCacheDirty = false
+        this.processedSinceCacheLoad = 0
+      }
       this.emitProgress()
     }
     return deletedCount
@@ -884,12 +904,37 @@ export class KbIndexCoordinator {
         }
 
         if (res.vectorDirty) {
-          this.vectorCacheDirty = true
-          this.processedSinceCacheLoad += 1
+          // Incremental patch for single-doc changes; full reload only on dims change or batch threshold
+          if (!res.dimsChanged && this.started && this.vectorCache.dims > 0) {
+            try {
+              if (res.deletedDocId) {
+                this.vectorCache = removeDocFromVectorCache(this.vectorCache, res.deletedDocId)
+                this.vectorCacheDirty = false
+                this.processedSinceCacheLoad = 0
+              } else if (res.docId) {
+                const fresh = this.store.loadVectorsForDoc(res.docId)
+                if (fresh.length > 0) {
+                  this.vectorCache = patchVectorCacheForDoc(this.vectorCache, fresh)
+                } else {
+                  this.vectorCache = removeDocFromVectorCache(this.vectorCache, res.docId)
+                }
+                this.vectorCacheDirty = false
+                this.processedSinceCacheLoad = 0
+              } else {
+                this.vectorCacheDirty = true
+                this.processedSinceCacheLoad += 1
+              }
+            } catch {
+              this.vectorCacheDirty = true
+              this.processedSinceCacheLoad += 1
+            }
+          } else {
+            this.vectorCacheDirty = true
+            this.processedSinceCacheLoad += 1
+          }
         }
 
         const shouldRefreshCache =
-          (task.priority === 'ingest' && this.vectorCacheDirty) ||
           res.dimsChanged ||
           (this.vectorCacheDirty && (this.processedSinceCacheLoad >= 25 || !this.hasRunnableTasks()))
 
@@ -936,7 +981,7 @@ export class KbIndexCoordinator {
   private async indexSingleFile(
     relPath: string,
     forceReembed: boolean
-  ): Promise<{ embedError?: string; embeddedOk: boolean; vectorDirty: boolean; dimsChanged: boolean }> {
+  ): Promise<{ embedError?: string; embeddedOk: boolean; vectorDirty: boolean; dimsChanged: boolean; docId?: number; deletedDocId?: number }> {
     if (this.stopped || isIgnoredRelPath(relPath)) {
       return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
     }
@@ -947,15 +992,17 @@ export class KbIndexCoordinator {
       st = await lstat(absPath)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        const existing = this.store.getDocumentByPath(relPath)
         const deleted = this.store.deleteDocument(relPath)
-        return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false }
+        return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false, ...(existing ? { deletedDocId: existing.id } : {}) }
       }
       throw err
     }
 
     if (st.isSymbolicLink() || !st.isFile()) {
+      const existing = this.store.getDocumentByPath(relPath)
       const deleted = this.store.deleteDocument(relPath)
-      return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false }
+      return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false, ...(existing ? { deletedDocId: existing.id } : {}) }
     }
 
     const markdown = await readFile(absPath, 'utf8')
@@ -1127,7 +1174,7 @@ export class KbIndexCoordinator {
     }))
 
     const existedBefore = this.store.getDocumentByPath(relPath) !== null
-    this.store.upsertDocument({
+    const docId = this.store.upsertDocument({
       path: relPath,
       contentHash,
       mtime,
@@ -1160,7 +1207,8 @@ export class KbIndexCoordinator {
       ...(embedError ? { embedError } : {}),
       embeddedOk,
       vectorDirty,
-      dimsChanged
+      dimsChanged,
+      docId
     }
   }
 }

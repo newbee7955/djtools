@@ -821,7 +821,7 @@ test('KbIndexCoordinator preserves non-fatal embedding lastError and batches loa
     // 1 initial load on open + batched at 25 docs + final drain (far less than 30!)
     assert.ok(loadCacheCalls <= 4, `expected batched loadVectorCache <= 4 for 30 docs, got ${loadCacheCalls}`)
 
-    // Immediate ingest refreshes vectorCache right away
+    // Immediate ingest patches vectorCache incrementally without full reload
     const beforeIngest = loadCacheCalls
     writeFileSync(
       join(rootDir, '开发', 'urgent-ingest.md'),
@@ -829,7 +829,7 @@ test('KbIndexCoordinator preserves non-fatal embedding lastError and batches loa
       'utf8'
     )
     await coordinator.enqueue('开发/urgent-ingest.md', 'ingest')
-    assert.equal(loadCacheCalls, beforeIngest + 1)
+    assert.equal(loadCacheCalls, beforeIngest)
 
     // Non-fatal embedding failure preserves lastError in status
     const failingEmbedder = {
