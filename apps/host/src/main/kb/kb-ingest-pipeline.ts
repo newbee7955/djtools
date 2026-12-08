@@ -290,6 +290,9 @@ export class KbIngestPipeline {
     let textCloudConsented: boolean | null = null
     let imageCloudConsented: boolean | null = null
 
+    // Cache KB context once for the whole batch (was per-file full scan)
+    const sharedCtx = await scanKbContext(cfg.rootDir, spaceNames)
+
     const total = dedupedPaths.length
     let processed = 0
     let succeeded = 0
@@ -354,7 +357,7 @@ export class KbIngestPipeline {
           continue
         }
 
-        const sensitive = isImage ? { sensitive: false, reasons: [] } : detectSensitiveContent(extractedText)
+        const sensitive = isImage ? { sensitive: false, reasons: [], level: 'none' as const } : detectSensitiveContent(extractedText)
         const job = await this.deps.jobManager.createJob({
           sourceType: 'file',
           sourceName: parsed.fileName,
@@ -398,7 +401,7 @@ export class KbIngestPipeline {
           if (!consented) {
             classification = buildInboxFallback(fallbackInput, 'skipped', '未授权云端模型处理')
           } else {
-            const ctx = await scanKbContext(cfg.rootDir, spaceNames)
+            const ctx = sharedCtx
             classification = await classifyWithFallback(this.deps.ai, {
               spaces: spaceNames,
               categoryTree: ctx.categoryTree,
@@ -546,7 +549,7 @@ export class KbIngestPipeline {
       const cfg = this.deps.configStore.getConfig()
       const spaceNames = cfg.spaces.map((s) => s.name)
       const duplicateOf = await this.deps.jobManager.findDuplicateBySha256(data.sourceSha256)
-      const sensitive = data.isImage ? { sensitive: false, reasons: [] } : detectSensitiveContent(data.extractedText)
+      const sensitive = data.isImage ? { sensitive: false, reasons: [], level: 'none' as const } : detectSensitiveContent(data.extractedText)
 
       await this.deps.jobManager.updateJob(job.id, {
         state: 'extracted',
