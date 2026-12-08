@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { PersonProfile, PhotoItem } from '../types/album'
 import {
   getStoredPeople, addPhotoToPerson,
@@ -8,6 +8,11 @@ import {
   removeTagFromPhoto
 } from '../lib/people-store'
 import { getCachedPhotoFace } from '../lib/face-cache-store'
+import {
+  clampViewport,
+  wheelZoomFactor,
+  zoomAtCursor
+} from '../lib/viewport-math'
 
 interface PhotoViewerModalProps {
   photo: PhotoItem | null
@@ -34,7 +39,26 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 }) => {
   const [rotation, setRotation] = useState(0)
   const [scale, setScale] = useState(1)
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const [isDragging, setIsDragging] = useState(false)
   const [showInfo, setShowInfo] = useState(true)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const dragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null)
+
+  /** Clamp a viewport against the currently rendered sizes (no-op when not measurable yet). */
+  const clampToView = (viewport: { scale: number; x: number; y: number }) => {
+    const container = containerRef.current
+    const img = imgRef.current
+    if (!container || !img || container.clientWidth === 0 || img.clientWidth === 0) return viewport
+    return clampViewport(viewport, container.clientWidth, container.clientHeight, img.clientWidth, img.clientHeight)
+  }
+
+  const applyZoom = (factor: number, cursorX: number, cursorY: number) => {
+    const next = clampToView(zoomAtCursor({ scale, x: offset.x, y: offset.y }, cursorX, cursorY, factor))
+    setScale(next.scale)
+    setOffset({ x: next.x, y: next.y })
+  }
 
   // Tag inputs & dropdown states
   const [newTagInput, setNewTagInput] = useState('')
@@ -47,6 +71,9 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   useEffect(() => {
     setRotation(0)
     setScale(1)
+    setOffset({ x: 0, y: 0 })
+    setIsDragging(false)
+    dragRef.current = null
     setNewTagInput('')
     setPersonError('')
     setShowPersonDropdown(false)
@@ -94,6 +121,65 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [photo, photos])
 
+  // Wheel zoom (non-passive listener so the page never scrolls under the cursor)
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !photo) return
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const rect = container.getBoundingClientRect()
+      const cursorX = e.clientX - (rect.left + rect.width / 2)
+      const cursorY = e.clientY - (rect.top + rect.height / 2)
+      const factor = wheelZoomFactor(e.deltaY, e.deltaMode)
+      const img = imgRef.current
+      const current = { scale, x: offset.x, y: offset.y }
+      const zoomed = zoomAtCursor(current, cursorX, cursorY, factor)
+      const next =
+        container.clientWidth > 0 && img && img.clientWidth > 0
+          ? clampViewport(zoomed, container.clientWidth, container.clientHeight, img.clientWidth, img.clientHeight)
+          : zoomed
+      setScale(next.scale)
+      setOffset({ x: next.x, y: next.y })
+    }
+    container.addEventListener('wheel', handleWheel, { passive: false })
+    return () => container.removeEventListener('wheel', handleWheel)
+  }, [photo, scale, offset])
+
+  // Left-drag pan (window-level move/up so fast drags never lose the gesture)
+  useEffect(() => {
+    if (!isDragging) return
+    const handleMouseMove = (e: MouseEvent) => {
+      const start = dragRef.current
+      if (!start) return
+      const container = containerRef.current
+      const img = imgRef.current
+      const next = { scale, x: start.originX + (e.clientX - start.startX), y: start.originY + (e.clientY - start.startY) }
+      const clamped =
+        container && img && container.clientWidth > 0 && img.clientWidth > 0
+          ? clampViewport(next, container.clientWidth, container.clientHeight, img.clientWidth, img.clientHeight)
+          : next
+      setOffset({ x: clamped.x, y: clamped.y })
+    }
+    const handleMouseUp = () => {
+      dragRef.current = null
+      setIsDragging(false)
+    }
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [isDragging, scale])
+
+  const handleStageMouseDown = (e: React.MouseEvent) => {
+    // Left button only, and only when zoomed in (nothing to pan at 1x)
+    if (e.button !== 0 || scale <= 1) return
+    e.preventDefault()
+    dragRef.current = { startX: e.clientX, startY: e.clientY, originX: offset.x, originY: offset.y }
+    setIsDragging(true)
+  }
+
   if (!photo) return null
 
   const currentIndex = photos.findIndex((p) => p.id === photo.id)
@@ -113,15 +199,16 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
   }
 
   const handleZoomIn = () => {
-    setScale((prev) => Math.min(prev + 0.25, 3))
+    applyZoom(1.25, 0, 0)
   }
 
   const handleZoomOut = () => {
-    setScale((prev) => Math.max(prev - 0.25, 0.5))
+    applyZoom(1 / 1.25, 0, 0)
   }
 
   const handleResetZoom = () => {
     setScale(1)
+    setOffset({ x: 0, y: 0 })
     setRotation(0)
   }
 
@@ -287,16 +374,21 @@ export const PhotoViewerModal: React.FC<PhotoViewerModalProps> = ({
 
         {/* Center Image Container */}
         <div
+          ref={containerRef}
           className="flex-1 flex items-center justify-center p-8 overflow-hidden"
+          style={{ cursor: scale > 1 ? (isDragging ? 'grabbing' : 'grab') : undefined }}
+          title="滚轮缩放 · 放大后左键拖动平移"
+          onMouseDown={handleStageMouseDown}
           onContextMenu={onPhotoContextMenu ? (e) => onPhotoContextMenu(e, photo) : undefined}
         >
           {photo.dataUrl || photo.thumbnailUrl ? (
             <img
+              ref={imgRef}
               src={photo.dataUrl || photo.thumbnailUrl}
               alt={photo.name}
               style={{
-                transform: `scale(${scale}) rotate(${rotation}deg)`,
-                transition: 'transform 0.15s ease-out'
+                transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale}) rotate(${rotation}deg)`,
+                transition: isDragging ? 'none' : 'transform 0.15s ease-out'
               }}
               className="max-h-full max-w-full object-contain pointer-events-auto"
               draggable={false}
