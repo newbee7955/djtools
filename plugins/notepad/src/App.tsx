@@ -79,6 +79,12 @@ export default function App(): JSX.Element {
   const [showDirectoryModal, setShowDirectoryModal] = useState(false)
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false)
 
+  // 知识库收录：编辑区右键菜单 + 收录中状态
+  const [kbMenu, setKbMenu] = useState<{ x: number; y: number; selectedText: string } | null>(null)
+  const [kbIngesting, setKbIngesting] = useState(false)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const kbMenuRef = useRef<HTMLDivElement | null>(null)
+
   // 全局密码加密与会话状态
   const masterPasswordInSession = useRef<string | null>(null)
   const pendingEncryptNoteIdRef = useRef<string | null>(null)
@@ -1246,6 +1252,87 @@ export default function App(): JSX.Element {
     showToast(enabled ? '已开启切换便签时自动锁定' : '已关闭切换自动锁定（保持会话解锁）')
   }
 
+  // 收录文本到豆角知识库（选中文本优先，否则全文）
+  const ingestTextToKb = async (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      showToast('没有可收录的内容')
+      return
+    }
+    let kbApi: { ingestText: (req: { text: string; sourceName?: string }) => Promise<{ state: string }> } | undefined
+    try {
+      kbApi = (window as unknown as { doujiaoSDK?: { kb?: typeof kbApi } }).doujiaoSDK?.kb ?? getSDK().kb
+    } catch {}
+    if (!kbApi) {
+      showToast('当前宿主暂不支持知识库收录')
+      return
+    }
+    if (kbIngesting) return
+    setKbIngesting(true)
+    try {
+      const sourceName = (activeNote?.title || '记事本便签').slice(0, 80)
+      const res = await kbApi.ingestText({ text: trimmed, sourceName })
+      if (res.state === 'written') {
+        showToast('已收录到知识库')
+      } else if (res.state === 'canceled') {
+        showToast('已取消收录')
+      } else {
+        showToast('已提交收录')
+      }
+    } catch (err) {
+      showToast('收录失败: ' + (err instanceof Error ? err.message : '未知错误'))
+    } finally {
+      setKbIngesting(false)
+    }
+  }
+
+  // 编辑区右键：弹出收录菜单（加锁便签走原生菜单）
+  const handleEditorContextMenu = (e: React.MouseEvent) => {
+    if (!activeNote || (activeNote.isEncrypted && activeNote.isLocked)) return
+    e.preventDefault()
+    const el = textareaRef.current
+    const selectedText =
+      el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number'
+        ? el.value.slice(el.selectionStart, el.selectionEnd)
+        : ''
+    setKbMenu({ x: e.clientX, y: e.clientY, selectedText })
+  }
+
+  // 点击菜单外或按 ESC 关闭收录菜单
+  useEffect(() => {
+    if (!kbMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (kbMenuRef.current && !kbMenuRef.current.contains(e.target as Node)) {
+        setKbMenu(null)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setKbMenu(null)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [!!kbMenu])
+
+  const handleIngestSelectionToKb = () => {
+    const selected = kbMenu?.selectedText ?? ''
+    setKbMenu(null)
+    if (!selected.trim()) {
+      showToast('请先选中要收录的文本')
+      return
+    }
+    void ingestTextToKb(selected)
+  }
+
+  const handleIngestFullNoteToKb = () => {
+    const content = activeNote?.content || ''
+    setKbMenu(null)
+    void ingestTextToKb(content)
+  }
+
   // 复制内容
   const handleCopy = () => {
     if (!activeNote) return
@@ -1893,8 +1980,9 @@ export default function App(): JSX.Element {
                 </div>
               </div>
             ) : (
-              <div className="flex-1 p-6 overflow-hidden">
+              <div className="flex-1 p-6 overflow-hidden" onContextMenu={handleEditorContextMenu}>
                 <textarea
+                  ref={textareaRef}
                   value={activeNote.content}
                   onChange={(e) => updateNote('content', e.target.value)}
                   placeholder="随时记录你的灵感、备忘、代办事项或临时草稿..."
@@ -1909,6 +1997,34 @@ export default function App(): JSX.Element {
                   }`}
                   spellCheck={false}
                 />
+              </div>
+            )}
+
+            {/* 收录到知识库右键菜单 */}
+            {kbMenu && (
+              <div
+                ref={kbMenuRef}
+                className="fixed z-[200] min-w-[210px] bg-slate-800 border border-slate-700 rounded-xl shadow-2xl shadow-black/50 py-1 text-sm select-none"
+                style={{
+                  left: Math.min(kbMenu.x, window.innerWidth - 230),
+                  top: Math.min(kbMenu.y, window.innerHeight - 140),
+                }}
+              >
+                <button
+                  className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-700 hover:text-white flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40"
+                  disabled={kbIngesting || !kbMenu.selectedText.trim()}
+                  onClick={handleIngestSelectionToKb}
+                  title={kbMenu.selectedText.trim() ? '收录当前选中的文本' : '请先选中要收录的文本'}
+                >
+                  <span className="text-base">📚</span> {kbIngesting ? '收录中…' : '收录选中文本到知识库'}
+                </button>
+                <button
+                  className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-700 hover:text-white flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40"
+                  disabled={kbIngesting}
+                  onClick={handleIngestFullNoteToKb}
+                >
+                  <span className="text-base">📚</span> {kbIngesting ? '收录中…' : '收录全文到知识库'}
+                </button>
               </div>
             )}
 
