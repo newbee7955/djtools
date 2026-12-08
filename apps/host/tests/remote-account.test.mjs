@@ -177,3 +177,8 @@ test('account window escalates a never-loading preload instead of staying dead',
  assert.match(w,/preload-error/)
  assert.match(w,/账号窗口初始化失败/)
 })
+test('account window preload path does not depend on chunk depth',async()=>{
+ const w=await readFile(new URL('../src/main/container/remote-account-window.ts',import.meta.url),'utf8')
+ assert.match(w,/getAppPath\(\).*out\/preload\/remoteAccount\.cjs/)
+ assert.doesNotMatch(w,/preload:join\(__dirname/)
+})

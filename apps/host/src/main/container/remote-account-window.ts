@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { confirmRemoteAction, requestRemoteConsent } from './remote-consent.ts'
@@ -33,13 +33,21 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
   if (active && !active.isDestroyed()) { presentAccountWindow(active, parent); return }
   const account = service.account
   const origin = account.origin()
-  const preloadPath = join(__dirname, '../preload/remoteAccount.cjs')
-  if (!existsSync(preloadPath)) throw new Error('账号窗口组件缺失(remoteAccount)，请重新安装豆角工具箱')
+  // Preload path must not depend on this module's chunk depth: electron-vite
+  // code-splits this file into out/main/chunks/, where __dirname-relative
+  // '../preload/…' no longer resolves. Anchor on the app path instead.
+  const preloadCandidates = [
+    join(app.getAppPath(), 'out/preload/remoteAccount.cjs'),
+    join(__dirname, '../preload/remoteAccount.cjs'),
+    join(__dirname, '../../preload/remoteAccount.cjs')
+  ]
+  const preloadPath = preloadCandidates.find((c) => existsSync(c))
+  if (!preloadPath) throw new Error('账号窗口组件缺失(remoteAccount)，请重新安装豆角工具箱')
   const win = new BrowserWindow({
     ...(parent && !parent.isDestroyed() ? {parent} : {}), title:'豆角工具箱 · 账号与设备',
     width:550, height:660, minWidth:380, minHeight:360, show:false, autoHideMenuBar:true,
     webPreferences:{ sandbox: true, contextIsolation:true, nodeIntegration:false, devTools:false,
-      preload:join(__dirname,'../preload/remoteAccount.cjs') }
+      preload:preloadPath }
   })
   let contentProtected = false
   const syncContentProtection = (status: Pick<RemoteAssistSessionStatus, 'role' | 'phase'>) => {
