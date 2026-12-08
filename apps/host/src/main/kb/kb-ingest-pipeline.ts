@@ -353,10 +353,22 @@ export class KbIngestPipeline {
         : (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE)
     const skipDuplicates = input.skipDuplicates !== false
 
-    // Lazily cache cloud consent once per modality (text / image) only when a non-duplicate,
-    // non-sensitive, non-private file actually needs remote classification.
-    let textCloudConsented: boolean | null = null
-    let imageCloudConsented: boolean | null = null
+    // Cloud consent cached once per modality via shared promises so concurrent
+    // workers never prompt twice for the same modality.
+    let textConsentPromise: Promise<boolean> | null = null
+    let imageConsentPromise: Promise<boolean> | null = null
+    const ensureModalityConsent = (isImage: boolean): Promise<boolean> => {
+      if (isImage) {
+        if (!imageConsentPromise) {
+          imageConsentPromise = this.deps.ai.ensureCloudConsent({ isImage: true }).catch(() => false)
+        }
+        return imageConsentPromise
+      }
+      if (!textConsentPromise) {
+        textConsentPromise = this.deps.ai.ensureCloudConsent({ isImage: false }).catch(() => false)
+      }
+      return textConsentPromise
+    }
 
     // Cache KB context once for the whole batch (was per-file full scan)
     const sharedCtx = await scanKbContext(cfg.rootDir, spaceNames)
@@ -368,9 +380,27 @@ export class KbIngestPipeline {
     let failed = 0
     const items: KbDirectoryBatchIngestItemResult[] = []
 
-    for (const filePath of dedupedPaths) {
+    interface BatchParsedFile {
+      filePath: string
+      currentFile: string
+      realFile: string
+      sourceMtime: number
+      fileName: string
+      isImage: boolean
+      sha256: string
+      extractedText: string
+      imageDataUrl?: string
+      attachmentBytes: Buffer
+      attachmentName: string
+      sourceSize: number
+      mimeType?: string
+    }
+
+    // Phase A: validate + parse in parallel (pure: no jobs, no writes, no AI calls)
+    const parseBatchFile = async (
+      filePath: string
+    ): Promise<{ ok: true; entry: BatchParsedFile } | { ok: false; currentFile: string; error: string }> => {
       const currentFile = path.basename(filePath)
-      let jobId: string | null = null
       try {
         if (!isSafeLocalPath(filePath)) {
           throw new Error('仅支持本地绝对路径文件')
@@ -418,17 +448,91 @@ export class KbIngestPipeline {
           attachmentBytes = parsed.rawBytes
         }
 
-        const duplicateOf = await this.deps.jobManager.findDuplicateBySha256(sha256)
-        if (duplicateOf && skipDuplicates) {
-          skipped += 1
-          items.push({ path: filePath, status: 'skipped', writtenPath: duplicateOf.path })
-          continue
+        return {
+          ok: true,
+          entry: {
+            filePath,
+            currentFile,
+            realFile,
+            sourceMtime,
+            fileName: parsed.fileName,
+            isImage,
+            sha256,
+            extractedText,
+            imageDataUrl,
+            attachmentBytes,
+            attachmentName,
+            sourceSize,
+            mimeType
+          }
         }
+      } catch (error) {
+        return { ok: false, currentFile, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
+    const emitFileProgress = (currentFile: string): void => {
+      processed += 1
+      input.onProgress?.({
+        batchId,
+        dirPath: resolvedDir,
+        processed,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        currentFile,
+        done: false
+      })
+    }
+
+    const parseResults = await Promise.all(dedupedPaths.map((fp) => parseBatchFile(fp)))
+
+    // Phase B: dedup decisions sequentially in input order (first occurrence wins)
+    const winners: Array<{ entry: BatchParsedFile; duplicateOf: { path: string; title: string } | null }> = []
+    const pendingDupLinks: Array<{ entry: BatchParsedFile; winnerPath: string }> = []
+    const batchSeenSha = new Map<string, string>()
+    for (let i = 0; i < parseResults.length; i += 1) {
+      const r = parseResults[i]
+      const filePath = dedupedPaths[i]
+      if (!r.ok) {
+        failed += 1
+        items.push({ path: filePath, status: 'failed', error: r.error })
+        emitFileProgress(r.currentFile)
+        continue
+      }
+      const entry = r.entry
+      const duplicateOf = await this.deps.jobManager.findDuplicateBySha256(entry.sha256)
+      if (duplicateOf && skipDuplicates) {
+        skipped += 1
+        items.push({ path: filePath, status: 'skipped', writtenPath: duplicateOf.path })
+        emitFileProgress(entry.currentFile)
+        continue
+      }
+      const priorWinner = batchSeenSha.get(entry.sha256)
+      if (skipDuplicates && priorWinner !== undefined) {
+        pendingDupLinks.push({ entry, winnerPath: priorWinner })
+        continue
+      }
+      batchSeenSha.set(entry.sha256, filePath)
+      winners.push({ entry, duplicateOf: duplicateOf ?? null })
+    }
+
+    const processWinnerFile = async (
+      entry: BatchParsedFile,
+      duplicateOf: { path: string; title: string } | null
+    ): Promise<void> => {
+      const { filePath, currentFile, realFile, sourceMtime } = entry
+      const { isImage, sha256, extractedText, imageDataUrl, attachmentBytes, attachmentName, sourceSize, mimeType } =
+        entry
+      const fileName = entry.fileName
+      let jobId: string | null = null
+      try {
 
         const sensitive = isImage ? { sensitive: false, reasons: [], level: 'none' as const } : detectSensitiveContent(extractedText)
         const job = await this.deps.jobManager.createJob({
           sourceType: 'file',
-          sourceName: parsed.fileName,
+          sourceName: fileName,
           sourcePath: realFile,
           sourceSize,
           isImage,
@@ -439,7 +543,7 @@ export class KbIngestPipeline {
 
         const fallbackInput = {
           sourceType: 'file' as const,
-          sourceName: parsed.fileName,
+          sourceName: fileName,
           text: extractedText,
           isImage,
           titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : undefined
@@ -457,15 +561,7 @@ export class KbIngestPipeline {
         } else if (isImage && !this.deps.ai.hasVisionProvider()) {
           classification = buildInboxFallback(fallbackInput, 'pending', '未配置支持图片输入的模型')
         } else {
-          let consented: boolean | null = isImage ? imageCloudConsented : textCloudConsented
-          if (consented === null) {
-            consented = await this.deps.ai.ensureCloudConsent({ isImage })
-            if (isImage) {
-              imageCloudConsented = consented
-            } else {
-              textCloudConsented = consented
-            }
-          }
+          const consented = await ensureModalityConsent(isImage)
           if (!consented) {
             classification = buildInboxFallback(fallbackInput, 'skipped', '未授权云端模型处理')
           } else {
@@ -476,7 +572,7 @@ export class KbIngestPipeline {
               topTags: ctx.topTags,
               entryTypes: cfg.entryTypes,
               sourceType: 'file',
-              sourceName: parsed.fileName,
+              sourceName: fileName,
               text: extractedText,
               imageDataUrl,
               isImage
@@ -512,7 +608,7 @@ export class KbIngestPipeline {
             privacy: finalPrivacy,
             source: {
               type: 'file',
-              name: parsed.fileName,
+              name: fileName,
               path: realFile,
               size: sourceSize,
               mtime: sourceMtime,
@@ -561,20 +657,54 @@ export class KbIngestPipeline {
         failed += 1
         items.push({ path: filePath, status: 'failed', error: msg })
       } finally {
-        processed += 1
-        input.onProgress?.({
-          batchId,
-          dirPath: resolvedDir,
-          processed,
-          total,
-          succeeded,
-          skipped,
-          failed,
-          currentFile,
-          done: false
-        })
+        emitFileProgress(currentFile)
       }
     }
+
+    // Phase C: AI classify + write winners in parallel (writes stay
+    // serialized via serializeWrite, consent is shared per modality).
+    const winnerCount = Math.min(3, winners.length)
+    let winnerCursor = 0
+    await Promise.all(
+      Array.from({ length: winnerCount }, async () => {
+        while (winnerCursor < winners.length) {
+          const w = winners[winnerCursor]
+          winnerCursor += 1
+          await processWinnerFile(w.entry, w.duplicateOf)
+        }
+      })
+    )
+
+    // Wave 2: in-batch duplicates whose winner failed to write get a second chance;
+    // otherwise they are skipped pointing at the winner's written path.
+    const writtenByPath = new Map<string, string>()
+    for (const it of items) {
+      if (it.status === 'written' && it.writtenPath) writtenByPath.set(it.path, it.writtenPath)
+    }
+    for (const pending of pendingDupLinks) {
+      const winnerWritten = writtenByPath.get(pending.winnerPath)
+      if (winnerWritten) {
+        skipped += 1
+        items.push({ path: pending.entry.filePath, status: 'skipped', writtenPath: winnerWritten })
+        emitFileProgress(pending.entry.currentFile)
+      } else {
+        const retryDuplicateOf = await this.deps.jobManager.findDuplicateBySha256(pending.entry.sha256)
+        if (retryDuplicateOf && skipDuplicates) {
+          skipped += 1
+          items.push({ path: pending.entry.filePath, status: 'skipped', writtenPath: retryDuplicateOf.path })
+          emitFileProgress(pending.entry.currentFile)
+        } else {
+          await processWinnerFile(pending.entry, retryDuplicateOf ?? null)
+          const written = items.find(
+            (it) => it.path === pending.entry.filePath && it.status === 'written'
+          )?.writtenPath
+          if (written) writtenByPath.set(pending.entry.filePath, written)
+        }
+      }
+    }
+
+    const order = new Map(dedupedPaths.map((p, i) => [p, i] as const))
+    items.sort((a, b) => (order.get(a.path) ?? 0) - (order.get(b.path) ?? 0))
 
     input.onProgress?.({
       batchId,
