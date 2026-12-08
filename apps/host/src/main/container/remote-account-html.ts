@@ -9,7 +9,7 @@ button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-vi
 #origin{font-family:monospace;overflow-wrap:anywhere}section{border-top:1px solid var(--line);padding-top:8px;margin-top:14px}label{display:grid;gap:4px;margin:8px 0}nav,.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.primary{background:#245bc2;color:white}
 #message{min-height:25px;color:var(--accent);overflow-wrap:anywhere}.device{padding:8px 0;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}.device span{overflow-wrap:anywhere}small{display:block;color:var(--mute)}
 </style></head><body><h1>账号与设备</h1><p>当前账号服务　<strong id="origin"></strong><small>请先核对服务地址，再输入邮箱、密码或验证码。</small></p>
-<button id="pause">停止本机全部免确认访问</button><section id="guest"><nav><button id="loginTab">登录</button><button id="registerTab">注册</button><button id="resetTab">重设密码</button></nav>
+<button id="pause">停止本机全部免确认访问</button><p id="bootmsg" role="status">正在初始化账号窗口…</p><section id="guest"><nav><button id="loginTab">登录</button><button id="registerTab">注册</button><button id="resetTab">重设密码</button></nav>
 <h2 id="formTitle">邮箱登录</h2>
 <label>邮箱<input id="email" type="email" autocomplete="username" maxlength="254" required></label>
 <label id="inviteRow" hidden>邀请码（服务要求时填写）<input id="invite" maxlength="512" autocomplete="off"></label>

@@ -23,6 +23,9 @@ import type { AiChatMessage, AiChatRequest, AiChatResult } from '../ai/openai-co
 import { workspaceChild } from '../services/workspace-path.ts'
 import { KbChatStore } from './chat-store.ts'
 import { normalizeParsedFrontMatter, parseEntryMarkdown } from './entry-writer.ts'
+import { estimateTokens, truncateToTokenBudget } from './tokens.ts'
+
+export { estimateTokens }
 import type { KbChunkRecord } from './worker/store.ts'
 
 export const RAG_MIN_VECTOR_SCORE = 0.45
@@ -34,7 +37,6 @@ export const RAG_MAX_IMAGE_THUMBNAIL_BYTES = 512 * 1024
 const MAX_REWRITE_HISTORY_MESSAGES = 6
 const MAX_CHAT_HISTORY_MESSAGES = 6
 const MAX_ENTRY_MD_PROBE_BYTES = 1024 * 1024
-const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/g
 
 const IMAGE_EXT_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -77,6 +79,7 @@ export interface RagAskDeps {
   getAdjacentChunks?: GetAdjacentChunksFn
   ensureCloudConsent?: () => Promise<boolean>
   tokenBudget?: number
+  minVectorScore?: number
 }
 
 export interface RagSummarizeDeps {
@@ -103,31 +106,6 @@ export interface RagContextBuildResult {
   docRelationsMap: Map<string, { supersedes: string[]; supersededBy: string | null }>
 }
 
-/** Estimate token count for mixed Chinese/ASCII text (~1 char/token for CJK, ~4 chars/token for ASCII). */
-export function estimateTokens(text: string): number {
-  if (!text) return 0
-  const cjkMatches = text.match(CJK_RE)
-  const cjkCount = cjkMatches ? cjkMatches.length : 0
-  const otherCount = Math.max(0, text.length - cjkCount)
-  return Math.ceil(cjkCount + otherCount / 4)
-}
-
-function truncateToTokenBudget(text: string, maxTokens: number): string {
-  if (maxTokens <= 0 || !text) return ''
-  if (estimateTokens(text) <= maxTokens) return text
-  let low = 0
-  let high = text.length
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2)
-    if (estimateTokens(text.slice(0, mid)) <= maxTokens) {
-      low = mid
-    } else {
-      high = mid - 1
-    }
-  }
-  return text.slice(0, Math.max(0, low)).trimEnd()
-}
-
 function autoSessionTitle(question: string, fallback = '新对话'): string {
   const cleaned = String(question ?? '')
     .replace(/\s+/g, ' ')
@@ -145,6 +123,20 @@ function sanitizeScope(scope?: KbChatScope): KbChatScope | undefined {
     ...(space ? { space } : {}),
     ...(categoryPrefix ? { categoryPrefix } : {})
   }
+}
+
+const ANAPHORA_RE = /(这|那|它|其|上述|刚才|上文|它们|这些|那些)/
+
+/**
+ * Heuristic: skip the LLM rewrite pass when a follow-up looks self-contained
+ * (no anaphora markers and long enough to carry its own entities). Saves one
+ * LLM round-trip on turn 2+.
+ */
+export function shouldRewriteFollowUp(question: string): boolean {
+  const q = String(question ?? '').trim()
+  if (!q) return false
+  if (q.length < 12) return true
+  return ANAPHORA_RE.test(q)
 }
 
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
@@ -504,17 +496,20 @@ export async function buildRagCitationsAndContext(
   const maxImageBytes = Math.max(0, options?.maxImageBytes ?? RAG_MAX_IMAGE_THUMBNAIL_BYTES)
 
   // Pre-verify disk privacy to defend against stale-index entries recently flipped to `privacy: private`
+  // Parallelize with concurrency 8 (was sequential lstat+readFile per hit)
   const initialSafeHits = hits.filter((h) => h && h.privacy !== 'private')
   const preProbed = new Map<string, EntryProbeInfo>()
   const safeHits: KbSearchHit[] = []
-  for (const hit of initialSafeHits) {
-    let probe = preProbed.get(hit.path)
-    if (!probe) {
-      probe = await probeEntryMetadata(rootDir, hit, 0)
+  const CONCURRENCY = 8
+  for (let i = 0; i < initialSafeHits.length; i += CONCURRENCY) {
+    const batch = initialSafeHits.slice(i, i + CONCURRENCY)
+    const probes = await Promise.all(batch.map((hit) => probeEntryMetadata(rootDir, hit, 0)))
+    for (let j = 0; j < batch.length; j += 1) {
+      const hit = batch[j]
+      const probe = probes[j]
       preProbed.set(hit.path, probe)
+      if (!probe.isPrivate) safeHits.push(hit)
     }
-    if (probe.isPrivate) continue
-    safeHits.push(hit)
   }
 
   const docRelationsMap = new Map<string, { supersedes: string[]; supersededBy: string | null }>()
@@ -820,11 +815,14 @@ export async function buildRagCitationsAndContext(
 }
 
 async function buildFallbackCitations(rootDir: string, hits: readonly KbSearchHit[]): Promise<KbChatCitation[]> {
+  const candidates = hits.filter((h) => h && h.privacy !== 'private').slice(0, 3)
+  const probes = await Promise.all(
+    candidates.map((hit) => probeEntryMetadata(rootDir, hit, RAG_MAX_IMAGE_THUMBNAIL_BYTES))
+  )
   const out: KbChatCitation[] = []
-  const candidates = hits.filter((h) => h && h.privacy !== 'private')
-  for (const hit of candidates) {
-    if (out.length >= 3) break
-    const probe = await probeEntryMetadata(rootDir, hit, RAG_MAX_IMAGE_THUMBNAIL_BYTES)
+  for (let i = 0; i < candidates.length; i += 1) {
+    const hit = candidates[i]
+    const probe = probes[i]
     if (probe.isPrivate) continue
     const topSnippet = hit.snippets?.[0]
     out.push({
@@ -1040,7 +1038,7 @@ export async function askKnowledgeBaseStream(
     }
 
     let effectiveQuery = question
-    if (priorMessages.length > 0) {
+    if (priorMessages.length > 0 && shouldRewriteFollowUp(question)) {
       await assertCloudConsent(deps.ensureCloudConsent)
       consentVerified = true
       effectiveQuery = await rewriteFollowUpQuery(deps.ai, question, priorMessages, signal)
@@ -1068,8 +1066,9 @@ export async function askKnowledgeBaseStream(
     const nonPrivateHits = (searchRes.hits ?? []).filter((h) => h && h.privacy !== 'private')
     const anyFtsHit = nonPrivateHits.some((h) => h.ftsHit)
     const topVectorScore = nonPrivateHits.reduce((best, h) => Math.max(best, h.maxVectorScore ?? 0), 0)
+    const minScore = deps.minVectorScore ?? RAG_MIN_VECTOR_SCORE
     const failsRelevanceGate =
-      nonPrivateHits.length === 0 || (!anyFtsHit && topVectorScore < RAG_MIN_VECTOR_SCORE)
+      nonPrivateHits.length === 0 || (!anyFtsHit && topVectorScore < minScore)
 
     const nowUser = new Date().toISOString()
     const userMessage: KbChatMessage = {

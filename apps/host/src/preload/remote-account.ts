@@ -25,6 +25,8 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
     return result
   }
   let mode:'login'|'register'|'reset'='login', selected='', busy=false
+  el('bootmsg').hidden = true
+  try { ipcRenderer.send('remote-account:loaded') } catch {}
   el('origin').textContent = model.origin
   function form(next:typeof mode) {
     mode=next;clearHuman()
@@ -42,7 +44,12 @@ ipcRenderer.once('remote-account:ready', (_event, model) => {
     selected=localKey=selectedKey=''; access=undefined; show('access',false); input('pair').value=''; show('connectRow',false); el('devices').replaceChildren()
   }
   const run=async(fn:()=>Promise<void>)=>{
-    if (busy) return
+    if (busy) {
+      // Never swallow clicks silently: a click during the initial status()
+      // flight (or any in-flight action) must tell the user what is happening.
+      el('message').textContent='处理中，请稍后再试。'
+      return
+    }
     busy=true; el('message').textContent='处理中…'
     document.body.setAttribute('inert','')
     try { await fn() }

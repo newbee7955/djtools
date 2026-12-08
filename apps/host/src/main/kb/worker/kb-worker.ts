@@ -340,7 +340,9 @@ export class KbWorkerRuntime {
             needsRebuild: false,
             docCount: 0,
             chunkCount: 0,
-            vectorCount: 0
+            vectorCount: 0,
+            dims: 0,
+            vectorBytes: 0
           }
         }
         return this.coordinator.getStatus()
@@ -381,6 +383,15 @@ export class KbWorkerRuntime {
       case 'list-docs': {
         const coordinator = this.requireCoordinator()
         return coordinator.listDocuments()
+      }
+
+      case 'get-docs-by-paths': {
+        const coordinator = this.requireCoordinator()
+        const params = (rawParams ?? {}) as { paths?: unknown }
+        const paths = Array.isArray(params.paths)
+          ? params.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 100)
+          : []
+        return coordinator.getDocumentsByPaths(paths)
       }
 
       case 'reload-model': {

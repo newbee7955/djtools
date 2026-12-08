@@ -628,7 +628,14 @@ function buildCardHtml(): string {
     el.appendChild(actionsEl);
 
     let remaining = Math.ceil((c.autoSaveMs || 5000) / 1000);
-    const pauseAuto = Boolean(c.duplicateOf || hasDuplicateRelation);
+    const hasConsequentialRelation = meaningfulRelations.some(
+      (r) => r.relation === 'update' || r.relation === 'conflict'
+    );
+    const hasSensitiveWarning = Array.isArray(c.sensitiveWarning) && c.sensitiveWarning.length > 0;
+    const isPrivateCard = c.privacy === 'private';
+    const pauseAuto = Boolean(
+      c.duplicateOf || hasDuplicateRelation || hasConsequentialRelation || hasSensitiveWarning || isPrivateCard
+    );
     const isPaused = () => hovered.has(c.jobId) || focused.has(c.jobId);
     const updateCdLabel = () => {
       if (pauseAuto) {

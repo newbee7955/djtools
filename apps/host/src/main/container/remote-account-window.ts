@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { confirmRemoteAction, requestRemoteConsent } from './remote-consent.ts'
 import { AccountActionError, type HumanPurpose } from '../services/remote-assist/account-client.ts'
@@ -32,11 +33,21 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
   if (active && !active.isDestroyed()) { presentAccountWindow(active, parent); return }
   const account = service.account
   const origin = account.origin()
+  // Preload path must not depend on this module's chunk depth: electron-vite
+  // code-splits this file into out/main/chunks/, where __dirname-relative
+  // '../preload/…' no longer resolves. Anchor on the app path instead.
+  const preloadCandidates = [
+    join(app.getAppPath(), 'out/preload/remoteAccount.cjs'),
+    join(__dirname, '../preload/remoteAccount.cjs'),
+    join(__dirname, '../../preload/remoteAccount.cjs')
+  ]
+  const preloadPath = preloadCandidates.find((c) => existsSync(c))
+  if (!preloadPath) throw new Error('账号窗口组件缺失(remoteAccount)，请重新安装豆角工具箱')
   const win = new BrowserWindow({
     ...(parent && !parent.isDestroyed() ? {parent} : {}), title:'豆角工具箱 · 账号与设备',
     width:550, height:660, minWidth:380, minHeight:360, show:false, autoHideMenuBar:true,
     webPreferences:{ sandbox: true, contextIsolation:true, nodeIntegration:false, devTools:false,
-      preload:join(__dirname,'../preload/remoteAccount.cjs') }
+      preload:preloadPath }
   })
   let contentProtected = false
   const syncContentProtection = (status: Pick<RemoteAssistSessionStatus, 'role' | 'phase'>) => {
@@ -157,7 +168,32 @@ export async function openRemoteAccountWindow(parent: BrowserWindow | null) {
       throw error
     } finally { busy = false }
   })
-  win.once('closed',()=>{ unsubscribeProtection(); ipcMain.removeHandler(channel); if (active===win) active=undefined })
+  win.once('closed',()=>{ unsubscribeProtection(); ipcMain.removeHandler(channel); ipcMain.removeHandler(loadedChannel); if (active===win) active=undefined })
+  win.webContents.on('preload-error', (_event, _preloadPath, error) => {
+    console.error('[remote-account] preload failed:', error)
+  })
+  // Preload acks right after wiring the UI. No ack + no crash = silent dead
+  // window, so escalate to a visible dialog instead of leaving dead buttons.
+  let loadedAck = false
+  const loadedChannel = 'remote-account:loaded'
+  const onLoaded = (event: Electron.IpcMainEvent) => {
+    if (win.isDestroyed() || event.sender !== win.webContents) return
+    loadedAck = true
+  }
+  ipcMain.on(loadedChannel, onLoaded)
+  const loadedTimer = setTimeout(() => {
+    if (loadedAck || win.isDestroyed()) return
+    void dialog.showMessageBox(win, {
+      type: 'warning',
+      title: '账号窗口初始化失败',
+      message: '账号窗口界面未能正常初始化，按钮将无响应。',
+      detail: '可能原因：安装包缺失组件或被安全软件拦截。请重启豆角工具箱后再试，仍失败请重新安装。',
+      buttons: ['确定'],
+      noLink: true,
+    }).catch(() => {})
+  }, 6000)
+  if (loadedTimer.unref) loadedTimer.unref()
+  win.once('closed', () => clearTimeout(loadedTimer))
   win.webContents.once('did-finish-load',()=>{
     win.webContents.send('remote-account:ready', {origin})
     presentAccountWindow(win, parent)

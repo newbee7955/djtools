@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   KB_ENTRY_TYPE_ID_RE,
@@ -24,6 +24,7 @@ import {
   type UpsertChunkInput,
   type VectorMemoryCache
 } from './store.ts'
+import { patchVectorCacheForDoc, removeDocFromVectorCache } from './vector-cache.ts'
 
 export type KbTaskPriority = 'ingest' | 'edit' | 'rebuild'
 
@@ -39,6 +40,10 @@ export interface KbIndexProgress {
   docCount: number
   chunkCount: number
   vectorCount: number
+  /** Active embedding dims (0 when no embedder / FTS-only). */
+  dims: number
+  /** Estimated in-memory vector matrix bytes (vectorCount * dims, int8). */
+  vectorBytes: number
   error?: string
 }
 
@@ -162,6 +167,7 @@ export class KbIndexCoordinator {
   private readonly debounceTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly progressListeners = new Set<(progress: KbIndexProgress) => void>()
   private readonly idleWaiters = new Set<() => void>()
+  private queuePersistTimer: ReturnType<typeof setTimeout> | null = null
 
   private watcher: FSWatcher | null = null
   private pumpPromise: Promise<void> | null = null
@@ -224,6 +230,7 @@ export class KbIndexCoordinator {
         dims: this.dims
       })
       this.started = true
+      await this.restoreQueue()
     }
 
     if (this.watchEnabled && !this.watcher) {
@@ -250,6 +257,10 @@ export class KbIndexCoordinator {
       clearTimeout(timer)
     }
     this.debounceTimers.clear()
+    if (this.queuePersistTimer) {
+      clearTimeout(this.queuePersistTimer)
+      this.queuePersistTimer = null
+    }
 
     if (this.watcher) {
       try {
@@ -259,6 +270,9 @@ export class KbIndexCoordinator {
       }
       this.watcher = null
     }
+
+    // Persist remaining queue for crash-safe resume before resolving waiters
+    await this.persistQueue().catch(() => {})
 
     for (const task of this.queue.values()) {
       for (const waiter of task.waiters) {
@@ -330,6 +344,13 @@ export class KbIndexCoordinator {
     return this.started ? this.store.listAllDocuments() : []
   }
 
+  /** Fetch documents by KB-relative paths without full table scan. */
+  public getDocumentsByPaths(paths: string[]): KbDocumentRecord[] {
+    if (!this.started || !Array.isArray(paths) || paths.length === 0) return []
+    const map = this.store.getDocumentsByPaths(paths)
+    return [...map.values()]
+  }
+
   /** Fetch specific chunks by `(docId, ords)` pairs for RAG context expansion. */
   public getChunksByDocOrds(
     pairs: ReadonlyArray<{ docId: number; ords: ReadonlyArray<number> }>,
@@ -379,6 +400,7 @@ export class KbIndexCoordinator {
       }
     }
     const queued = this.queue.size + (this.inFlightRelPath ? 1 : 0)
+    const dims = this.vectorCache.dims > 0 ? this.vectorCache.dims : this.dims
     return {
       state: this.state,
       processed: this.processedCount,
@@ -389,6 +411,8 @@ export class KbIndexCoordinator {
       docCount,
       chunkCount,
       vectorCount,
+      dims,
+      vectorBytes: vectorCount * dims,
       ...(this.lastError ? { error: this.lastError } : {})
     }
   }
@@ -456,6 +480,15 @@ export class KbIndexCoordinator {
     if (this.stopped || !this.started || !Array.isArray(relPaths) || relPaths.length === 0) {
       return 0
     }
+    // Resolve docIds before delete for incremental cache eviction
+    const docIdsToEvict: number[] = []
+    for (const rawPath of relPaths) {
+      if (typeof rawPath !== 'string') continue
+      const normalized = normalizeRelPath(rawPath)
+      if (!normalized || isIgnoredRelPath(normalized)) continue
+      const existing = this.store.getDocumentByPath(normalized)
+      if (existing) docIdsToEvict.push(existing.id)
+    }
     let deletedCount = 0
     for (const rawPath of relPaths) {
       if (typeof rawPath !== 'string') continue
@@ -476,9 +509,19 @@ export class KbIndexCoordinator {
       }
     }
     if (deletedCount > 0) {
-      this.vectorCache = this.store.loadVectorCache()
-      this.vectorCacheDirty = false
-      this.processedSinceCacheLoad = 0
+      if (this.vectorCache.dims > 0 && docIdsToEvict.length > 0 && docIdsToEvict.length <= 100) {
+        let next = this.vectorCache
+        for (const docId of docIdsToEvict) {
+          next = removeDocFromVectorCache(next, docId)
+        }
+        this.vectorCache = next
+        this.vectorCacheDirty = false
+        this.processedSinceCacheLoad = 0
+      } else {
+        this.vectorCache = this.store.loadVectorCache()
+        this.vectorCacheDirty = false
+        this.processedSinceCacheLoad = 0
+      }
       this.emitProgress()
     }
     return deletedCount
@@ -772,6 +815,55 @@ export class KbIndexCoordinator {
     return result
   }
 
+  private queueFilePath(): string {
+    return path.join(this.rootDir, '.kb', 'index-queue.json')
+  }
+
+  private scheduleQueuePersist(): void {
+    if (this.queuePersistTimer) return
+    this.queuePersistTimer = setTimeout(() => {
+      this.queuePersistTimer = null
+      void this.persistQueue().catch(() => {})
+    }, 500)
+    this.queuePersistTimer.unref?.()
+  }
+
+  private async persistQueue(): Promise<void> {
+    try {
+      const dir = path.join(this.rootDir, '.kb')
+      await mkdir(dir, { recursive: true })
+      if (this.queue.size === 0 && !this.inFlightRelPath) {
+        await unlink(this.queueFilePath()).catch(() => {})
+        return
+      }
+      const payload = [...this.queue.values()].map((t) => ({
+        relPath: t.relPath,
+        priority: t.priority,
+        forceReembed: t.forceReembed,
+      }))
+      await writeFile(this.queueFilePath(), JSON.stringify({ v: 1, items: payload }), 'utf8')
+    } catch {
+      // Best effort: queue persistence must never block indexing
+    }
+  }
+
+  private async restoreQueue(): Promise<void> {
+    try {
+      const raw = await readFile(this.queueFilePath(), 'utf8')
+      const parsed = JSON.parse(raw) as { items?: Array<{ relPath?: string; priority?: KbTaskPriority; forceReembed?: boolean }> }
+      if (!Array.isArray(parsed.items)) return
+      for (const item of parsed.items.slice(0, 1000)) {
+        if (!item || typeof item.relPath !== 'string' || !item.relPath.trim()) continue
+        const rel = item.relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!rel || rel.includes('..')) continue
+        const priority: KbTaskPriority = item.priority === 'ingest' || item.priority === 'edit' || item.priority === 'rebuild' ? item.priority : 'edit'
+        this.enqueueInternal(rel, priority, Boolean(item.forceReembed))
+      }
+    } catch {
+      // Missing or corrupt queue file: start fresh via scanAndSync
+    }
+  }
+
   private enqueueInternal(
     relPath: string,
     priority: KbTaskPriority,
@@ -808,6 +900,7 @@ export class KbIndexCoordinator {
       seq: this.nextSeq++,
       waiters: waiter ? [waiter] : []
     })
+    this.scheduleQueuePersist()
   }
 
   private hasRunnableTasks(): boolean {
@@ -877,12 +970,37 @@ export class KbIndexCoordinator {
         }
 
         if (res.vectorDirty) {
-          this.vectorCacheDirty = true
-          this.processedSinceCacheLoad += 1
+          // Incremental patch for single-doc changes; full reload only on dims change or batch threshold
+          if (!res.dimsChanged && this.started && this.vectorCache.dims > 0) {
+            try {
+              if (res.deletedDocId) {
+                this.vectorCache = removeDocFromVectorCache(this.vectorCache, res.deletedDocId)
+                this.vectorCacheDirty = false
+                this.processedSinceCacheLoad = 0
+              } else if (res.docId) {
+                const fresh = this.store.loadVectorsForDoc(res.docId)
+                if (fresh.length > 0) {
+                  this.vectorCache = patchVectorCacheForDoc(this.vectorCache, fresh)
+                } else {
+                  this.vectorCache = removeDocFromVectorCache(this.vectorCache, res.docId)
+                }
+                this.vectorCacheDirty = false
+                this.processedSinceCacheLoad = 0
+              } else {
+                this.vectorCacheDirty = true
+                this.processedSinceCacheLoad += 1
+              }
+            } catch {
+              this.vectorCacheDirty = true
+              this.processedSinceCacheLoad += 1
+            }
+          } else {
+            this.vectorCacheDirty = true
+            this.processedSinceCacheLoad += 1
+          }
         }
 
         const shouldRefreshCache =
-          (task.priority === 'ingest' && this.vectorCacheDirty) ||
           res.dimsChanged ||
           (this.vectorCacheDirty && (this.processedSinceCacheLoad >= 25 || !this.hasRunnableTasks()))
 
@@ -922,6 +1040,11 @@ export class KbIndexCoordinator {
       this.processedSinceCacheLoad = 0
     }
 
+    // Queue drained: clean up persisted queue file
+    if (this.queue.size === 0 && this.started) {
+      void this.persistQueue().catch(() => {})
+    }
+
     this.state = this.paused ? 'paused' : 'idle'
     this.emitProgress()
   }
@@ -929,7 +1052,7 @@ export class KbIndexCoordinator {
   private async indexSingleFile(
     relPath: string,
     forceReembed: boolean
-  ): Promise<{ embedError?: string; embeddedOk: boolean; vectorDirty: boolean; dimsChanged: boolean }> {
+  ): Promise<{ embedError?: string; embeddedOk: boolean; vectorDirty: boolean; dimsChanged: boolean; docId?: number; deletedDocId?: number }> {
     if (this.stopped || isIgnoredRelPath(relPath)) {
       return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
     }
@@ -940,15 +1063,17 @@ export class KbIndexCoordinator {
       st = await lstat(absPath)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        const existing = this.store.getDocumentByPath(relPath)
         const deleted = this.store.deleteDocument(relPath)
-        return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false }
+        return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false, ...(existing ? { deletedDocId: existing.id } : {}) }
       }
       throw err
     }
 
     if (st.isSymbolicLink() || !st.isFile()) {
+      const existing = this.store.getDocumentByPath(relPath)
       const deleted = this.store.deleteDocument(relPath)
-      return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false }
+      return { embeddedOk: false, vectorDirty: deleted, dimsChanged: false, ...(existing ? { deletedDocId: existing.id } : {}) }
     }
 
     const markdown = await readFile(absPath, 'utf8')
@@ -1120,7 +1245,7 @@ export class KbIndexCoordinator {
     }))
 
     const existedBefore = this.store.getDocumentByPath(relPath) !== null
-    this.store.upsertDocument({
+    const docId = this.store.upsertDocument({
       path: relPath,
       contentHash,
       mtime,
@@ -1153,7 +1278,8 @@ export class KbIndexCoordinator {
       ...(embedError ? { embedError } : {}),
       embeddedOk,
       vectorDirty,
-      dimsChanged
+      dimsChanged,
+      docId
     }
   }
 }

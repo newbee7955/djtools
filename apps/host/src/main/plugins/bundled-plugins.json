@@ -45,7 +45,7 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "publisher": "doujiao-official",
     "name": "知识库",
     "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步",
@@ -59,8 +59,8 @@
       "doujiao": ">=1.4.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 92173,
-    "sha256": "8f4ea380c0378c428c5bd3e48e262ca77e7b2f63e83ebed722f45393a02344ee"
+    "size": 92537,
+    "sha256": "a989ae22f1702c6bccc4f243825f38d7b0006e6d90f2abbc11afdd40d37c37f2"
   },
   {
     "id": "lan-transfer",
@@ -83,7 +83,7 @@
   },
   {
     "id": "markdown-editor",
-    "version": "1.5.0",
+    "version": "1.5.1",
     "publisher": "doujiao-official",
     "name": "Markdown 编辑器",
     "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照",
@@ -92,14 +92,40 @@
     "permissions": [
       {
         "capability": "workspace"
+      },
+      {
+        "capability": "knowledge.base.ingest"
       }
     ],
     "engines": {
       "doujiao": ">=0.2.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 6132378,
-    "sha256": "8ee3bc61c9a86cf132e449aaa67cddb4b676b3f0e1dccea483a22bfc8d48b99a"
+    "size": 6132856,
+    "sha256": "820ba1c2324c30d0c52c3b052c806a35cf7647c0db7da831ff53cbda59f2137c"
+  },
+  {
+    "id": "notepad",
+    "version": "1.4.3",
+    "publisher": "doujiao-official",
+    "name": "轻便记事本",
+    "description": "零负担极速纯文本随手记，支持全局主密码文件级强加密保护、多层级子目录新建与分类管理、本地时间轴快照、Git 版本控制与 Diff 对照、自定义另存为路径与默认保存目录配置",
+    "icon": "🗒️",
+    "changelog": "【v1.4.1】重构记事本密码锁机制：采用全局主密码统一保护，设置一次全局生效；会话期解锁一次全部加密便签立即可读可写，告别每个文件重复输入密码；开启加密一键直接落盘，支持密码修改、清除与自动锁定策略配置",
+    "permissions": [
+      {
+        "capability": "workspace"
+      },
+      {
+        "capability": "knowledge.base.ingest"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=0.2.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 72081,
+    "sha256": "6c0ccfc8c907445da652d9f5fb3c9026e78ef602cffc8489b72dd633aa4ff194"
   },
   {
     "id": "object-storage",
@@ -187,7 +213,7 @@
   },
   {
     "id": "time-album",
-    "version": "1.8.1",
+    "version": "1.8.2",
     "publisher": "doujiao-official",
     "name": "时光相册",
     "description": "本地与云端双模时光相册与摄影画廊，支持直连 AWS S3、私有 MinIO、阿里云 OSS、腾讯云 COS、Cloudflare R2 等对象存储（无需本地虚拟磁盘挂载），支持多源相册切换、全景时间轴瀑布流、人物分类相册与命名打标、端侧离线深度人脸识别与一键全自动人脸聚类、那年今日回忆唤醒、EXIF 摄影参数解析与时光放映机幻灯片",
@@ -214,8 +240,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 802925,
-    "sha256": "e478855dcb37f219e0084c6a69e946919231bb7b1c6263eec1d3d5600595ba2c"
+    "size": 803999,
+    "sha256": "16a94f28099d00d053e7afd06b9b489d9b549027f922dbc5e6766ed4ab9e8bfc"
   },
   {
     "id": "video-downloader",

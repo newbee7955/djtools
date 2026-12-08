@@ -76,6 +76,7 @@ import { initKbDirectory, KbConfigStore, validateSpaces, type KbBackupPayload } 
 import { KbIngestPipeline } from './kb-ingest-pipeline.ts'
 import { collectPendingEntries } from './pending-entries.ts'
 import {
+  RAG_MIN_VECTOR_SCORE,
   askKnowledgeBaseStream,
   promoteSummaryToChat,
   summarizeSearchResultsStream,
@@ -326,6 +327,7 @@ export class KbService {
   private activeEmbeddingKey: string | null = null
   private workerEpoch = 0
   private workerStartPromise: Promise<void> | null = null
+  private sourceStatusesCache: { at: number; rootDir: string; data: import('../../shared/kb.ts').KbSourceEntryStatus[] } | null = null
 
   private constructor() {
     const userData = app.getPath('userData')
@@ -526,9 +528,11 @@ export class KbService {
       searchForRelations: (req) => this.searchRaw(req),
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
       onEntryWritten: (relativePath) => {
+        this.invalidateSourceStatusesCache()
         void this.workerClient?.enqueueFile(relativePath, 'ingest')
       },
       onEntriesChanged: (paths) => {
+        this.invalidateSourceStatusesCache()
         for (const p of paths) {
           void this.workerClient?.enqueueFile(p, 'ingest')
         }
@@ -550,8 +554,18 @@ export class KbService {
     return this.chatStore
   }
 
-  private buildRagAiClient(aiCore: AiServiceCore): RagAiClient {
-    return {
+  /**
+   * Resolve the RAG relevance-gate threshold for the active embedding backend.
+   * Local bge int8 vectors are calibrated at 0.45; remote high-dim embeddings
+   * baseline higher, so use a stricter gate. TODO: calibrate both against the
+   * 50-query recall benchmark (kb-benchmark.test.mjs) with real user corpora.
+   */
+  private resolveRagMinScore(): number {
+    if (this.activeEmbeddingKey?.startsWith('remote:')) return 0.5
+    return RAG_MIN_VECTOR_SCORE
+  }
+
+  private buildRagAiClient(aiCore: AiServiceCore): RagAiClient {    return {
       chat: (purpose, request, options) => aiCore.chat(purpose, request, options),
       chatStream: (purpose, request, onDelta, options) => aiCore.chatStream(purpose, request, onDelta, options)
     }
@@ -1073,6 +1087,7 @@ export class KbService {
     await this.ensureInitialized()
     if (filePaths.length === 0) return []
     const results: KbJobRecord[] = []
+    const failures: Array<{ path: string; error: string }> = []
     let cursor = 0
     const workerCount = Math.min(BATCH_INGEST_CONCURRENCY, filePaths.length)
     const workers = Array.from({ length: workerCount }, async () => {
@@ -1084,11 +1099,34 @@ export class KbService {
           const job = await this.pipeline!.ingestFile(filePath, privacy)
           results.push(job)
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
           console.warn(`[KbService] 收录文件失败 (${filePath}):`, err)
+          failures.push({ path: filePath, error: msg })
         }
       }
     })
     await Promise.all(workers)
+    if (failures.length > 0 && !this.disposed) {
+      const shown = failures.slice(0, 5).map((f) => `• ${f.path}\n  原因：${f.error}`)
+      const more = failures.length > 5 ? `\n……等共 ${failures.length} 个文件` : ''
+      const detail = `${shown.join('\n')}${more}`
+      const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        title: '部分文件收录失败',
+        message: `${failures.length} 个文件未能收录到知识库`,
+        detail: `${detail}\n\n常见原因：超过 100MB 解析上限、或为旧版 .ppt（仅支持 .pptx）等。可拆小文件或转为支持格式后重试。`,
+        buttons: ['确定'],
+        defaultId: 0,
+        noLink: true,
+      }
+      try {
+        if (parentWin) await dialog.showMessageBox(parentWin, options)
+        else await dialog.showMessageBox(options)
+      } catch {
+        // Dialog must never break ingestion of successful files
+      }
+    }
     return results
   }
 
@@ -1169,7 +1207,12 @@ export class KbService {
     const needsSupersededTitles = response.hits.some((h) => Boolean(h.supersededBy))
     let docByPath: Map<string, { title: string; privacy: KbPrivacy }> | null = null
     if (needsSupersededTitles) {
-      const docs = await client.listDocuments().catch(() => [])
+      const targetPaths = [
+        ...new Set(
+          response.hits.map((h) => h.supersededBy).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        ),
+      ].slice(0, 100)
+      const docs = await client.getDocumentsByPaths(targetPaths).catch(() => [])
       docByPath = new Map(
         docs.map((doc) => [normalizeRelEntryPath(doc.path), { title: doc.title, privacy: doc.privacy }])
       )
@@ -1228,7 +1271,8 @@ export class KbService {
           search: (searchReq) => this.search(searchReq),
           getAdjacentChunks: (pairs) =>
             this.workerClient ? this.workerClient.getAdjacentChunks(pairs) : Promise.resolve([]),
-          ensureCloudConsent: () => this.ensureCloudConsent(aiCore, false)
+          ensureCloudConsent: () => this.ensureCloudConsent(aiCore, false),
+          minVectorScore: this.resolveRagMinScore()
         },
         { ...req, requestId },
         (event) => {
@@ -1389,9 +1433,20 @@ export class KbService {
     })
   }
 
-  public async listSourceStatuses(): Promise<KbSourceEntryStatus[]> {
+  public async listSourceStatuses(force = false): Promise<KbSourceEntryStatus[]> {
     await this.ensureInitialized()
-    return scanSourceSyncStatuses(this.configStore.getConfig().rootDir)
+    const rootDir = this.configStore.getConfig().rootDir
+    const now = Date.now()
+    if (!force && this.sourceStatusesCache && this.sourceStatusesCache.rootDir === rootDir && now - this.sourceStatusesCache.at < 5000) {
+      return this.sourceStatusesCache.data
+    }
+    const data = await scanSourceSyncStatuses(rootDir)
+    this.sourceStatusesCache = { at: now, rootDir, data }
+    return data
+  }
+
+  private invalidateSourceStatusesCache(): void {
+    this.sourceStatusesCache = null
   }
 
   public async syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult> {
@@ -1546,6 +1601,8 @@ export class KbService {
           docCount: 0,
           chunkCount: 0,
           vectorCount: 0,
+          dims: 0,
+          vectorBytes: 0,
           ...(workerError ? { error: workerError } : {})
         }
     const model = await this.modelManager.getStatus()

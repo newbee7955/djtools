@@ -106,6 +106,7 @@ export default function App(): JSX.Element {
     rowIndex: number
     colIndex: number
     headerTexts: string[]
+    selectedText: string
   } | null>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
 
@@ -967,6 +968,8 @@ export default function App(): JSX.Element {
     if (!container) return
     const handler = (e: MouseEvent) => {
       if (viewMode === 'preview') return
+      // 右键时捕获选区文本（点击菜单项时会丢失选区，先存快照）
+      const selectedText = window.getSelection()?.toString() ?? ''
       const target = e.target as Element
       const tdEl = target.closest('td,th') as HTMLElement | null
       const trEl = tdEl?.closest('tr') as HTMLTableRowElement | null
@@ -1002,7 +1005,8 @@ export default function App(): JSX.Element {
           tableIndex,
           rowIndex,
           colIndex,
-          headerTexts
+          headerTexts,
+          selectedText
         })
       } else {
         // 在普通文本区右键，也可以弹出菜单插入表格
@@ -1014,7 +1018,8 @@ export default function App(): JSX.Element {
           tableIndex: -1,
           rowIndex: -1,
           colIndex: -1,
-          headerTexts: []
+          headerTexts: [],
+          selectedText
         })
       }
     }
@@ -1196,6 +1201,62 @@ export default function App(): JSX.Element {
     })
   }
 
+  const [kbIngesting, setKbIngesting] = useState(false)
+
+  // 收录文本到豆角知识库（选中文本优先，否则全文）
+  const ingestTextToKb = async (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      showToast('没有可收录的内容')
+      return
+    }
+    let kbApi: { ingestText: (req: { text: string; sourceName?: string }) => Promise<{ state: string }> } | undefined
+    try {
+      kbApi = (window as unknown as { doujiaoSDK?: { kb?: typeof kbApi } }).doujiaoSDK?.kb ?? getSDK().kb
+    } catch {}
+    if (!kbApi) {
+      showToast('当前宿主暂不支持知识库收录')
+      return
+    }
+    if (kbIngesting) return
+    setKbIngesting(true)
+    try {
+      const doc = activeDocRef.current
+      const sourceName = (doc?.title || doc?.fileName || 'Markdown 文档').slice(0, 80)
+      const res = await kbApi.ingestText({ text: trimmed, sourceName })
+      if (res.state === 'written') {
+        showToast('已收录到知识库')
+      } else if (res.state === 'canceled') {
+        showToast('已取消收录')
+      } else {
+        showToast('已提交收录')
+      }
+    } catch (err) {
+      showToast('收录失败: ' + (err instanceof Error ? err.message : '未知错误'))
+    } finally {
+      setKbIngesting(false)
+    }
+  }
+
+  const handleIngestSelectionToKb = () => {
+    const selected = contextMenu?.selectedText ?? ''
+    setContextMenu(null)
+    if (!selected.trim()) {
+      showToast('请先选中要收录的文本')
+      return
+    }
+    void ingestTextToKb(selected)
+  }
+
+  const handleIngestFullDocToKb = () => {
+    const content =
+      vditorRef.current && isVditorReadyRef.current
+        ? vditorRef.current.getValue()
+        : (activeDocRef.current?.content || '')
+    setContextMenu(null)
+    void ingestTextToKb(content)
+  }
+
   // 统计指标
   const rawContent = activeDoc?.content || ''
   const charCount = rawContent.length
@@ -1284,6 +1345,23 @@ export default function App(): JSX.Element {
             onClick={insertNewTable}
           >
             <span className="text-base">📋</span> 插入新表格
+          </button>
+          <div className="context-menu-divider my-1 border-t border-slate-700/80" />
+          <div className="context-menu-label px-3 py-1 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">知识库</div>
+          <button
+            className="context-menu-btn w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-700 hover:text-white flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40"
+            disabled={kbIngesting || !contextMenu.selectedText.trim()}
+            onClick={handleIngestSelectionToKb}
+            title={contextMenu.selectedText.trim() ? '收录当前选中的文本' : '请先选中要收录的文本'}
+          >
+            <span className="text-base">📚</span> {kbIngesting ? '收录中…' : '收录选中文本到知识库'}
+          </button>
+          <button
+            className="context-menu-btn w-full px-3 py-1.5 text-left text-slate-200 hover:bg-slate-700 hover:text-white flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40"
+            disabled={kbIngesting}
+            onClick={handleIngestFullDocToKb}
+          >
+            <span className="text-base">📚</span> {kbIngesting ? '收录中…' : '收录全文到知识库'}
           </button>
         </div>
       )}

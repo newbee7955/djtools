@@ -40,6 +40,7 @@ export type KbWorkerMethod =
   | 'status'
   | 'list-pending'
   | 'get-adjacent-chunks'
+  | 'get-docs-by-paths'
   | 'list-docs'
   | 'reload-model'
   | 'shutdown'
@@ -130,7 +131,9 @@ function createDefaultProgress(): KbIndexProgress {
     needsRebuild: false,
     docCount: 0,
     chunkCount: 0,
-    vectorCount: 0
+    vectorCount: 0,
+    dims: 0,
+    vectorBytes: 0
   }
 }
 
@@ -356,6 +359,18 @@ export class KbWorkerClientCore {
     }
     try {
       return (await this.callRpc('list-docs')) as KbDocumentRecord[]
+    } catch {
+      return []
+    }
+  }
+
+  /** Fetch documents by KB-relative paths without full table scan. */
+  public async getDocumentsByPaths(paths: string[]): Promise<KbDocumentRecord[]> {
+    if (!Array.isArray(paths) || paths.length === 0 || this.circuitBroken || !this.proc || this.stopping) {
+      return []
+    }
+    try {
+      return (await this.callRpc('get-docs-by-paths', { paths })) as KbDocumentRecord[]
     } catch {
       return []
     }

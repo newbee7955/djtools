@@ -388,6 +388,26 @@ export class KbIndexStore {
     return result
   }
 
+  /** Fetch multiple document records keyed by their KB-relative paths (batched <= 500 per query). */
+  public getDocumentsByPaths(docPaths: string[]): Map<string, KbDocumentRecord> {
+    const result = new Map<string, KbDocumentRecord>();
+    if (docPaths.length === 0) return result;
+    const db = this.requireDb();
+    const unique = [...new Set(docPaths.filter((p) => typeof p === 'string' && p))];
+    for (let i = 0; i < unique.length; i += SQLITE_IN_BATCH_SIZE) {
+      const batch = unique.slice(i, i + SQLITE_IN_BATCH_SIZE);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT * FROM documents WHERE path IN (${placeholders})`)
+        .all(...batch) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const doc = mapDocumentRow(row);
+        result.set(doc.path, doc);
+      }
+    }
+    return result;
+  }
+
   /** List lightweight file stamps for all indexed documents. */
   public listDocumentStamps(): KbDocumentStamp[] {
     const db = this.requireDb()
@@ -425,6 +445,40 @@ export class KbIndexStore {
       Record<string, unknown>
     >
     return rows.map(mapDocumentRow)
+  }
+
+  /** SQL-prefilter document IDs by space/type/privacy/sourceType to avoid full table deserialization. */
+  public filterDocumentIds(filters: {
+    space?: string
+    type?: string
+    privacy?: string
+    excludePrivate?: boolean
+    sourceType?: string
+  }): Set<number> {
+    const db = this.requireDb()
+    const clauses: string[] = []
+    const params: Array<string | number> = []
+    if (filters.space) {
+      clauses.push('space = ?')
+      params.push(filters.space)
+    }
+    if (filters.type) {
+      clauses.push('type = ?')
+      params.push(filters.type)
+    }
+    if (filters.excludePrivate) {
+      clauses.push("privacy != 'private'")
+    } else if (filters.privacy) {
+      clauses.push('privacy = ?')
+      params.push(filters.privacy)
+    }
+    if (filters.sourceType) {
+      clauses.push('source_type = ?')
+      params.push(filters.sourceType)
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = db.prepare(`SELECT id FROM documents ${where}`).all(...params) as Array<{ id: number }>
+    return new Set(rows.map((r) => Number(r.id)))
   }
 
   /** List relative paths of documents that currently have at least one chunk missing a vector. */
@@ -505,7 +559,6 @@ export class KbIndexStore {
           input.aiStatus,
           docId
         )
-        db.prepare('DELETE FROM chunks WHERE doc_id = ?').run(docId)
       } else {
         const res = db
           .prepare(
@@ -542,30 +595,96 @@ export class KbIndexStore {
         `INSERT INTO chunks (doc_id, ord, heading, text, segmented, text_hash, is_summary)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
+      const updateChunk = db.prepare(
+        `UPDATE chunks SET ord = ?, heading = ?, text = ?, segmented = ?, text_hash = ?, is_summary = ?
+         WHERE id = ? AND doc_id = ?`
+      )
       const insertVector = db.prepare(
-        'INSERT INTO vectors (chunk_id, scale, data) VALUES (?, ?, ?)'
+        'INSERT INTO vectors (chunk_id, scale, data) VALUES (?, ?, ?) ON CONFLICT(chunk_id) DO UPDATE SET scale = excluded.scale, data = excluded.data'
       )
 
-      for (const chunk of input.chunks) {
-        const segmented =
-          chunk.segmented ??
-          segmentZh(
-            chunk.isSummary || chunk.ord === 0
-              ? [input.title, ...input.tags, chunk.heading, chunk.text].filter(Boolean).join(' ')
-              : [chunk.heading, chunk.text].filter(Boolean).join(' ')
+      if (existing) {
+        // Diff reuse: keep chunk IDs stable for unchanged textHash to avoid FTS/vector churn
+        const oldRows = db
+          .prepare('SELECT id, text_hash AS textHash FROM chunks WHERE doc_id = ? ORDER BY id ASC')
+          .all(docId) as Array<{ id: number; textHash: string }>
+        const byHash = new Map<string, number[]>()
+        for (const r of oldRows) {
+          const k = String(r.textHash)
+          if (!byHash.has(k)) byHash.set(k, [])
+          byHash.get(k)!.push(Number(r.id))
+        }
+        const reusedIds = new Set<number>()
+        for (const chunk of input.chunks) {
+          const segmented =
+            chunk.segmented ??
+            segmentZh(
+              chunk.isSummary || chunk.ord === 0
+                ? [input.title, ...input.tags, chunk.heading, chunk.text].filter(Boolean).join(' ')
+                : [chunk.heading, chunk.text].filter(Boolean).join(' ')
+            )
+          const queue = byHash.get(chunk.textHash)
+          const reuseId = queue && queue.length > 0 ? queue.shift()! : null
+          if (reuseId !== null) {
+            updateChunk.run(
+              chunk.ord,
+              chunk.heading,
+              chunk.text,
+              segmented,
+              chunk.textHash,
+              chunk.isSummary ? 1 : 0,
+              reuseId,
+              docId
+            )
+            reusedIds.add(reuseId)
+            if (chunk.vector) {
+              insertVector.run(reuseId, chunk.vector.scale, chunk.vector.data)
+            }
+          } else {
+            const chunkRes = insertChunk.run(
+              docId,
+              chunk.ord,
+              chunk.heading,
+              chunk.text,
+              segmented,
+              chunk.textHash,
+              chunk.isSummary ? 1 : 0
+            )
+            const chunkId = Number(chunkRes.lastInsertRowid)
+            reusedIds.add(chunkId)
+            if (chunk.vector) {
+              insertVector.run(chunkId, chunk.vector.scale, chunk.vector.data)
+            }
+          }
+        }
+        if (reusedIds.size === 0) {
+          db.prepare('DELETE FROM chunks WHERE doc_id = ?').run(docId)
+        } else {
+          const placeholders = [...reusedIds].map(() => '?').join(',')
+          db.prepare(`DELETE FROM chunks WHERE doc_id = ? AND id NOT IN (${placeholders})`).run(docId, ...[...reusedIds])
+        }
+      } else {
+        for (const chunk of input.chunks) {
+          const segmented =
+            chunk.segmented ??
+            segmentZh(
+              chunk.isSummary || chunk.ord === 0
+                ? [input.title, ...input.tags, chunk.heading, chunk.text].filter(Boolean).join(' ')
+                : [chunk.heading, chunk.text].filter(Boolean).join(' ')
+            )
+          const chunkRes = insertChunk.run(
+            docId,
+            chunk.ord,
+            chunk.heading,
+            chunk.text,
+            segmented,
+            chunk.textHash,
+            chunk.isSummary ? 1 : 0
           )
-        const chunkRes = insertChunk.run(
-          docId,
-          chunk.ord,
-          chunk.heading,
-          chunk.text,
-          segmented,
-          chunk.textHash,
-          chunk.isSummary ? 1 : 0
-        )
-        const chunkId = Number(chunkRes.lastInsertRowid)
-        if (chunk.vector) {
-          insertVector.run(chunkId, chunk.vector.scale, chunk.vector.data)
+          const chunkId = Number(chunkRes.lastInsertRowid)
+          if (chunk.vector) {
+            insertVector.run(chunkId, chunk.vector.scale, chunk.vector.data)
+          }
         }
       }
 
@@ -583,8 +702,7 @@ export class KbIndexStore {
   }
 
   /** Load all stored int8 vectors into contiguous typed arrays for fast similarity scanning. */
-  public loadVectorCache(): VectorMemoryCache {
-    const db = this.requireDb()
+  public loadVectorCache(): VectorMemoryCache {    const db = this.requireDb()
     const meta = this.getMeta()
     const metaDims = Number(meta.dims) || 0
 
@@ -642,6 +760,32 @@ export class KbIndexStore {
   }
 
   /** Run an FTS5 BM25 search against `chunks_fts`, optionally restricted to allowed document IDs. */
+  public loadVectorsForDoc(docId: number): Array<{ chunkId: number; docId: number; scale: number; data: Int8Array }> {
+    const db = this.requireDb();
+    if (!Number.isInteger(docId) || docId <= 0) return [];
+    const rows = db
+      .prepare(
+        `SELECT v.chunk_id AS chunkId, c.doc_id AS docId, v.scale AS scale, v.data AS data
+         FROM vectors v JOIN chunks c ON c.id = v.chunk_id WHERE c.doc_id = ? ORDER BY v.chunk_id ASC`
+      )
+      .all(docId) as Array<{ chunkId: number; docId: number; scale: number; data: Uint8Array }>;
+    return rows
+      .filter((r) => r.data && r.data.byteLength > 0)
+      .map((r) => ({
+        chunkId: Number(r.chunkId),
+        docId: Number(r.docId),
+        scale: Number(r.scale),
+        data: new Int8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength).slice(),
+      }));
+  }
+
+  /** Load vectors for a document by its KB-relative path. */
+  public loadVectorsForDocByPath(docPath: string): Array<{ chunkId: number; docId: number; scale: number; data: Int8Array }> {
+    const doc = this.getDocumentByPath(docPath);
+    if (!doc) return [];
+    return this.loadVectorsForDoc(doc.id);
+  }
+
   public ftsSearch(ftsQuery: string, limit = 50, allowedDocIds?: Set<number>): KbFtsHit[] {
     if (!ftsQuery || !ftsQuery.trim() || limit <= 0) return []
     if (allowedDocIds && allowedDocIds.size === 0) return []
@@ -841,8 +985,9 @@ export class KbIndexStore {
     let db: DatabaseSync | null = null
     try {
       db = new DatabaseSync(this.dbPath)
-      const rows = db.prepare('PRAGMA integrity_check').all() as Array<Record<string, unknown>>
-      if (rows.length === 1 && rows[0].integrity_check === 'ok') {
+      // Fast path: quick_check is O(pages) without full B-tree scan; full integrity_check runs lazily on idle
+      const rows = db.prepare('PRAGMA quick_check').all() as Array<Record<string, unknown>>
+      if (rows.length === 1 && (rows[0].quick_check === 'ok' || rows[0].integrity_check === 'ok')) {
         return db
       }
       db.close()
