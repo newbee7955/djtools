@@ -23,6 +23,9 @@ import type { AiChatMessage, AiChatRequest, AiChatResult } from '../ai/openai-co
 import { workspaceChild } from '../services/workspace-path.ts'
 import { KbChatStore } from './chat-store.ts'
 import { normalizeParsedFrontMatter, parseEntryMarkdown } from './entry-writer.ts'
+import { estimateTokens, truncateToTokenBudget } from './tokens.ts'
+
+export { estimateTokens }
 import type { KbChunkRecord } from './worker/store.ts'
 
 export const RAG_MIN_VECTOR_SCORE = 0.45
@@ -34,7 +37,6 @@ export const RAG_MAX_IMAGE_THUMBNAIL_BYTES = 512 * 1024
 const MAX_REWRITE_HISTORY_MESSAGES = 6
 const MAX_CHAT_HISTORY_MESSAGES = 6
 const MAX_ENTRY_MD_PROBE_BYTES = 1024 * 1024
-const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/g
 
 const IMAGE_EXT_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -101,31 +103,6 @@ export interface RagContextBuildResult {
   includedChunkCount: number
   adjacentChunkCount: number
   docRelationsMap: Map<string, { supersedes: string[]; supersededBy: string | null }>
-}
-
-/** Estimate token count for mixed Chinese/ASCII text (~1 char/token for CJK, ~4 chars/token for ASCII). */
-export function estimateTokens(text: string): number {
-  if (!text) return 0
-  const cjkMatches = text.match(CJK_RE)
-  const cjkCount = cjkMatches ? cjkMatches.length : 0
-  const otherCount = Math.max(0, text.length - cjkCount)
-  return Math.ceil(cjkCount + otherCount / 4)
-}
-
-function truncateToTokenBudget(text: string, maxTokens: number): string {
-  if (maxTokens <= 0 || !text) return ''
-  if (estimateTokens(text) <= maxTokens) return text
-  let low = 0
-  let high = text.length
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2)
-    if (estimateTokens(text.slice(0, mid)) <= maxTokens) {
-      low = mid
-    } else {
-      high = mid - 1
-    }
-  }
-  return text.slice(0, Math.max(0, low)).trimEnd()
 }
 
 function autoSessionTitle(question: string, fallback = '新对话'): string {

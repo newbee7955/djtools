@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
 import { parseEntryMarkdown } from '../entry-writer.ts'
+import { estimateTokens } from '../tokens.ts'
+
+export { estimateTokens }
 
 /** A single structural chunk derived from a knowledge base Markdown entry. */
 export interface ChunkItem {
@@ -19,19 +22,6 @@ export interface ChunkMarkdownInput {
   fallbackCategory?: string
   maxTokens?: number
   overlapTokens?: number
-}
-
-/** Estimate token count using CJK character weighting and non-CJK average subword length. */
-export function estimateTokens(text: string): number {
-  if (!text) return 0
-  let cjk = 0
-  let nonCjk = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code >= 0x4e00 && code <= 0x9fff) cjk += 1
-    else nonCjk += 1
-  }
-  return Math.ceil(cjk * 1.1 + nonCjk / 3.5)
 }
 
 function sha256(text: string): string {
