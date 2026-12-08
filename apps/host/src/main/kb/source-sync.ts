@@ -166,6 +166,69 @@ function resolveSourceMode(fm: KbFrontMatter): KbFileIngestMode {
 export async function scanSourceSyncStatuses(rootDir: string): Promise<KbSourceEntryStatus[]> {
   const results: KbSourceEntryStatus[] = []
 
+  const processFile = async (absFile: string, relPath: string): Promise<void> => {
+    try {
+      const fileStat = await lstat(absFile)
+      if (!fileStat.isFile() || fileStat.size > MAX_ENTRY_SCAN_BYTES) return
+      const md = await readFile(absFile, 'utf8')
+      const { frontMatter: rawFm } = parseEntryMarkdown(md)
+      const fm = normalizeParsedFrontMatter(rawFm)
+      if (fm.source.type !== 'file') return
+      const sourcePath = typeof fm.source.path === 'string' ? fm.source.path.trim() : ''
+      if (!sourcePath) return
+
+      const recordedMtime = fm.source.mtime
+      const recordedSize = fm.source.size
+      const recordedSha256 = fm.source.sha256
+
+      let state: KbSourceSyncState = 'missing'
+      let currentMtime: number | undefined
+      let currentSize: number | undefined
+
+      if (isSafeLocalSourcePath(sourcePath)) {
+        try {
+          const srcStat = await lstat(sourcePath)
+          if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
+            currentMtime = Math.round(srcStat.mtimeMs)
+            currentSize = srcStat.size
+            if (
+              recordedMtime !== undefined &&
+              currentMtime === recordedMtime &&
+              recordedSize !== undefined &&
+              currentSize === recordedSize
+            ) {
+              state = 'synced'
+            } else {
+              const actualSha256 = await computeFileSha256Stream(sourcePath)
+              state = recordedSha256 && actualSha256 === recordedSha256 ? 'synced' : 'modified'
+            }
+          }
+        } catch {
+          state = 'missing'
+        }
+      }
+
+      results.push({
+        relativePath: relPath,
+        title: fm.title.trim() || path.basename(relPath, '.md'),
+        space: fm.space,
+        category: fm.category,
+        sourcePath,
+        sourceName: fm.source.name?.trim() || path.basename(sourcePath),
+        sourceMode: resolveSourceMode(fm),
+        state,
+        ...(recordedMtime !== undefined ? { recordedMtime } : {}),
+        ...(currentMtime !== undefined ? { currentMtime } : {}),
+        ...(recordedSize !== undefined ? { recordedSize } : {}),
+        ...(currentSize !== undefined ? { currentSize } : {}),
+        privacy: fm.privacy,
+        updatedAt: fm.updatedAt || fm.capturedAt
+      })
+    } catch {
+      // Skip unreadable markdown entry
+    }
+  }
+
   const walk = async (absDir: string, relDir: string): Promise<void> => {
     let entries
     try {
@@ -173,79 +236,26 @@ export async function scanSourceSyncStatuses(rootDir: string): Promise<KbSourceE
     } catch {
       return
     }
+    const tasks: Promise<void>[] = []
     for (const ent of entries) {
       if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue
       if (ent.isDirectory()) {
         if (!relDir && /^(?:\.kb|assets)$/i.test(ent.name)) continue
         const nextRel = relDir ? `${relDir}/${ent.name}` : ent.name
-        await walk(path.join(absDir, ent.name), nextRel)
+        tasks.push(walk(path.join(absDir, ent.name), nextRel))
         continue
       }
       if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.md')) continue
 
       const absFile = path.join(absDir, ent.name)
       const relPath = relDir ? `${relDir}/${ent.name}` : ent.name
-      try {
-        const fileStat = await lstat(absFile)
-        if (!fileStat.isFile() || fileStat.size > MAX_ENTRY_SCAN_BYTES) continue
-        const md = await readFile(absFile, 'utf8')
-        const { frontMatter: rawFm } = parseEntryMarkdown(md)
-        const fm = normalizeParsedFrontMatter(rawFm)
-        if (fm.source.type !== 'file') continue
-        const sourcePath = typeof fm.source.path === 'string' ? fm.source.path.trim() : ''
-        if (!sourcePath) continue
-
-        const recordedMtime = fm.source.mtime
-        const recordedSize = fm.source.size
-        const recordedSha256 = fm.source.sha256
-
-        let state: KbSourceSyncState = 'missing'
-        let currentMtime: number | undefined
-        let currentSize: number | undefined
-
-        if (isSafeLocalSourcePath(sourcePath)) {
-          try {
-            const srcStat = await lstat(sourcePath)
-            if (!srcStat.isSymbolicLink() && srcStat.isFile()) {
-              currentMtime = Math.round(srcStat.mtimeMs)
-              currentSize = srcStat.size
-              if (
-                recordedMtime !== undefined &&
-                currentMtime === recordedMtime &&
-                recordedSize !== undefined &&
-                currentSize === recordedSize
-              ) {
-                state = 'synced'
-              } else {
-                const actualSha256 = await computeFileSha256Stream(sourcePath)
-                state = recordedSha256 && actualSha256 === recordedSha256 ? 'synced' : 'modified'
-              }
-            }
-          } catch {
-            state = 'missing'
-          }
-        }
-
-        results.push({
-          relativePath: relPath,
-          title: fm.title.trim() || path.basename(relPath, '.md'),
-          space: fm.space,
-          category: fm.category,
-          sourcePath,
-          sourceName: fm.source.name?.trim() || path.basename(sourcePath),
-          sourceMode: resolveSourceMode(fm),
-          state,
-          ...(recordedMtime !== undefined ? { recordedMtime } : {}),
-          ...(currentMtime !== undefined ? { currentMtime } : {}),
-          ...(recordedSize !== undefined ? { recordedSize } : {}),
-          ...(currentSize !== undefined ? { currentSize } : {}),
-          privacy: fm.privacy,
-          updatedAt: fm.updatedAt || fm.capturedAt
-        })
-      } catch {
-        // Skip unreadable markdown entry
+      tasks.push(processFile(absFile, relPath))
+      // Bound parallelism per directory batch
+      if (tasks.length >= 16) {
+        await Promise.all(tasks.splice(0, tasks.length))
       }
     }
+    if (tasks.length > 0) await Promise.all(tasks)
   }
 
   await walk(rootDir, '')

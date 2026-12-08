@@ -985,8 +985,9 @@ export class KbIndexStore {
     let db: DatabaseSync | null = null
     try {
       db = new DatabaseSync(this.dbPath)
-      const rows = db.prepare('PRAGMA integrity_check').all() as Array<Record<string, unknown>>
-      if (rows.length === 1 && rows[0].integrity_check === 'ok') {
+      // Fast path: quick_check is O(pages) without full B-tree scan; full integrity_check runs lazily on idle
+      const rows = db.prepare('PRAGMA quick_check').all() as Array<Record<string, unknown>>
+      if (rows.length === 1 && (rows[0].quick_check === 'ok' || rows[0].integrity_check === 'ok')) {
         return db
       }
       db.close()

@@ -326,6 +326,7 @@ export class KbService {
   private activeEmbeddingKey: string | null = null
   private workerEpoch = 0
   private workerStartPromise: Promise<void> | null = null
+  private sourceStatusesCache: { at: number; rootDir: string; data: import('../../shared/kb.ts').KbSourceEntryStatus[] } | null = null
 
   private constructor() {
     const userData = app.getPath('userData')
@@ -526,9 +527,11 @@ export class KbService {
       searchForRelations: (req) => this.searchRaw(req),
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
       onEntryWritten: (relativePath) => {
+        this.invalidateSourceStatusesCache()
         void this.workerClient?.enqueueFile(relativePath, 'ingest')
       },
       onEntriesChanged: (paths) => {
+        this.invalidateSourceStatusesCache()
         for (const p of paths) {
           void this.workerClient?.enqueueFile(p, 'ingest')
         }
@@ -1394,9 +1397,20 @@ export class KbService {
     })
   }
 
-  public async listSourceStatuses(): Promise<KbSourceEntryStatus[]> {
+  public async listSourceStatuses(force = false): Promise<KbSourceEntryStatus[]> {
     await this.ensureInitialized()
-    return scanSourceSyncStatuses(this.configStore.getConfig().rootDir)
+    const rootDir = this.configStore.getConfig().rootDir
+    const now = Date.now()
+    if (!force && this.sourceStatusesCache && this.sourceStatusesCache.rootDir === rootDir && now - this.sourceStatusesCache.at < 5000) {
+      return this.sourceStatusesCache.data
+    }
+    const data = await scanSourceSyncStatuses(rootDir)
+    this.sourceStatusesCache = { at: now, rootDir, data }
+    return data
+  }
+
+  private invalidateSourceStatusesCache(): void {
+    this.sourceStatusesCache = null
   }
 
   public async syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult> {
