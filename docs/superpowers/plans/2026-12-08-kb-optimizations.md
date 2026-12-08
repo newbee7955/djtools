@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-09):** Tasks 1–8 implemented on branch `fix/kb-optimizations` (14 commits, KB suite 49/49 green, host typecheck clean, plugin build clean). Remaining: HNSW index (spike only), dims-change storm (accepted as-is), queue cap (non-issue: cap 1000 > batch max 200).
+
 **Goal:** 按 P0→P2 顺序修复豆角知识库的检索性能、RAG 质量、收录管道与稳健性问题。
 
 **Architecture:** 保持现有架构（Markdown 唯一真相、kb-worker 零网络、FTS5+int8 RRF），只做局部增强：SQL 过滤下推、向量缓存增量 patch、upsert diff、RAG 并行探针、收录并发化，不引入新向量索引服务。
