@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream, existsSync } from 'node:fs'
+import { lstat, mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import {
   DEFAULT_KB_SPACES,
@@ -28,6 +28,7 @@ import {
 import { prepareImageForVision, type ImageResizer } from './image-prep.ts'
 import { parseFileForKb } from './parsers/index.ts'
 import { detectSensitiveContent } from './sensitive.ts'
+import { workspaceChild } from '../services/workspace-path.ts'
 
 const MAX_ENTRY_SCAN_BYTES = 10 * 1024 * 1024
 const UNC_PATH_RE = /^(?:\\\\|\/\/)/
@@ -76,6 +77,36 @@ async function computeFileSha256Stream(filePath: string): Promise<string> {
     stream.on('error', reject)
     stream.on('end', () => resolve(hash.digest('hex')))
   })
+}
+
+async function atomicWriteAttachment(rootDir: string, relPath: string, bytes: Buffer): Promise<void> {
+  const absPath = workspaceChild(rootDir, relPath, false)
+  if (existsSync(absPath)) return
+  await mkdir(path.dirname(absPath), { recursive: true })
+  const tempPath = `${absPath}.${randomUUID()}.tmp`
+  const handle = await open(tempPath, 'wx', 0o600)
+  try {
+    await handle.writeFile(bytes)
+    await handle.sync()
+    await handle.close()
+    await rename(tempPath, absPath)
+  } finally {
+    await handle.close().catch(() => {})
+    await unlink(tempPath).catch(() => {})
+  }
+}
+
+function buildImageAttachmentRelPath(sha256: string, fileName: string, capturedAt: string): string {
+  const date = /^\d{4}-\d{2}-\d{2}/.test(capturedAt) ? capturedAt.slice(0, 10) : new Date().toISOString().slice(0, 10)
+  const year = date.slice(0, 4)
+  const month = date.slice(5, 7)
+  const ext = path.extname(fileName).slice(0, 16).replace(/[^A-Za-z0-9.]/g, '') || '.png'
+  const base = path.basename(fileName, path.extname(fileName))
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60) || 'image'
+  return `assets/${year}/${month}/${sha256.slice(0, 16)}-${base}${ext}`
 }
 
 function extractExistingRawText(body: string, isImage: boolean): string {
@@ -347,19 +378,32 @@ export async function syncSourceEntry(
   let nextRawContent = ''
   let aiReprocessed = false
   let reprocessClassification: Awaited<ReturnType<typeof classifyWithFallback>> | null = null
+  let nextAttachmentRelFromRoot: string | undefined = fm.attachment
+  let nextImageAiStatus = fm.ai
+  const aiSpaceNames = (cfg?.spaces ?? DEFAULT_KB_SPACES)
+    .filter((s) => s.defaultPrivacy !== 'private')
+    .map((s) => s.name)
 
   if (parsed.kind === 'image') {
     const existingText = extractExistingRawText(existingBody, true)
     nextRawContent = existingText
+    const sourceMode = resolveSourceMode(fm)
+    if (sourceMode === 'copy') {
+      const attachmentRel = buildImageAttachmentRelPath(parsed.sha256, parsed.fileName, fm.capturedAt)
+      await atomicWriteAttachment(rootDir, attachmentRel, parsed.bytes)
+      nextAttachmentRelFromRoot = attachmentRel
+    } else {
+      // Link mode has no archived copy; never keep a stale attachment reference.
+      nextAttachmentRelFromRoot = undefined
+    }
 
-    if (canConsiderAi && deps.ai && deps.ai.hasVisionProvider()) {
+    if (canConsiderAi && deps.ai && deps.ai.hasVisionProvider() && aiSpaceNames.length > 0) {
       const consented = await deps.ai.ensureCloudConsent({ isImage: true })
       if (consented) {
         const prepped = await prepareImageForVision(parsed.bytes, deps.resizeImage)
-        const spaceNames = (cfg?.spaces ?? DEFAULT_KB_SPACES).map((s) => s.name)
-        const ctx = await scanKbContext(rootDir, spaceNames)
+        const ctx = await scanKbContext(rootDir, aiSpaceNames)
         const classification = await classifyWithFallback(deps.ai, {
-          spaces: spaceNames,
+          spaces: aiSpaceNames,
           categoryTree: ctx.categoryTree,
           topTags: ctx.topTags,
           sourceType: 'file',
@@ -370,21 +414,28 @@ export async function syncSourceEntry(
         if (classification.ai.status === 'done') {
           reprocessClassification = classification
           nextRawContent = classification.content ?? existingText
+          nextImageAiStatus = classification.ai
           aiReprocessed = true
         }
       }
     }
+    if (!aiReprocessed) {
+      nextImageAiStatus = {
+        ...fm.ai,
+        status: 'pending',
+        reason: '源图片已更新，请重新识别图片内容'
+      }
+    }
   } else {
     nextRawContent = parsed.text
-    if (canConsiderAi && deps.ai) {
+    if (canConsiderAi && deps.ai && aiSpaceNames.length > 0) {
       const sensitive = detectSensitiveContent(parsed.text)
       if (!sensitive.sensitive) {
         const consented = await deps.ai.ensureCloudConsent({ isImage: false })
         if (consented) {
-          const spaceNames = (cfg?.spaces ?? DEFAULT_KB_SPACES).map((s) => s.name)
-          const ctx = await scanKbContext(rootDir, spaceNames)
+          const ctx = await scanKbContext(rootDir, aiSpaceNames)
           const classification = await classifyWithFallback(deps.ai, {
-            spaces: spaceNames,
+            spaces: aiSpaceNames,
             categoryTree: ctx.categoryTree,
             topTags: ctx.topTags,
             sourceType: 'file',
@@ -407,11 +458,20 @@ export async function syncSourceEntry(
     .update(newSha256)
     .digest('hex')
   const nowIso = new Date().toISOString()
-  const imageRelPath = parsed.kind === 'image' ? fm.attachment : undefined
+  const imageRelPath =
+    parsed.kind === 'image' && nextAttachmentRelFromRoot
+      ? path.posix.relative(path.posix.dirname(normalizedRel), nextAttachmentRelFromRoot)
+      : undefined
 
   await updateEntryFrontMatterAtomic(rootDir, normalizedRel, (currentFm, currentBody) => {
+    let baseFm = currentFm
+    if (parsed.kind === 'image') {
+      const { attachment: _oldAttachment, ...withoutAttachment } = currentFm
+      baseFm = withoutAttachment
+    }
     const nextFm: KbFrontMatter = {
-      ...currentFm,
+      ...baseFm,
+      ...(parsed.kind === 'image' && imageRelPath ? { attachment: imageRelPath } : {}),
       source: {
         ...currentFm.source,
         type: 'file',
@@ -422,6 +482,7 @@ export async function syncSourceEntry(
         mode: resolveSourceMode(currentFm),
         sha256: newSha256
       },
+      ai: parsed.kind === 'image' ? nextImageAiStatus : currentFm.ai,
       updatedAt: nowIso,
       contentHash: nextContentHash
     }

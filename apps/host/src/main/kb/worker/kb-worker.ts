@@ -33,6 +33,7 @@ const HOST_EMBED_TIMEOUT_MS = 60_000
  */
 class HostBridgedEmbedder implements EmbedderLike {
   public readonly modelId: string
+  public readonly isRemote = true
   public dims: number
 
   private readonly port: WorkerPortLike
@@ -292,11 +293,11 @@ export class KbWorkerRuntime {
 
       case 'enqueue': {
         const coordinator = this.requireCoordinator()
-        const params = (rawParams ?? {}) as { relPath: string; priority?: KbTaskPriority }
+        const params = (rawParams ?? {}) as { relPath: string; priority?: KbTaskPriority; wait?: boolean }
         if (!params.relPath || typeof params.relPath !== 'string') {
           throw new Error('kb-worker enqueue requires relPath')
         }
-        await coordinator.enqueue(params.relPath, params.priority ?? 'ingest')
+        await coordinator.enqueue(params.relPath, params.priority ?? 'ingest', { wait: params.wait !== false })
         return { ok: true }
       }
 

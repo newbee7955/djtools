@@ -16,6 +16,7 @@ import {
   type KbEntryTypeConfig,
   type KbFileIngestMode,
   type KbFrontMatter,
+  type KbConfig,
   type KbJobRecord,
   type KbPrivacy,
   type KbRelationAssessment,
@@ -66,6 +67,7 @@ export interface KbIngestPipelineDeps {
   jobManager: KbJobManager
   ai: KbPipelineAiAdapter
   confirmCard: (payload: KbCardPayload) => Promise<KbCardDecision>
+  updateCard?: (payload: KbCardPayload) => boolean
   resizeImage?: ImageResizer
   searchForRelations?: (req: KbSearchRequest) => Promise<KbSearchResponse>
   onOpenEntry?: (relativePath: string, heading?: string) => void | Promise<void>
@@ -92,6 +94,46 @@ async function atomicWriteUtf8(absPath: string, content: string): Promise<void> 
   } finally {
     await handle.close().catch(() => {})
     await unlink(tempPath).catch(() => {})
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  mapper: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (true) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await mapper(items[index], index)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+function sameRootPath(a: string, b: string): boolean {
+  const left = path.resolve(a)
+  const right = path.resolve(b)
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
+function compactClassification(classification: KbClassifyResult): KbClassifyResult {
+  return {
+    space: classification.space,
+    category: classification.category,
+    isNewCategory: classification.isNewCategory,
+    type: classification.type,
+    title: classification.title,
+    tags: [...classification.tags],
+    summary: classification.summary,
+    fields: {},
+    ...(classification.suggestedNewType ? { suggestedNewType: classification.suggestedNewType } : {}),
+    ai: { ...classification.ai }
   }
 }
 
@@ -140,6 +182,12 @@ function isLinkOnlyEligibleParseError(err: unknown): boolean {
 export class KbIngestPipeline {
   private readonly deps: KbIngestPipelineDeps
   private writeQueue: Promise<unknown> = Promise.resolve()
+  private contextCache: {
+    key: string
+    at: number
+    value: Promise<Awaited<ReturnType<typeof scanKbContext>>>
+  } | null = null
+  private rootReady: { key: string; at: number } | null = null
 
   constructor(deps: KbIngestPipelineDeps) {
     this.deps = deps
@@ -154,6 +202,39 @@ export class KbIngestPipeline {
     return next
   }
 
+  private async ensureKbDirectory(cfg: KbConfig): Promise<void> {
+    const key = `${cfg.rootDir}\0${cfg.spaces.map((s) => `${s.name}:${s.defaultPrivacy}`).join('|')}`
+    if (this.rootReady && this.rootReady.key === key && Date.now() - this.rootReady.at < 30_000) {
+      return
+    }
+    await initKbDirectory(cfg.rootDir, cfg.spaces)
+    this.rootReady = { key, at: Date.now() }
+  }
+
+  private getKbContext(rootDir: string, spaces: string[]): Promise<Awaited<ReturnType<typeof scanKbContext>>> {
+    const key = `${rootDir}\0${spaces.join('|')}`
+    if (this.contextCache && this.contextCache.key === key && Date.now() - this.contextCache.at < 5_000) {
+      return this.contextCache.value
+    }
+    const value = scanKbContext(rootDir, spaces)
+    this.contextCache = { key, at: Date.now(), value }
+    value.catch(() => {
+      if (this.contextCache?.value === value) this.contextCache = null
+    })
+    return value
+  }
+
+  private assertRootUnchanged(expectedRootDir: string): void {
+    const current = this.deps.configStore.getConfig().rootDir
+    if (!sameRootPath(current, expectedRootDir)) {
+      throw new Error('知识库目录已切换，已取消本次写入')
+    }
+  }
+
+  private isRootCurrent(expectedRootDir: string): boolean {
+    return sameRootPath(this.deps.configStore.getConfig().rootDir, expectedRootDir)
+  }
+
   public async ingestText(input: {
     text: string
     sourceType: KbSourceType
@@ -166,7 +247,7 @@ export class KbIngestPipeline {
       throw new Error('收录文本不能为空')
     }
     const cfg = this.deps.configStore.getConfig()
-    await initKbDirectory(cfg.rootDir, cfg.spaces)
+    await this.ensureKbDirectory(cfg)
     const sha256 = createHash('sha256').update(input.text, 'utf8').digest('hex')
     const job = await this.deps.jobManager.createJob({
       sourceType: input.sourceType,
@@ -195,7 +276,7 @@ export class KbIngestPipeline {
     privacy?: KbPrivacy
   }): Promise<KbJobRecord> {
     const cfg = this.deps.configStore.getConfig()
-    await initKbDirectory(cfg.rootDir, cfg.spaces)
+    await this.ensureKbDirectory(cfg)
     const prepped = await prepareImageForVision(input.bytes, this.deps.resizeImage)
     const ext = `.${prepped.mimeType.split('/')[1]}`
     const job = await this.deps.jobManager.createJob({
@@ -221,7 +302,25 @@ export class KbIngestPipeline {
     })
   }
 
+  private readonly inFlightFiles = new Map<string, Promise<KbJobRecord>>()
+
   public async ingestFile(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
+    const key = `file:${path.resolve(filePath)}`
+    const normalizedKey = process.platform === 'win32' ? key.toLowerCase() : key
+    const existing = this.inFlightFiles.get(normalizedKey)
+    if (existing) return existing
+    const task = this.ingestFileInternal(filePath, privacy)
+    this.inFlightFiles.set(normalizedKey, task)
+    try {
+      return await task
+    } finally {
+      if (this.inFlightFiles.get(normalizedKey) === task) {
+        this.inFlightFiles.delete(normalizedKey)
+      }
+    }
+  }
+
+  private async ingestFileInternal(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
     try {
       const parsed = await parseFileForKb(filePath)
       const st = await lstat(filePath)
@@ -237,7 +336,7 @@ export class KbIngestPipeline {
         })
       }
       const cfg = this.deps.configStore.getConfig()
-      await initKbDirectory(cfg.rootDir, cfg.spaces)
+      await this.ensureKbDirectory(cfg)
       const job = await this.deps.jobManager.createJob({
         sourceType: 'file',
         sourceName: parsed.fileName,
@@ -283,7 +382,7 @@ export class KbIngestPipeline {
     const sizeMb = (sourceSize / 1024 / 1024).toFixed(1)
     const note = `（文件未解析：${reason}；大小约 ${sizeMb}MB，仅记录引用，可打开源文件查看。）`
     const cfg = this.deps.configStore.getConfig()
-    await initKbDirectory(cfg.rootDir, cfg.spaces)
+    await this.ensureKbDirectory(cfg)
     const job = await this.deps.jobManager.createJob({
       sourceType: 'file',
       sourceName: fileName,
@@ -319,7 +418,7 @@ export class KbIngestPipeline {
   }): Promise<KbDirectoryBatchIngestResult> {
     const cfg = this.deps.configStore.getConfig()
     const { resolvedDir, realDir } = await validateSafeTargetDirectory(cfg.rootDir, input.dirPath)
-    await initKbDirectory(cfg.rootDir, cfg.spaces)
+    await this.ensureKbDirectory(cfg)
 
     const batchId =
       typeof input.batchId === 'string' && input.batchId.trim()
@@ -339,6 +438,7 @@ export class KbIngestPipeline {
     }
 
     const spaceNames = cfg.spaces.map((s) => s.name)
+    const aiSpaceNames = cfg.spaces.filter((s) => s.defaultPrivacy !== 'private').map((s) => s.name)
     const rawPreferredSpace =
       typeof input.preferredSpace === 'string' && input.preferredSpace.trim() ? input.preferredSpace.trim() : undefined
     const validPreferredSpace =
@@ -371,7 +471,7 @@ export class KbIngestPipeline {
     }
 
     // Cache KB context once for the whole batch (was per-file full scan)
-    const sharedCtx = await scanKbContext(cfg.rootDir, spaceNames)
+    const sharedCtx = await this.getKbContext(cfg.rootDir, aiSpaceNames)
 
     const total = dedupedPaths.length
     let processed = 0
@@ -390,7 +490,7 @@ export class KbIngestPipeline {
       sha256: string
       extractedText: string
       imageDataUrl?: string
-      attachmentBytes: Buffer
+      attachmentBytes?: Buffer
       attachmentName: string
       sourceSize: number
       mimeType?: string
@@ -431,7 +531,6 @@ export class KbIngestPipeline {
         let sha256 = parsed.sha256
         let extractedText = ''
         let imageDataUrl: string | undefined
-        let attachmentBytes: Buffer
         const attachmentName = parsed.fileName
         const sourceSize = parsed.size
         let mimeType: string | undefined
@@ -441,11 +540,9 @@ export class KbIngestPipeline {
           const prepped = await prepareImageForVision(parsed.bytes, this.deps.resizeImage)
           sha256 = prepped.sha256
           imageDataUrl = prepped.dataUrl
-          attachmentBytes = parsed.bytes
           mimeType = prepped.mimeType
         } else {
           extractedText = parsed.text
-          attachmentBytes = parsed.rawBytes
         }
 
         return {
@@ -460,7 +557,6 @@ export class KbIngestPipeline {
             sha256,
             extractedText,
             imageDataUrl,
-            attachmentBytes,
             attachmentName,
             sourceSize,
             mimeType
@@ -486,7 +582,7 @@ export class KbIngestPipeline {
       })
     }
 
-    const parseResults = await Promise.all(dedupedPaths.map((fp) => parseBatchFile(fp)))
+    const parseResults = await mapWithConcurrency(dedupedPaths, 4, (fp) => parseBatchFile(fp))
 
     // Phase B: dedup decisions sequentially in input order (first occurrence wins)
     const winners: Array<{ entry: BatchParsedFile; duplicateOf: { path: string; title: string } | null }> = []
@@ -523,7 +619,7 @@ export class KbIngestPipeline {
       duplicateOf: { path: string; title: string } | null
     ): Promise<void> => {
       const { filePath, currentFile, realFile, sourceMtime } = entry
-      const { isImage, sha256, extractedText, imageDataUrl, attachmentBytes, attachmentName, sourceSize, mimeType } =
+      const { isImage, sha256, extractedText, imageDataUrl, attachmentBytes: parsedAttachmentBytes, attachmentName, sourceSize, mimeType } =
         entry
       const fileName = entry.fileName
       let jobId: string | null = null
@@ -558,6 +654,8 @@ export class KbIngestPipeline {
           )
         } else if (sensitive.sensitive) {
           classification = buildInboxFallback(fallbackInput, 'skipped', sensitive.reasons.join('；'))
+        } else if (aiSpaceNames.length === 0) {
+          classification = buildInboxFallback(fallbackInput, 'pending', '没有可用的非私密空间，已放入收件箱')
         } else if (isImage && !this.deps.ai.hasVisionProvider()) {
           classification = buildInboxFallback(fallbackInput, 'pending', '未配置支持图片输入的模型')
         } else {
@@ -567,7 +665,7 @@ export class KbIngestPipeline {
           } else {
             const ctx = sharedCtx
             classification = await classifyWithFallback(this.deps.ai, {
-              spaces: spaceNames,
+              spaces: aiSpaceNames,
               categoryTree: ctx.categoryTree,
               topTags: ctx.topTags,
               entryTypes: cfg.entryTypes,
@@ -597,8 +695,14 @@ export class KbIngestPipeline {
             : (finalSpaceCfg?.defaultPrivacy ?? 'normal')
 
         const shouldOmitFileAttachment = effectiveFileMode === 'link'
+        const attachmentBytes =
+          shouldOmitFileAttachment
+            ? undefined
+            : parsedAttachmentBytes ?? (await readFile(realFile))
 
+        this.assertRootUnchanged(cfg.rootDir)
         const written = await this.serializeWrite(async () => {
+          this.assertRootUnchanged(cfg.rootDir)
           const result = await writeKbEntryAtomic(cfg.rootDir, {
             title: classification.title,
             space: classification.space,
@@ -634,10 +738,10 @@ export class KbIngestPipeline {
         await this.deps.jobManager.updateJob(job.id, {
           state: 'written',
           contentSha256: sha256,
-          extractedText,
+          extractedText: undefined,
           duplicateOf: duplicateOf ?? undefined,
           sensitiveReasons: sensitive.reasons,
-          classification,
+          classification: compactClassification(classification),
           privacy: finalPrivacy,
           writtenPath: written.relativePath,
           attachmentPath: written.attachmentRelPath,
@@ -646,7 +750,9 @@ export class KbIngestPipeline {
           writtenAt: Date.now()
         })
 
-        await this.deps.onEntryWritten?.(written.relativePath)
+        if (this.isRootCurrent(cfg.rootDir)) {
+          await this.deps.onEntryWritten?.(written.relativePath)
+        }
         succeeded += 1
         items.push({ path: filePath, status: 'written', writtenPath: written.relativePath })
       } catch (error) {
@@ -747,19 +853,19 @@ export class KbIngestPipeline {
     try {
       const cfg = this.deps.configStore.getConfig()
       const spaceNames = cfg.spaces.map((s) => s.name)
+      const aiSpaceNames = cfg.spaces.filter((s) => s.defaultPrivacy !== 'private').map((s) => s.name)
       const duplicateOf = await this.deps.jobManager.findDuplicateBySha256(data.sourceSha256)
       const sensitive = data.isImage ? { sensitive: false, reasons: [], level: 'none' as const } : detectSensitiveContent(data.extractedText)
 
       await this.deps.jobManager.updateJob(job.id, {
         state: 'extracted',
         contentSha256: data.sourceSha256,
-        extractedText: data.extractedText,
+        extractedText: undefined,
         duplicateOf: duplicateOf ?? undefined,
         sensitiveReasons: sensitive.reasons,
         ...(data.sourceMtime !== undefined ? { sourceMtime: data.sourceMtime } : {})
       })
 
-      const ctx = await scanKbContext(cfg.rootDir, spaceNames)
       const preferredTitle =
         typeof data.preferredTitle === 'string' && data.preferredTitle.trim()
           ? data.preferredTitle.trim().slice(0, 80)
@@ -780,6 +886,74 @@ export class KbIngestPipeline {
         isImage: data.isImage,
         titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : preferredTitle
       }
+      const defaultFileIngestMode: KbFileIngestMode | undefined =
+        job.sourceType === 'file' ? (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE) : undefined
+
+      const makeCardPayload = (
+        nextClassification: KbClassifyResult,
+        nextPrivacy: KbPrivacy,
+        nextRelations: KbRelationAssessment[],
+        nextDuplicateOf: { path: string; title: string } | null,
+        processing: boolean,
+        categoryTree: Record<string, string[]>
+      ): KbCardPayload => ({
+        jobId: job.id,
+        title: nextClassification.title,
+        space: nextClassification.space,
+        category: nextClassification.category,
+        isNewCategory: nextClassification.isNewCategory,
+        type: nextClassification.type,
+        tags: nextClassification.tags,
+        privacy: nextPrivacy,
+        summaryFirstLine: processing ? '' : (nextClassification.summary.split(/\r?\n/)[0] ?? ''),
+        spaces: spaceNames,
+        categoryTree,
+        entryTypes: cfg.entryTypes.map((t) => ({ id: t.id, label: t.label })),
+        ...(nextClassification.suggestedNewType ? { suggestedNewType: nextClassification.suggestedNewType } : {}),
+        sourceType: job.sourceType,
+        sourcePath: job.sourcePath,
+        fileIngestMode: defaultFileIngestMode,
+        duplicateOf: nextDuplicateOf ?? undefined,
+        relations: nextRelations.length > 0 ? nextRelations : undefined,
+        sensitiveWarning: sensitive.sensitive ? sensitive.reasons : undefined,
+        aiStatus: processing ? 'pending' : nextClassification.ai.status,
+        aiReason: processing ? 'AI 正在整理条目…' : nextClassification.ai.reason,
+        ...(processing ? { processing: true } : {}),
+        autoSaveMs: 5000,
+        queuedMoreCount: 0
+      })
+
+      const canOpenEarlyCard =
+        Boolean(this.deps.updateCard) &&
+        !duplicateOf &&
+        !data.skipAiClassification &&
+        cfg.aiEnabled &&
+        !isPrivateRequested &&
+        !sensitive.sensitive &&
+        aiSpaceNames.length > 0 &&
+        (!data.isImage || this.deps.ai.hasVisionProvider())
+
+      let earlyCardPromise: Promise<KbCardDecision> | null = null
+      if (canOpenEarlyCard) {
+        const earlyClassification = buildInboxFallback(fallbackInput, 'pending', 'AI 正在整理条目…')
+        earlyCardPromise = this.deps.confirmCard(
+          makeCardPayload(
+            earlyClassification,
+            job.privacy === 'private' ? 'private' : job.privacy,
+            [],
+            null,
+            true,
+            Object.fromEntries(spaceNames.map((sp) => [sp, []]))
+          )
+        )
+        earlyCardPromise.catch(() => {})
+        await this.deps.jobManager.updateJob(job.id, {
+          state: 'awaiting_confirm',
+          classification: compactClassification(earlyClassification)
+        })
+      }
+
+      const ctx = await this.getKbContext(cfg.rootDir, aiSpaceNames)
       let classification: KbClassifyResult
       if (data.skipAiClassification) {
         classification = buildInboxFallback(
@@ -795,13 +969,15 @@ export class KbIngestPipeline {
         )
       } else if (sensitive.sensitive) {
         classification = buildInboxFallback(fallbackInput, 'skipped', sensitive.reasons.join('；'))
+      } else if (aiSpaceNames.length === 0) {
+        classification = buildInboxFallback(fallbackInput, 'pending', '没有可用的非私密空间，已放入收件箱')
       } else if (data.isImage && !this.deps.ai.hasVisionProvider()) {
         classification = buildInboxFallback(fallbackInput, 'pending', '未配置支持图片输入的模型')
       } else if (!(await this.deps.ai.ensureCloudConsent({ isImage: data.isImage }))) {
         classification = buildInboxFallback(fallbackInput, 'skipped', '未授权云端模型处理')
       } else {
         classification = await classifyWithFallback(this.deps.ai, {
-          spaces: spaceNames,
+          spaces: aiSpaceNames,
           categoryTree: ctx.categoryTree,
           topTags: ctx.topTags,
           entryTypes: cfg.entryTypes,
@@ -829,7 +1005,7 @@ export class KbIngestPipeline {
 
       await this.deps.jobManager.updateJob(job.id, {
         state: 'awaiting_confirm',
-        classification
+        classification: compactClassification(classification)
       })
 
       const flatTree: Record<string, string[]> = {}
@@ -844,9 +1020,6 @@ export class KbIngestPipeline {
           ? 'private'
           : (classifiedSpaceCfg?.defaultPrivacy ?? job.privacy)
 
-      const defaultFileIngestMode: KbFileIngestMode | undefined =
-        job.sourceType === 'file' ? (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE) : undefined
-
       let relations: KbRelationAssessment[] = []
       if (
         !duplicateOf &&
@@ -857,6 +1030,9 @@ export class KbIngestPipeline {
         this.deps.searchForRelations
       ) {
         try {
+          if (!(await this.deps.ai.ensureCloudConsent({ isImage: false }))) {
+            throw new Error('未授权对话模型处理')
+          }
           const candidates = await findRelationCandidates(cfg.rootDir, this.deps.searchForRelations, {
             space: classification.space,
             title: classification.title,
@@ -887,31 +1063,24 @@ export class KbIngestPipeline {
         duplicateOf ??
         (semanticDuplicate ? { path: semanticDuplicate.targetPath, title: semanticDuplicate.targetTitle } : null)
 
-      const decision = await this.deps.confirmCard({
-        jobId: job.id,
-        title: classification.title,
-        space: classification.space,
-        category: classification.category,
-        isNewCategory: classification.isNewCategory,
-        type: classification.type,
-        tags: classification.tags,
-        privacy: suggestedPrivacy,
-        summaryFirstLine: classification.summary.split(/\r?\n/)[0] ?? '',
-        spaces: spaceNames,
-        categoryTree: flatTree,
-        entryTypes: cfg.entryTypes.map((t) => ({ id: t.id, label: t.label })),
-        ...(classification.suggestedNewType ? { suggestedNewType: classification.suggestedNewType } : {}),
-        sourceType: job.sourceType,
-        sourcePath: job.sourcePath,
-        fileIngestMode: defaultFileIngestMode,
-        duplicateOf: effectiveDuplicateOf ?? undefined,
-        relations: relations.length > 0 ? relations : undefined,
-        sensitiveWarning: sensitive.sensitive ? sensitive.reasons : undefined,
-        aiStatus: classification.ai.status,
-        aiReason: classification.ai.reason,
-        autoSaveMs: 5000,
-        queuedMoreCount: 0
-      })
+      const readyPayload = makeCardPayload(
+        classification,
+        suggestedPrivacy,
+        relations,
+        effectiveDuplicateOf,
+        false,
+        flatTree
+      )
+      let decision: KbCardDecision
+      if (earlyCardPromise) {
+        // Replace the placeholder card in place. If the user canceled while AI
+        // was running, updateCard returns false and the already-settled promise
+        // yields the cancel decision below.
+        this.deps.updateCard?.(readyPayload)
+        decision = await earlyCardPromise
+      } else {
+        decision = await this.deps.confirmCard(readyPayload)
+      }
 
       if (decision.action === 'open-existing' && effectiveDuplicateOf) {
         await this.deps.onOpenEntry?.(effectiveDuplicateOf.path)
@@ -925,12 +1094,16 @@ export class KbIngestPipeline {
       }
 
       if (decision.action === 'merge-existing') {
+        if (sensitive.sensitive) {
+          throw new Error('敏感内容不能合并到已有条目')
+        }
         const mergeTargetPath = decision.mergeTargetPath?.trim()
         if (!mergeTargetPath) {
           throw new Error('合并目标条目路径不能为空')
         }
         const { normalizedRel } = validateEditableEntryPath(cfg.rootDir, mergeTargetPath)
         const rawContent = data.isImage ? (classification.content ?? '') : data.extractedText
+        this.assertRootUnchanged(cfg.rootDir)
         const merged = await this.serializeWrite(() =>
           mergeIntoExistingEntry(cfg.rootDir, normalizedRel, {
             title: decision.overrides?.title?.trim() || classification.title,
@@ -939,15 +1112,27 @@ export class KbIngestPipeline {
           })
         )
         await this.deps.jobManager.cleanupInboxPayload(job.id)
+        if (data.sourceSha256) {
+          await this.deps.jobManager.registerContentHash(
+            data.sourceSha256,
+            merged.updatedPath,
+            decision.overrides?.title?.trim() || classification.title
+          )
+        }
         const updated = await this.deps.jobManager.updateJob(job.id, {
           state: 'written',
+          contentSha256: data.sourceSha256,
+          extractedText: undefined,
+          classification: compactClassification(classification),
           privacy: suggestedPrivacy,
           writtenPath: merged.updatedPath,
           mergedIntoPath: merged.updatedPath,
           relationSnapshots: [merged.snapshot],
           writtenAt: Date.now()
         })
-        await this.deps.onEntryWritten?.(merged.updatedPath)
+        if (this.isRootCurrent(cfg.rootDir)) {
+          await this.deps.onEntryWritten?.(merged.updatedPath)
+        }
         return updated
       }
 
@@ -990,7 +1175,10 @@ export class KbIngestPipeline {
         : job.privacy === 'private'
           ? 'private'
           : (finalSpaceCfg?.defaultPrivacy ?? job.privacy)
-      const finalPrivacy = decision.overrides?.privacy ?? defaultFinalPrivacy
+      // Detected secrets/PII must never be downgraded to normal by a card override.
+      const finalPrivacy: KbPrivacy = sensitive.sensitive
+        ? 'private'
+        : (decision.overrides?.privacy ?? defaultFinalPrivacy)
       const effectiveFileIngestMode: KbFileIngestMode | undefined =
         job.sourceType === 'file'
           ? decision.overrides?.fileIngestMode === 'copy' || decision.overrides?.fileIngestMode === 'link'
@@ -1003,7 +1191,9 @@ export class KbIngestPipeline {
         (r) => r.relation === 'supplement' || r.relation === 'update' || r.relation === 'conflict'
       )
 
+      this.assertRootUnchanged(cfg.rootDir)
       const { written, relationSnapshots, relationUpdatedPaths } = await this.serializeWrite(async () => {
+        this.assertRootUnchanged(cfg.rootDir)
         const result = await writeKbEntryAtomic(cfg.rootDir, {
           title: finalTitle,
           space: finalSpace,
@@ -1050,6 +1240,9 @@ export class KbIngestPipeline {
       await this.deps.jobManager.cleanupInboxPayload(job.id)
       const updated = await this.deps.jobManager.updateJob(job.id, {
         state: 'written',
+        contentSha256: data.sourceSha256,
+        extractedText: undefined,
+        classification: compactClassification(classification),
         privacy: finalPrivacy,
         writtenPath: written.relativePath,
         attachmentPath: written.attachmentRelPath,
@@ -1058,8 +1251,10 @@ export class KbIngestPipeline {
         ...(data.sourceMtime !== undefined ? { sourceMtime: data.sourceMtime } : {}),
         writtenAt: Date.now()
       })
-      await this.deps.onEntryWritten?.(written.relativePath)
-      if (relationUpdatedPaths.length > 0) {
+      if (this.isRootCurrent(cfg.rootDir)) {
+        await this.deps.onEntryWritten?.(written.relativePath)
+      }
+      if (relationUpdatedPaths.length > 0 && this.isRootCurrent(cfg.rootDir)) {
         if (this.deps.onEntriesChanged) {
           await this.deps.onEntriesChanged(relationUpdatedPaths)
         } else if (this.deps.onEntryWritten) {
@@ -1082,8 +1277,10 @@ export class KbIngestPipeline {
   public async reprocessPendingEntry(relativePath: string): Promise<ReprocessEntryResult> {
     const cfg = this.deps.configStore.getConfig()
     const spaceNames = cfg.spaces.map((s) => s.name)
-    const normalizedOldPath = relativePath.replace(/\\/g, '/')
-    const oldAbsPath = workspaceChild(cfg.rootDir, normalizedOldPath, false)
+    const { normalizedRel: normalizedOldPath, absPath: oldAbsPath } = validateEditableEntryPath(
+      cfg.rootDir,
+      relativePath.replace(/\\/g, '/')
+    )
     const md = await readFile(oldAbsPath, 'utf8')
     const { frontMatter, body } = parseEntryMarkdown(md)
 
@@ -1147,7 +1344,7 @@ export class KbIngestPipeline {
       }
     }
 
-    const ctx = await scanKbContext(cfg.rootDir, spaceNames)
+    const ctx = await this.getKbContext(cfg.rootDir, spaceNames)
     const classification = await classifyWithFallback(this.deps.ai, {
       spaces: spaceNames,
       categoryTree: ctx.categoryTree,
@@ -1170,6 +1367,7 @@ export class KbIngestPipeline {
     }
 
     const newRelativePath = await this.serializeWrite(async () => {
+      this.assertRootUnchanged(cfg.rootDir)
       const safeSpace = sanitizePathSegment(classification.space, 40) || KB_RESERVED_INBOX_SPACE
       const safeCategory = sanitizeCategoryPath(classification.category)
       const safeTitle = sanitizePathSegment(classification.title, 80) || '未命名条目'

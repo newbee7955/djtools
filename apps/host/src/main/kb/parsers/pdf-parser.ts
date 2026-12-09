@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises'
 
+const MAX_PDF_PAGES = 500
+
 /** Extract per-page text from an unencrypted PDF using pdfjs-dist; rejects password-protected PDFs. */
 export async function parsePdfFile(filePath: string, preloadedBytes?: Buffer): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -25,7 +27,8 @@ export async function parsePdfFile(filePath: string, preloadedBytes?: Buffer): P
     }
 
     const pages: string[] = []
-    for (let i = 1; i <= doc.numPages; i += 1) {
+    const pageLimit = Math.min(doc.numPages, MAX_PDF_PAGES)
+    for (let i = 1; i <= pageLimit; i += 1) {
       const page = await doc.getPage(i)
       try {
         const content = await page.getTextContent()
@@ -38,6 +41,9 @@ export async function parsePdfFile(filePath: string, preloadedBytes?: Buffer): P
       } finally {
         page.cleanup()
       }
+    }
+    if (doc.numPages > MAX_PDF_PAGES) {
+      pages.push(`> 注：PDF 共 ${doc.numPages} 页，仅解析前 ${MAX_PDF_PAGES} 页。`)
     }
     return pages.join('\n\n')
   } finally {

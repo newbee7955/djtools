@@ -3,11 +3,12 @@
   "id": "knowledge-base",
   "publisher": "doujiao-official",
   "name": "知识库",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步",
+  "changelog": "1.4.2：修复引用清洗破坏代码、私密内容进入远程嵌入、批量收录内存峰值、目录切换/卡片竞态、图片源文件同步与多轮问答交互问题。",
   "icon": "📚",
   "engines": {
-    "doujiao": ">=1.4.0",
+    "doujiao": ">=1.5.2",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {

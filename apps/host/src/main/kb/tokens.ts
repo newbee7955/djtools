@@ -27,5 +27,13 @@ export function truncateToTokenBudget(
       high = mid - 1;
     }
   }
-  return text.slice(0, Math.max(0, low)).trimEnd();
+  let end = Math.max(0, low);
+  // Do not split a UTF-16 surrogate pair.
+  if (end > 0 && end < text.length) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end).trimEnd();
 }

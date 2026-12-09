@@ -180,6 +180,16 @@ export function SearchTab({
     })
   }, [subscribeRagEvent])
 
+  useEffect(() => {
+    return () => {
+      const reqId = activeSummaryReqRef.current
+      if (reqId) {
+        activeSummaryReqRef.current = null
+        void onCancelAsk(reqId).catch(() => {})
+      }
+    }
+  }, [onCancelAsk])
+
   const activeFilters = useMemo<KbSearchFilters | undefined>(() => {
     const filters: KbSearchFilters = {}
     if (space) filters.space = space
@@ -763,6 +773,9 @@ export function SearchTab({
         {searchError && (
           <div className="kb-banner kb-banner-error">
             <span>搜索失败：{searchError}</span>
+            <button type="button" className="kb-btn kb-btn-sm" onClick={() => setSearchError(null)}>
+              关闭
+            </button>
           </div>
         )}
 

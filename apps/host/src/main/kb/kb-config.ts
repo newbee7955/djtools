@@ -384,59 +384,113 @@ export class KbConfigStore {
     if (this.initialized) return
     if (!this.initPromise) {
       this.initPromise = (async () => {
+        let raw: string | null = null
         try {
-          const raw = await readFile(this.deps.configPath, 'utf8')
-          const parsed = JSON.parse(raw) as unknown
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const candidate = parsed as Partial<KbConfig>
-            const next = this.getConfig()
-            if (typeof candidate.rootDir === 'string' && candidate.rootDir.trim()) {
-              next.rootDir = candidate.rootDir.trim()
-            }
-            if (Array.isArray(candidate.spaces) && candidate.spaces.length > 0) {
-              next.spaces = validateSpaces(candidate.spaces)
-            }
-            if (Array.isArray(candidate.entryTypes) && candidate.entryTypes.length > 0) {
-              next.entryTypes = validateEntryTypes(candidate.entryTypes)
-            }
-            if (typeof candidate.clipboardShortcut === 'string') {
-              next.clipboardShortcut = candidate.clipboardShortcut
-            }
-            if (typeof candidate.screenshotShortcut === 'string') {
-              next.screenshotShortcut = candidate.screenshotShortcut
-            }
-            if (
-              typeof candidate.maxAttachmentBytes === 'number' &&
-              Number.isFinite(candidate.maxAttachmentBytes) &&
-              candidate.maxAttachmentBytes >= 0
-            ) {
-              next.maxAttachmentBytes = Math.round(candidate.maxAttachmentBytes)
-            }
-            if (candidate.fileIngestMode !== undefined) {
-              next.fileIngestMode = normalizeFileIngestMode(candidate.fileIngestMode)
-            }
-            if (typeof candidate.aiEnabled === 'boolean') {
-              next.aiEnabled = candidate.aiEnabled
-            }
-            if (typeof candidate.contextMenuEnabled === 'boolean') {
-              next.contextMenuEnabled = candidate.contextMenuEnabled
-            }
-            if (Array.isArray(candidate.consentedCloudModels)) {
-              next.consentedCloudModels = Array.from(
-                new Set(
-                  candidate.consentedCloudModels
-                    .filter((m): m is string => typeof m === 'string')
-                    .map((m) => m.trim())
-                    .filter(Boolean)
-                )
-              )
-            }
-            this.config = next
-          }
+          raw = await readFile(this.deps.configPath, 'utf8')
         } catch (err: unknown) {
           if ((err as { code?: string })?.code !== 'ENOENT') {
-            // Keep safe defaults on corrupt config
+            console.warn('[KbConfig] 读取知识库配置失败，将使用默认配置:', err)
           }
+          this.initialized = true
+          return
+        }
+
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(raw)
+        } catch {
+          await this.quarantineCorruptConfig()
+          this.initialized = true
+          return
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          await this.quarantineCorruptConfig()
+          this.initialized = true
+          return
+        }
+
+        const candidate = parsed as Partial<KbConfig>
+        const next = this.getConfig()
+        let corrupted = false
+
+        if (typeof candidate.rootDir === 'string' && candidate.rootDir.trim()) {
+          next.rootDir = candidate.rootDir.trim()
+        } else if (candidate.rootDir !== undefined) {
+          corrupted = true
+        }
+
+        if (Array.isArray(candidate.spaces) && candidate.spaces.length > 0) {
+          try {
+            next.spaces = validateSpaces(candidate.spaces)
+          } catch (err) {
+            corrupted = true
+            const salvaged = sanitizeBackupSpaces(candidate.spaces)
+            if (salvaged.length > 0) {
+              next.spaces = salvaged
+            }
+            console.warn('[KbConfig] 部分空间配置无效，已保留可用项:', err)
+          }
+        } else if (candidate.spaces !== undefined) {
+          corrupted = true
+        }
+
+        if (Array.isArray(candidate.entryTypes) && candidate.entryTypes.length > 0) {
+          try {
+            next.entryTypes = validateEntryTypes(candidate.entryTypes)
+          } catch (err) {
+            corrupted = true
+            const salvaged = sanitizeBackupEntryTypes(candidate.entryTypes)
+            try {
+              if (salvaged.length > 0) next.entryTypes = validateEntryTypes(salvaged)
+            } catch {
+              // Keep the default types rather than losing the whole config.
+            }
+            console.warn('[KbConfig] 部分条目类型配置无效，已保留可用项:', err)
+          }
+        } else if (candidate.entryTypes !== undefined) {
+          corrupted = true
+        }
+
+        if (typeof candidate.clipboardShortcut === 'string') {
+          if (candidate.clipboardShortcut.length <= MAX_SHORTCUT_LENGTH) {
+            next.clipboardShortcut = candidate.clipboardShortcut
+          } else {
+            corrupted = true
+          }
+        }
+        if (typeof candidate.screenshotShortcut === 'string') {
+          if (candidate.screenshotShortcut.length <= MAX_SHORTCUT_LENGTH) {
+            next.screenshotShortcut = candidate.screenshotShortcut
+          } else {
+            corrupted = true
+          }
+        }
+        if (
+          typeof candidate.maxAttachmentBytes === 'number' &&
+          Number.isFinite(candidate.maxAttachmentBytes) &&
+          candidate.maxAttachmentBytes >= 0 &&
+          candidate.maxAttachmentBytes <= MAX_BACKUP_ATTACHMENT_BYTES
+        ) {
+          next.maxAttachmentBytes = Math.round(candidate.maxAttachmentBytes)
+        } else if (candidate.maxAttachmentBytes !== undefined) {
+          corrupted = true
+        }
+        if (candidate.fileIngestMode !== undefined) {
+          next.fileIngestMode = normalizeFileIngestMode(candidate.fileIngestMode)
+        }
+        if (typeof candidate.aiEnabled === 'boolean') {
+          next.aiEnabled = candidate.aiEnabled
+        }
+        if (typeof candidate.contextMenuEnabled === 'boolean') {
+          next.contextMenuEnabled = candidate.contextMenuEnabled
+        }
+        if (Array.isArray(candidate.consentedCloudModels)) {
+          next.consentedCloudModels = sanitizeConsentedCloudModels(candidate.consentedCloudModels)
+        }
+
+        this.config = next
+        if (corrupted) {
+          await this.quarantineCorruptConfig()
         }
         this.initialized = true
       })().finally(() => {
@@ -444,6 +498,16 @@ export class KbConfigStore {
       })
     }
     await this.initPromise
+  }
+
+  private async quarantineCorruptConfig(): Promise<void> {
+    try {
+      const backup = `${this.deps.configPath}.corrupt.${Date.now()}`
+      await rename(this.deps.configPath, backup)
+      console.warn(`[KbConfig] 配置文件损坏，已备份到 ${backup}`)
+    } catch {
+      // Best effort: a failed backup must not prevent the app from starting.
+    }
   }
 
   public getConfig(): KbConfig {

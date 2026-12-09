@@ -899,3 +899,30 @@ test('KbWorkerRuntime validates get-adjacent-chunks RPC pairs strictly', async (
     rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
 })
+
+test('KbIndexCoordinator never sends private documents to a remote embedder', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-private-remote-'))
+  const base = createTrackingEmbedder(16)
+  const embedder = { ...base, isRemote: true }
+  const coordinator = new KbIndexCoordinator({ rootDir, embedder, watchEnabled: false })
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    const normalBody = makeMd({ title: '公开笔记', space: '开发', summary: '公开内容' })
+    const privateBody = makeMd({ title: '私密笔记', space: '开发', summary: '私密内容' })
+      .replace('privacy: normal', 'privacy: private')
+      .replace('公开内容', '绝密令牌 SECRET_PRIVATE_TEXT')
+    writeFileSync(join(rootDir, '开发', 'normal.md'), normalBody, 'utf8')
+    writeFileSync(join(rootDir, '开发', 'private.md'), privateBody, 'utf8')
+
+    await coordinator.start({ backgroundScan: false })
+    await coordinator.waitForIdle()
+    const sent = embedder.docCalls.flat().join('\n')
+    assert.equal(sent.includes('SECRET_PRIVATE_TEXT'), false)
+    assert.equal(sent.includes('公开内容'), true)
+    const privateVectors = coordinator.getStore().loadVectorsForDocByPath('开发/private.md')
+    assert.equal(privateVectors.length, 0)
+  } finally {
+    await coordinator.stop().catch(() => {})
+    rmSync(rootDir, { recursive: true, force: true })
+  }
+})

@@ -27,7 +27,7 @@ export async function parseXlsxFile(filePath: string, preloadedBytes?: Buffer): 
       await validateZipArchive(filePath)
     }
   }
-  const wb = XLSX.read(buf, { type: 'buffer' })
+  const wb = XLSX.read(buf, { type: 'buffer', sheetRows: MAX_ROWS_PER_SHEET + 1 })
   const sections: string[] = []
 
   for (const name of wb.SheetNames) {
@@ -35,7 +35,16 @@ export async function parseXlsxFile(filePath: string, preloadedBytes?: Buffer): 
     if (!sheet) continue
     const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
     if (rows.length === 0) continue
-    const truncated = rows.length > MAX_ROWS_PER_SHEET
+    let totalRows = rows.length
+    const fullRef = (sheet as { '!fullref'?: string })['!fullref'] ?? sheet['!ref']
+    if (fullRef) {
+      try {
+        totalRows = XLSX.utils.decode_range(fullRef).e.r + 1
+      } catch {
+        // Fall back to materialized row count.
+      }
+    }
+    const truncated = totalRows > MAX_ROWS_PER_SHEET
     const slice = rows.slice(0, MAX_ROWS_PER_SHEET)
     const colCount = Math.max(...slice.map((r) => r.length), 1)
     const header = Array.from({ length: colCount }, (_, i) => escapeCell(slice[0]?.[i]) || `列${i + 1}`)
@@ -45,7 +54,7 @@ export async function parseXlsxFile(filePath: string, preloadedBytes?: Buffer): 
       .map((r) => `| ${Array.from({ length: colCount }, (_, i) => escapeCell(r[i])).join(' | ')} |`)
     const table = [`| ${header.join(' | ')} |`, `| ${sep.join(' | ')} |`, ...body].join('\n')
     sections.push(
-      `## 工作表：${name}\n${table}${truncated ? `\n\n> 注：共 ${rows.length} 行，仅展示前 ${MAX_ROWS_PER_SHEET} 行。` : ''}`
+      `## 工作表：${name}\n${table}${truncated ? `\n\n> 注：共 ${totalRows} 行，仅展示前 ${MAX_ROWS_PER_SHEET} 行。` : ''}`
     )
   }
 

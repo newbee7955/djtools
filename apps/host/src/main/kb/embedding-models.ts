@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, type Stats } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, rename, rm, statfs } from 'node:fs/promises'
 import { dirname, join, posix } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -299,6 +299,20 @@ export class EmbeddingModelManager {
 
   private async runDownload(signal: AbortSignal): Promise<void> {
     await mkdir(this.getModelDir(), { recursive: true })
+
+    const requiredBytes = this.assets.reduce((sum, asset) => sum + (asset.expectedBytes ?? 0), 0)
+    if (requiredBytes > 0) {
+      try {
+        const stats = await statfs(this.modelsBaseDir)
+        const freeBytes = Number(stats.bavail) * Number(stats.bsize)
+        if (Number.isFinite(freeBytes) && freeBytes > 0 && freeBytes < requiredBytes * 1.2) {
+          throw new Error(`磁盘空间不足：模型需要约 ${Math.ceil(requiredBytes / 1024 / 1024)}MB，可用 ${Math.floor(freeBytes / 1024 / 1024)}MB`)
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('磁盘空间不足')) throw err
+        // statfs may be unavailable on some filesystems; download will surface a write error if needed.
+      }
+    }
 
     const knownTotals = new Map<string, number>()
     const readyAssets = new Set<string>()

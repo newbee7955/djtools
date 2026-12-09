@@ -11,6 +11,7 @@ import type {
   KbSupersedeResult
 } from '../../shared/kb.ts'
 import type { AiChatMessage, AiChatRequest, AiChatResult } from '../ai/openai-compat.ts'
+import { AiClientError } from '../ai/openai-compat.ts'
 import {
   normalizeParsedFrontMatter,
   parseEntryMarkdown,
@@ -322,8 +323,10 @@ export async function assessKnowledgeRelations(
       })
       return parseRelationOutput(result.content, candidates)
     } catch (err: unknown) {
+      const retryable = err instanceof RelationParseError || (err instanceof AiClientError && err.retryable)
+      if (!retryable || attempt > 0) return []
       if (!(err instanceof RelationParseError)) {
-        return []
+        await new Promise((resolve) => setTimeout(resolve, 400))
       }
     }
   }
@@ -425,21 +428,28 @@ export async function applyRelationActions(
   }
 
   if (newRelatedToAdd.length > 0 || newSupersedesToAdd.length > 0) {
-    await updateEntryFrontMatterAtomic(rootDir, newRel, (fm) => {
-      let nextRelated = [...fm.related]
-      for (const rel of newRelatedToAdd) nextRelated = uniquePush(nextRelated, rel)
-      let nextSupersedes = [...fm.supersedes]
-      for (const sup of newSupersedesToAdd) nextSupersedes = uniquePush(nextSupersedes, sup)
-      return {
-        frontMatter: {
-          ...fm,
-          related: nextRelated,
-          supersedes: nextSupersedes,
-          updatedAt: now
+    try {
+      await updateEntryFrontMatterAtomic(rootDir, newRel, (fm) => {
+        let nextRelated = [...fm.related]
+        for (const rel of newRelatedToAdd) nextRelated = uniquePush(nextRelated, rel)
+        let nextSupersedes = [...fm.supersedes]
+        for (const sup of newSupersedesToAdd) nextSupersedes = uniquePush(nextSupersedes, sup)
+        return {
+          frontMatter: {
+            ...fm,
+            related: nextRelated,
+            supersedes: nextSupersedes,
+            updatedAt: now
+          }
         }
-      }
-    })
-    updatedSet.add(newRel)
+      })
+      updatedSet.add(newRel)
+    } catch (err) {
+      // Roll back target mutations so a half-applied relation can never leave
+      // a one-way superseded/related link behind.
+      await restoreRelationSnapshots(rootDir, snapshots).catch(() => {})
+      throw err
+    }
   }
 
   return {
@@ -502,6 +512,7 @@ export async function mergeIntoExistingEntry(
       .update('\0')
       .update(fm.source.sha256 || '')
       .digest('hex')
+    if (snapshot) snapshot.nextContentHash = nextHash
     return {
       frontMatter: {
         ...fm,
@@ -542,22 +553,44 @@ export async function markEntrySuperseded(
   await stat(newAbs)
 
   const now = new Date().toISOString()
-  await updateEntryFrontMatterAtomic(rootDir, oldRel, (fm) => ({
-    frontMatter: {
-      ...fm,
-      status: 'superseded',
-      supersededBy: newRel,
-      updatedAt: now
+  let previousOld: {
+    status: KbEntryStatus
+    supersededBy: string | null
+    updatedAt: string
+  } | null = null
+  await updateEntryFrontMatterAtomic(rootDir, oldRel, (fm) => {
+    previousOld = { status: fm.status, supersededBy: fm.supersededBy ?? null, updatedAt: fm.updatedAt }
+    return {
+      frontMatter: {
+        ...fm,
+        status: 'superseded',
+        supersededBy: newRel,
+        updatedAt: now
+      }
     }
-  }))
+  })
 
-  await updateEntryFrontMatterAtomic(rootDir, newRel, (fm) => ({
-    frontMatter: {
-      ...fm,
-      supersedes: uniquePush(fm.supersedes, oldRel),
-      updatedAt: now
+  try {
+    await updateEntryFrontMatterAtomic(rootDir, newRel, (fm) => ({
+      frontMatter: {
+        ...fm,
+        supersedes: uniquePush(fm.supersedes, oldRel),
+        updatedAt: now
+      }
+    }))
+  } catch (err) {
+    if (previousOld) {
+      await updateEntryFrontMatterAtomic(rootDir, oldRel, (fm) => ({
+        frontMatter: {
+          ...fm,
+          status: previousOld!.status,
+          supersededBy: previousOld!.supersededBy,
+          updatedAt: previousOld!.updatedAt
+        }
+      })).catch(() => {})
     }
-  }))
+    throw err
+  }
 
   return {
     oldPath: oldRel,
@@ -579,18 +612,26 @@ export async function restoreRelationSnapshots(
   for (const snap of snapshots) {
     try {
       const { normalizedRel } = validateEditableEntryPath(rootDir, snap.relativePath)
-      await updateEntryFrontMatterAtomic(rootDir, normalizedRel, (fm) => ({
-        frontMatter: {
-          ...fm,
-          status: snap.previousStatus,
-          supersededBy: snap.previousSupersededBy ?? null,
-          related: [...snap.previousRelated],
-          supersedes: [...snap.previousSupersedes],
-          updatedAt: snap.previousUpdatedAt,
-          ...(snap.previousContentHash !== undefined ? { contentHash: snap.previousContentHash } : {})
-        },
-        ...(snap.previousBody !== undefined ? { body: snap.previousBody } : {})
-      }))
+      await updateEntryFrontMatterAtomic(rootDir, normalizedRel, (fm) => {
+        const expectedHash = snap.nextContentHash ?? snap.previousContentHash
+        if (expectedHash && fm.contentHash && fm.contentHash !== expectedHash) {
+          // The user edited the entry after the recorded operation; never
+          // silently overwrite their newer body/front-matter.
+          return { frontMatter: fm }
+        }
+        return {
+          frontMatter: {
+            ...fm,
+            status: snap.previousStatus,
+            supersededBy: snap.previousSupersededBy ?? null,
+            related: [...snap.previousRelated],
+            supersedes: [...snap.previousSupersedes],
+            updatedAt: snap.previousUpdatedAt,
+            ...(snap.previousContentHash !== undefined ? { contentHash: snap.previousContentHash } : {})
+          },
+          ...(snap.previousBody !== undefined ? { body: snap.previousBody } : {})
+        }
+      })
       restoredPaths.push(normalizedRel)
     } catch {
       // Best-effort: skip missing/deleted/moved entries without failing the remaining undo steps

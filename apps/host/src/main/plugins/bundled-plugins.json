@@ -45,22 +45,23 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "publisher": "doujiao-official",
     "name": "知识库",
     "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步",
     "icon": "📚",
+    "changelog": "1.4.2：修复引用清洗破坏代码、私密内容进入远程嵌入、批量收录内存峰值、目录切换/卡片竞态、图片源文件同步与多轮问答交互问题。",
     "permissions": [
       {
         "capability": "knowledge.base"
       }
     ],
     "engines": {
-      "doujiao": ">=1.4.0",
+      "doujiao": ">=1.5.2",
       "pluginApi": "^1.0.0"
     },
-    "size": 92537,
-    "sha256": "a989ae22f1702c6bccc4f243825f38d7b0006e6d90f2abbc11afdd40d37c37f2"
+    "size": 93086,
+    "sha256": "42cddf51a66379caf3b61756980add042ac68ae7ffc4c3d85e02b5f2a4eedf95"
   },
   {
     "id": "lan-transfer",

@@ -55,7 +55,11 @@ export class CardWindowManager {
       if (!decision) return
       const idx = this.queue.findIndex((item) => item.payload.jobId === decision.jobId)
       if (idx === -1) return
-      const [matched] = this.queue.splice(idx, 1)
+      const matched = this.queue[idx]
+      // While AI is still running only cancellation is allowed; ignore a
+      // premature save/open/merge decision from a stale renderer.
+      if (matched.payload.processing && decision.action !== 'cancel') return
+      this.queue.splice(idx, 1)
       matched.resolve(decision)
       this.pushState()
       if (this.queue.length === 0) {
@@ -71,6 +75,18 @@ export class CardWindowManager {
       this.ensureWindow()
       this.pushState()
     })
+  }
+
+  /**
+   * Replace a queued card payload after AI classification completes.
+   * Returns false when the card was already canceled/closed.
+   */
+  public updateCard(payload: KbCardPayload): boolean {
+    const idx = this.queue.findIndex((item) => item.payload.jobId === payload.jobId)
+    if (idx === -1) return false
+    this.queue[idx] = { ...this.queue[idx], payload }
+    this.pushState()
+    return true
   }
 
   private resolvePreloadPath(): string {
@@ -134,13 +150,12 @@ export class CardWindowManager {
       if (this.win !== win) return
       this.win = null
       this.windowReady = false
-      const remaining = this.queue.splice(0)
-      for (const item of remaining) {
-        item.resolve({
-          jobId: item.payload.jobId,
-          action: resolveUnexpectedCloseAction(item.payload)
-        })
-      }
+      this.resolveRemaining('unexpected')
+    })
+    win.webContents.on('render-process-gone', () => {
+      if (this.win !== win) return
+      this.resolveRemaining('cancel')
+      this.closeWindow()
     })
     void win.loadFile(htmlPath).catch(() => {
       if (!win.isDestroyed()) {
@@ -168,11 +183,24 @@ export class CardWindowManager {
     }
   }
 
-  public dispose(): void {
+  private resolveRemaining(mode: 'cancel' | 'unexpected'): void {
     const remaining = this.queue.splice(0)
     for (const item of remaining) {
-      item.resolve({ jobId: item.payload.jobId, action: 'cancel' })
+      item.resolve({
+        jobId: item.payload.jobId,
+        action: mode === 'cancel' ? 'cancel' : resolveUnexpectedCloseAction(item.payload)
+      })
     }
+  }
+
+  /** Cancel every pending confirmation, e.g. when the knowledge-base root changes. */
+  public cancelAll(): void {
+    this.resolveRemaining('cancel')
+    this.closeWindow()
+  }
+
+  public dispose(): void {
+    this.cancelAll()
     if (this.ipcRegistered) {
       ipcMain.removeHandler('kb:card:ready')
       ipcMain.removeHandler('kb:card:decide')
@@ -211,6 +239,7 @@ function buildCardHtml(): string {
   .file-mode-row { display: flex; align-items: center; margin-bottom: 6px; font-size: 11px; color: #cbd5e1; }
   .file-mode-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; }
   .summary { color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; font-size: 11px; }
+  .summary-processing { color: #fbbf24; white-space: normal; }
   .actions { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .cd { color: #94a3b8; font-size: 11px; }
   .btn-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
@@ -318,6 +347,7 @@ function buildCardHtml(): string {
     const validTypeSet = new Set(entryTypeOptions.map((t) => t.id));
     const initType = validTypeSet.has(c.type) ? c.type : (validTypeSet.has('knowledge') ? 'knowledge' : entryTypeOptions[0].id);
     const isFileSource = c.sourceType === 'file';
+    const isProcessing = c.processing === true;
     const hasSuggestedType = Boolean(
       c.suggestedNewType &&
       typeof c.suggestedNewType.id === 'string' &&
@@ -497,15 +527,24 @@ function buildCardHtml(): string {
       el.appendChild(suggestBox);
     }
 
-    const summaryText = c.summaryFirstLine
-      || (c.aiStatus === 'pending'
-        ? '待补做 AI 归类（已暂存收件箱）'
-        : (c.aiStatus === 'skipped' && c.aiReason ? '已跳过云端 AI：' + c.aiReason : ''));
+    const summaryText = isProcessing
+      ? (c.aiReason || 'AI 正在整理条目…')
+      : c.summaryFirstLine
+        || (c.aiStatus === 'pending'
+          ? '待补做 AI 归类（已暂存收件箱）'
+          : (c.aiStatus === 'skipped' && c.aiReason ? '已跳过云端 AI：' + c.aiReason : ''));
     if (summaryText) {
       const summaryEl = document.createElement('div');
-      summaryEl.className = 'summary';
+      summaryEl.className = isProcessing ? 'summary summary-processing' : 'summary';
       summaryEl.textContent = summaryText;
       el.appendChild(summaryEl);
+    }
+
+    if (isProcessing) {
+      for (const input of [titleIn, spaceSel, catIn, typeSel, privSel, tagsIn]) {
+        input.disabled = true;
+      }
+      if (adoptChk) adoptChk.disabled = true;
     }
 
     if (isFileSource) {
@@ -517,6 +556,7 @@ function buildCardHtml(): string {
       chk.type = 'checkbox';
       chk.className = 'file-copy-chk';
       chk.checked = state.fileIngestMode === 'copy';
+      chk.disabled = isProcessing;
       chk.onchange = () => {
         state.fileIngestMode = chk.checked ? 'copy' : 'link';
       };
@@ -618,8 +658,14 @@ function buildCardHtml(): string {
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'save save-btn';
-    saveBtn.textContent = '保存';
+    saveBtn.textContent = isProcessing ? 'AI 整理中' : '保存';
+    saveBtn.disabled = isProcessing;
     saveBtn.onclick = () => decide('save');
+
+    if (isProcessing) {
+      if (openBtn) openBtn.disabled = true;
+      if (mergeBtn) mergeBtn.disabled = true;
+    }
 
     btnGroup.appendChild(cancelBtn);
     btnGroup.appendChild(saveBtn);
@@ -634,11 +680,13 @@ function buildCardHtml(): string {
     const hasSensitiveWarning = Array.isArray(c.sensitiveWarning) && c.sensitiveWarning.length > 0;
     const isPrivateCard = c.privacy === 'private';
     const pauseAuto = Boolean(
-      c.duplicateOf || hasDuplicateRelation || hasConsequentialRelation || hasSensitiveWarning || isPrivateCard
+      isProcessing || c.duplicateOf || hasDuplicateRelation || hasConsequentialRelation || hasSensitiveWarning || isPrivateCard
     );
     const isPaused = () => hovered.has(c.jobId) || focused.has(c.jobId);
     const updateCdLabel = () => {
-      if (pauseAuto) {
+      if (isProcessing) {
+        cdEl.textContent = 'AI 整理中…';
+      } else if (pauseAuto) {
         cdEl.textContent = '等待确认';
       } else if (isPaused()) {
         cdEl.textContent = '已暂停';
@@ -710,9 +758,17 @@ function buildCardHtml(): string {
     }
 
     cards.forEach((c, index) => {
+      const signature = JSON.stringify(c);
       let entry = cardNodes.get(c.jobId);
+      if (entry && entry.signature !== signature) {
+        entry.cleanup();
+        entry.el.remove();
+        cardNodes.delete(c.jobId);
+        entry = undefined;
+      }
       if (!entry) {
         entry = createCardNode(c);
+        entry.signature = signature;
         cardNodes.set(c.jobId, entry);
       }
       if (cardsEl.children[index] !== entry.el) {

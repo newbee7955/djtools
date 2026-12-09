@@ -8,6 +8,8 @@ const DEFAULT_BATCH_SIZE = 32
 export interface EmbedderLike {
   readonly modelId: string
   readonly dims: number
+  /** True when embedding is performed by a remote provider. */
+  readonly isRemote?: boolean
   syncDims?(dims: number): void
   embedDocuments(texts: string[]): Promise<Float32Array[]>
   embedQuery(query: string): Promise<Float32Array>
@@ -55,6 +57,7 @@ async function defaultPipelineFactory(modelsBaseDir: string, modelId: string): P
 export class LocalBgeEmbedder implements EmbedderLike {
   readonly modelId = BGE_MODEL_ID
   readonly dims = BGE_DIMS
+  readonly isRemote = false
 
   private readonly modelsBaseDir: string
   private readonly idleUnloadMs: number

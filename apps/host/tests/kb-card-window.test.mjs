@@ -183,8 +183,11 @@ test('card-logic validates merge-existing, mergeTargetPath, fileIngestMode overr
     resolveUnexpectedCloseAction({
       relations: [{ targetPath: '开发/a.md', targetTitle: 'A', relation: 'update', reason: '更新' }]
     }),
-    'save'
+    'cancel'
   )
+  assert.equal(resolveUnexpectedCloseAction({ privacy: 'private' }), 'cancel')
+  assert.equal(resolveUnexpectedCloseAction({ sensitiveWarning: ['疑似 API Key'] }), 'cancel')
+  assert.equal(resolveUnexpectedCloseAction({ privacy: 'normal' }), 'save')
 })
 
 test('card-window renders relation badges, pauses on duplicate relation, supports merge-existing button and fileIngestMode toggle', () => {

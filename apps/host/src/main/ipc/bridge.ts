@@ -1250,9 +1250,9 @@ export function registerPluginIpcBridge(): void {
     return KbService.getInstance().getTopicEvolution(relativePath)
   })
 
-  handle('plugin:kb:list-source-statuses', async () => {
+  handle('plugin:kb:list-source-statuses', async (_event, force?: boolean) => {
     const { KbService } = await import('../kb/kb-service')
-    return KbService.getInstance().listSourceStatuses()
+    return KbService.getInstance().listSourceStatuses(force === true)
   })
 
   handle('plugin:kb:sync-source', async (_event, relativePath: string, options) => {

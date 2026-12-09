@@ -118,6 +118,8 @@ export interface VectorMemoryCache {
   matrix: Int8Array
   dims: number
   count: number
+  /** Allocated row capacity; may exceed count for amortized appends. */
+  capacity?: number
 }
 
 /** Summary counts for the current SQLite index. */
@@ -692,6 +694,22 @@ export class KbIndexStore {
     })
   }
 
+  /** Delete all stored vectors for a document while keeping its chunks/FTS rows. */
+  public clearVectorsForDocument(docPath: string): number {
+    const db = this.requireDb()
+    return this.runInTransaction(() => {
+      const res = db
+        .prepare(
+          `DELETE FROM vectors
+           WHERE chunk_id IN (
+             SELECT c.id FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE d.path = ?
+           )`
+        )
+        .run(docPath)
+      return Number(res.changes)
+    })
+  }
+
   /** Delete a document by path, cascading to its chunks, FTS5 entries, and vectors. */
   public deleteDocument(docPath: string): boolean {
     const db = this.requireDb()
@@ -722,19 +740,20 @@ export class KbIndexStore {
         scales: new Float32Array(0),
         matrix: new Int8Array(0),
         dims: metaDims,
-        count: 0
+        count: 0,
+        capacity: 0
       }
     }
 
     const dims = metaDims > 0 ? metaDims : rows[0].data.byteLength
-    const total = rows.length
-    const chunkIds = new Int32Array(total)
-    const docIds = new Int32Array(total)
-    const scales = new Float32Array(total)
-    const matrix = new Int8Array(total * dims)
+    const capacity = rows.length
+    const chunkIds = new Int32Array(capacity)
+    const docIds = new Int32Array(capacity)
+    const scales = new Float32Array(capacity)
+    const matrix = new Int8Array(capacity * dims)
 
     let written = 0
-    for (let i = 0; i < total; i += 1) {
+    for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]
       const blob = row.data
       if (!blob || blob.byteLength !== dims) continue
@@ -745,17 +764,17 @@ export class KbIndexStore {
       written += 1
     }
 
-    if (written === total) {
-      return { chunkIds, docIds, scales, matrix, dims, count: written }
-    }
+    return { chunkIds, docIds, scales, matrix, dims, count: written, capacity }
+  }
 
-    return {
-      chunkIds: chunkIds.slice(0, written),
-      docIds: docIds.slice(0, written),
-      scales: scales.slice(0, written),
-      matrix: matrix.slice(0, written * dims),
-      dims,
-      count: written
+  /** Compact FTS segments and let SQLite update its query planner statistics. */
+  public optimize(): void {
+    const db = this.requireDb()
+    try {
+      db.exec('PRAGMA optimize;')
+      db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize');")
+    } catch {
+      // Optimization is best-effort; never fail indexing because of it.
     }
   }
 

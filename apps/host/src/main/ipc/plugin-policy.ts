@@ -241,8 +241,9 @@ shape('disk-cleaner', {
 })
 shape('kb', {
   'ingest-text ingest-image ingest-file search update-config ask summarize-search promote-summary-chat ingest-directory-batch rename-category rename-tag': 'o',
-  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats list-source-statuses preview-source-remap select-directory-ingest get-taxonomy':
+  'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats preview-source-remap select-directory-ingest get-taxonomy':
     '',
+  'list-source-statuses': 'b?',
   'list-jobs': 'n?',
   'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file scan-directory-ingest': 's',
   'open-entry': 's s?',

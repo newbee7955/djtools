@@ -84,9 +84,15 @@ function parseTimestampMs(raw: string | null | undefined): number | null {
 function extractDateDay(timestamp: string, timestampMs: number): string {
   const trimmed = timestamp.trim()
   if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    // Date-only front-matter values are calendar dates and should be kept as-is.
+    if (trimmed.length <= 10) return trimmed.slice(0, 10)
+  }
+  const date = new Date(timestampMs)
+  if (!Number.isFinite(date.getTime())) {
     return trimmed.slice(0, 10)
   }
-  return new Date(timestampMs).toISOString().slice(0, 10)
+  // Timeline days are user-facing; group by local calendar day, not UTC.
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
 function matchesDateBound(

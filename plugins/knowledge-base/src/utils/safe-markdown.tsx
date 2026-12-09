@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { KbChatCitation } from '@doujiao/plugin-sdk'
 
 export interface SafeMarkdownProps {
@@ -343,6 +343,11 @@ function renderBlocks(
 
 export function SafeMarkdown({ content, citations, onCitationClick, className }: SafeMarkdownProps) {
   const [pendingUrl, setPendingUrl] = useState<string | null>(null)
+  const onCitationClickRef = useRef(onCitationClick)
+
+  useEffect(() => {
+    onCitationClickRef.current = onCitationClick
+  }, [onCitationClick])
 
   const citationMap = useMemo(() => {
     const map = new Map<number, KbChatCitation>()
@@ -368,10 +373,10 @@ export function SafeMarkdown({ content, citations, onCitationClick, className }:
   const rendered = useMemo(() => {
     return renderBlocks(content, {
       citationMap,
-      onCitationClick,
+      onCitationClick: (citation) => onCitationClickRef.current?.(citation),
       onExternalLinkClick: (url) => setPendingUrl(url)
     })
-  }, [content, citationMap, onCitationClick])
+  }, [content, citationMap])
 
   const handleConfirmOpenUrl = () => {
     if (!pendingUrl) return

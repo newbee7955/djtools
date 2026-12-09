@@ -233,6 +233,8 @@ export async function executeKbMcpRead(
 
   // Strip any links pointing to private entries so private paths are never disclosed
   const sanitizedFrontMatter: KbFrontMatter = { ...frontMatter }
+  const { path: _localSourcePath, ...safeSource } = sanitizedFrontMatter.source
+  sanitizedFrontMatter.source = safeSource
   if (sanitizedFrontMatter.supersededBy) {
     if (await isPrivateLinkedEntryOnDisk(rootDir, sanitizedFrontMatter.supersededBy)) {
       sanitizedFrontMatter.supersededBy = null
