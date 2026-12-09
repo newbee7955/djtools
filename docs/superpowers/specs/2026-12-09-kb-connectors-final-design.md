@@ -2,7 +2,7 @@
 
 - 日期：2026-12-09
 - 宿主仓库：`D:\wjh\project\doujiao`
-- 输入方案：初版设计（git `0fbca3b`，下称 M）、`2026-12-09-kb-connectors-design.md`（下称 A）、`2026-12-09-kb-connectors-design2.md`（下称 B）；本文为三方合并后的最终设计，后续以本文为准
+- 背景：本文为三份候选设计合并后的最终方案（初版设计存于 git `0fbca3b`），后续以本文为准
 - 范围：从本地部署（Server / Data Center 8.x+）的 Confluence 与 Jira 只读拉取文档入库、按空间/项目批量导入、单页粘贴导入、增量同步与删除检测；不修改源站任何数据
 
 ---
