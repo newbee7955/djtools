@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.4/djtools-Setup-1.5.4.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.5/djtools-Setup-1.5.5.exe"
   ],
-  "version": "1.5.4",
+  "version": "1.5.5",
   "releaseDate": "2026-12-09",
   "productName": "豆角工具箱",
-  "changelog": "1. C盘清理插件正式发布（v1.0.0）：离线扫描C盘缓存与大文件，风险分级清理、按需UAC系统清理、可回滚目录联接迁移；发布前完成一轮安全加固（官方发布者安装校验、路径保护与防跟随联接、提权递归删除与超时、IPC深层参数校验等）。\n2. 知识库合并更新：确认卡片即时呈现、重复收录合并、根目录切换在途保护与墓碑清理等稳定性修复。\n3. 插件市场新增「C盘清理」，可在应用内直接安装使用。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.4/djtools-Setup-1.5.4.exe",
-  "size": 207032404,
-  "sha256": "9d43796b8b873a04932a2e137de3d7686b792f954ae053d8f56309bf88ac89f7",
-  "signature": "yZ0+7CMvhCmIN437yotRtBgSWDHEc910vrxuCeThSXjIAc3pEtwfMaPBkGK9wADH0/uRX46wcPfmG2QxKkqRDA=="
+  "changelog": "1. 知识库新增 Confluence/Jira 本地连接器：只读拉取（按空间、项目或页面 ID 子树同步），同步前差异预览确认，图片归档与用户改动保护，条目默认私密不发送云端 AI；内置知识库插件更新至 1.5.1。\n2. 连接器支持内网 http 域名地址，界面给出明文传输警告。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.5/djtools-Setup-1.5.5.exe",
+  "size": 207068590,
+  "sha256": "53b2a85b96b0086cc022a620360a18d3ebe28a5a6150ead9d40096fae453c4b2",
+  "signature": "GuH1JNAlNeD8r0rgLYKhlBD6htgIs7q7ZeRXJF3fhc0VlGXteICxW+aSB9MScCWIuCWPn7qHEoBfKq3oRnAmBg=="
 }
