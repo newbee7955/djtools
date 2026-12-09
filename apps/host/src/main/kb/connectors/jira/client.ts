@@ -14,6 +14,7 @@ export interface JiraAttachmentData {
 export interface JiraIssueData {
   externalId: string
   issueKey: string
+  projectKey?: string
   summary: string
   issueType?: string
   status?: string
@@ -105,6 +106,7 @@ export class KbJiraClient {
     return {
       externalId: String(raw.id ?? ''),
       issueKey,
+      projectKey: asRecord(fields.project).key ? String(asRecord(fields.project).key) : undefined,
       summary: String(fields.summary ?? '').trim(),
       issueType: asRecord(fields.issuetype).name ? String(asRecord(fields.issuetype).name) : undefined,
       status: asRecord(fields.status).name ? String(asRecord(fields.status).name) : undefined,
