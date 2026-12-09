@@ -1,6 +1,6 @@
 {
   "name": "@doujiao/plugin-knowledge-base",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "scripts": {
