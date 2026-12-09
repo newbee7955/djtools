@@ -87,7 +87,7 @@ const PRIORITY_RANK: Record<KbTaskPriority, number> = {
 }
 
 const DEFAULT_DEBOUNCE_MS = 2000
-const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp'])
+const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp', 'confluence', 'jira'])
 const VALID_AI_STATUSES = new Set<KbAiStatus>(['done', 'pending', 'skipped'])
 
 function sha256Hex(text: string): string {

@@ -69,6 +69,25 @@ function formatTextField(value: string | string[] | undefined, fallback = '无')
   return text || fallback
 }
 
+function cleanRemoteRef(remote: KbSourceMeta['remote']): KbSourceMeta['remote'] {
+  if (!remote) return undefined
+  const connectorId = String(remote.connectorId ?? '').trim()
+  const externalId = String(remote.externalId ?? '').trim()
+  if (!connectorId || !externalId) return undefined
+  if (remote.provider !== 'confluence' && remote.provider !== 'jira') return undefined
+  const cleaned: NonNullable<KbSourceMeta['remote']> = {
+    connectorId: connectorId.slice(0, 128),
+    provider: remote.provider,
+    externalId: externalId.slice(0, 128)
+  }
+  const optional = ['externalKey', 'version', 'updatedAt', 'url', 'rawSha256', 'deletedAt', 'detachedAt'] as const
+  for (const key of optional) {
+    const value = remote[key]
+    if (typeof value === 'string' && value.trim()) cleaned[key] = value.trim().slice(0, 2048)
+  }
+  return cleaned
+}
+
 function cleanSourceMeta(source: KbSourceMeta): KbSourceMeta {
   const cleaned: KbSourceMeta = {
     type: source.type,
@@ -79,6 +98,8 @@ function cleanSourceMeta(source: KbSourceMeta): KbSourceMeta {
   if (source.size !== undefined) cleaned.size = source.size
   if (source.mtime !== undefined) cleaned.mtime = source.mtime
   if (source.mode !== undefined) cleaned.mode = source.mode
+  const remote = cleanRemoteRef(source.remote)
+  if (remote) cleaned.remote = remote
   return cleaned
 }
 
@@ -138,7 +159,9 @@ export function normalizeParsedFrontMatter(raw: Record<string, unknown>): KbFron
     rawSource.type === 'screenshot' ||
     rawSource.type === 'clipboard' ||
     rawSource.type === 'file' ||
-    rawSource.type === 'mcp'
+    rawSource.type === 'mcp' ||
+    rawSource.type === 'confluence' ||
+    rawSource.type === 'jira'
       ? rawSource.type
       : 'file'
   const source: KbSourceMeta = {
@@ -150,6 +173,37 @@ export function normalizeParsedFrontMatter(raw: Record<string, unknown>): KbFron
   if (typeof rawSource.size === 'number' && Number.isFinite(rawSource.size)) source.size = rawSource.size
   if (typeof rawSource.mtime === 'number' && Number.isFinite(rawSource.mtime)) source.mtime = Math.round(rawSource.mtime)
   if (rawSource.mode === 'link' || rawSource.mode === 'copy') source.mode = rawSource.mode
+
+  const rawRemote =
+    rawSource.remote && typeof rawSource.remote === 'object' && !Array.isArray(rawSource.remote)
+      ? (rawSource.remote as Record<string, unknown>)
+      : null
+  if (rawRemote) {
+    const connectorId = typeof rawRemote.connectorId === 'string' ? rawRemote.connectorId.trim() : ''
+    const externalIdRaw = rawRemote.externalId
+    const externalId =
+      typeof externalIdRaw === 'string' || typeof externalIdRaw === 'number' ? String(externalIdRaw).trim() : ''
+    const providerRaw = rawRemote.provider
+    const provider: KbSourceMeta['remote'] extends { provider: infer P } ? P : never =
+      providerRaw === 'confluence' || providerRaw === 'jira'
+        ? providerRaw
+        : sourceType === 'confluence' || sourceType === 'jira'
+          ? sourceType
+          : (undefined as never)
+    if (connectorId && externalId && provider) {
+      const remote: NonNullable<KbSourceMeta['remote']> = {
+        connectorId: connectorId.slice(0, 128),
+        provider,
+        externalId: externalId.slice(0, 128)
+      }
+      const optional = ['externalKey', 'version', 'updatedAt', 'url', 'rawSha256', 'deletedAt', 'detachedAt'] as const
+      for (const key of optional) {
+        const value = rawRemote[key]
+        if (typeof value === 'string' && value.trim()) remote[key] = value.trim().slice(0, 2048)
+      }
+      source.remote = remote
+    }
+  }
 
   const rawAi =
     raw.ai && typeof raw.ai === 'object' && !Array.isArray(raw.ai)

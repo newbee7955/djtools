@@ -1113,8 +1113,22 @@ export interface KbSuggestedEntryType {
 export type KbPrivacy = 'normal' | 'private';
 export type KbEntryStatus = 'active' | 'superseded';
 export type KbAiStatus = 'done' | 'pending' | 'skipped';
-export type KbSourceType = 'screenshot' | 'clipboard' | 'file' | 'mcp';
+export type KbSourceType = 'screenshot' | 'clipboard' | 'file' | 'mcp' | 'confluence' | 'jira';
 export type KbFileIngestMode = 'link' | 'copy';
+export type KbConnectorProvider = 'confluence' | 'jira';
+
+export interface KbRemoteSourceRef {
+  connectorId: string;
+  provider: KbConnectorProvider;
+  externalId: string;
+  externalKey?: string;
+  version?: string;
+  updatedAt?: string;
+  url?: string;
+  rawSha256?: string;
+  deletedAt?: string;
+  detachedAt?: string;
+}
 
 export interface KbSpaceConfig {
   name: string;
@@ -1129,6 +1143,7 @@ export interface KbSourceMeta {
   mtime?: number;
   mode?: KbFileIngestMode;
   sha256: string;
+  remote?: KbRemoteSourceRef;
 }
 
 export interface KbAiMeta {
@@ -1808,6 +1823,116 @@ export interface KbIngestResult {
   writtenPath?: string;
 }
 
+export interface KbConnectorScope {
+  spaceKeys?: string[];
+  projectKeys?: string[];
+  labels?: string[];
+  extraCql?: string;
+  extraJql?: string;
+}
+
+export interface KbConnectorTarget {
+  space: string;
+  category?: string;
+  entryType: KbEntryType;
+  privacy: KbPrivacy;
+  mirrorPageTree?: boolean;
+}
+
+export interface KbConnectorSyncSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+  includeComments: boolean;
+  reprocessAiOnSync: boolean;
+  directConnection: boolean;
+  allowSelfSignedCert: boolean;
+  maxItems: number;
+  requestIntervalMs: number;
+}
+
+export interface KbConnectorInput {
+  id?: string;
+  provider: KbConnectorProvider;
+  label: string;
+  baseUrl: string;
+  auth: { mode: 'pat' | 'basic'; username?: string; secret?: string };
+  scope: KbConnectorScope;
+  target: KbConnectorTarget;
+  sync: KbConnectorSyncSettings;
+}
+
+export interface KbConnectorView {
+  id: string;
+  provider: KbConnectorProvider;
+  label: string;
+  baseUrl: string;
+  auth: { mode: 'pat' | 'basic'; username?: string; hasSecret: boolean; maskedSecret?: string };
+  scope: KbConnectorScope;
+  target: KbConnectorTarget;
+  sync: KbConnectorSyncSettings;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type KbConnectorStatus = 'ok' | 'syncing' | 'auth-failed' | 'unreachable' | 'paused' | 'error';
+
+export interface KbConnectorSyncResultSummary {
+  startedAt: string;
+  finishedAt: string;
+  created: number;
+  updated: number;
+  unchanged: number;
+  missing: number;
+  failed: number;
+  errors: Array<{ externalId?: string; message: string }>;
+}
+
+export interface KbConnectorSyncState {
+  connectorId: string;
+  cursor?: string;
+  lastFullReconcileAt?: string;
+  status: KbConnectorStatus;
+  lastResult?: KbConnectorSyncResultSummary;
+}
+
+export interface KbConnectorProgressEvent {
+  connectorId: string;
+  phase: 'listing' | 'fetching' | 'writing' | 'reconciling' | 'done' | 'error';
+  processed: number;
+  total: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  missing: number;
+  failed: number;
+  message?: string;
+}
+
+export interface KbConnectorTestResult {
+  ok: boolean;
+  serverVersion?: string;
+  user?: string;
+  error?: string;
+}
+
+export interface KbConnectorRemoteItem {
+  key: string;
+  name: string;
+}
+
+export interface KbConnectorPreviewItem {
+  externalId: string;
+  title: string;
+  updatedAt?: string;
+  version?: string;
+  existingPath?: string;
+}
+
+export interface KbConnectorPreviewResult {
+  items: KbConnectorPreviewItem[];
+  truncated: boolean;
+}
+
 export interface KbPluginApi {
   ingestText(request: {
     text: string;
@@ -1865,6 +1990,23 @@ export interface KbPluginApi {
   getTaxonomy(): Promise<KbTaxonomyResponse>;
   renameCategory(request: KbRenameCategoryRequest): Promise<KbCategoryOrganizeResult>;
   renameTag(request: KbRenameTagRequest): Promise<KbTagOrganizeResult>;
+  connectors: {
+    list(): Promise<KbConnectorView[]>;
+    save(input: KbConnectorInput): Promise<KbConnectorView>;
+    remove(id: string): Promise<boolean>;
+    test(input: KbConnectorInput): Promise<KbConnectorTestResult>;
+    remoteSpaces(ref: { connectorId: string } | { draft: KbConnectorInput }): Promise<KbConnectorRemoteItem[]>;
+    remoteProjects(ref: { connectorId: string } | { draft: KbConnectorInput }): Promise<KbConnectorRemoteItem[]>;
+    importPreview(connectorId: string): Promise<KbConnectorPreviewResult>;
+    importSelected(connectorId: string, externalIds: string[]): Promise<KbConnectorSyncResultSummary>;
+    importUrl(connectorId: string, urlOrKey: string): Promise<{ jobId: string }>;
+    syncNow(id: string): Promise<{ started: boolean }>;
+    syncEntry(relativePath: string): Promise<KbSourceSyncResult>;
+    cancel(id: string): Promise<boolean>;
+    status(id?: string): Promise<KbConnectorSyncState[]>;
+    fullReconcile(id: string): Promise<{ started: boolean }>;
+    onProgress(callback: (event: KbConnectorProgressEvent) => void): () => void;
+  };
   onProgress(callback: (event: KbProgressEvent) => void): () => void;
 }
 

@@ -1296,7 +1296,12 @@ export class KbIngestPipeline {
         ? (frontMatter.source as Partial<KbSourceMeta>)
         : {}
     const sourceType: KbSourceType =
-      rawSource.type === 'screenshot' || rawSource.type === 'clipboard' || rawSource.type === 'file' || rawSource.type === 'mcp'
+      rawSource.type === 'screenshot' ||
+      rawSource.type === 'clipboard' ||
+      rawSource.type === 'file' ||
+      rawSource.type === 'mcp' ||
+      rawSource.type === 'confluence' ||
+      rawSource.type === 'jira'
         ? rawSource.type
         : 'file'
     const sourceName = typeof rawSource.name === 'string' ? rawSource.name : undefined

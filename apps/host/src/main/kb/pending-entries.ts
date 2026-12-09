@@ -14,7 +14,7 @@ import { parseEntryMarkdown } from './entry-writer.ts'
 
 const MAX_PENDING_ENTRIES = 500
 const MAX_PENDING_FILE_BYTES = 2 * 1024 * 1024
-const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp'])
+const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp', 'confluence', 'jira'])
 const VALID_AI_STATUSES = new Set<KbAiStatus>(['done', 'pending', 'skipped'])
 
 function buildPendingSnippet(body: string): string {
