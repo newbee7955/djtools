@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { scanDriveDirectory, measurePathSize } from '../src/main/services/disk-cleaner/scanner-core.ts'
+import { scanDriveDirectory, measurePathSize, scanRulesPhase } from '../src/main/services/disk-cleaner/scanner-core.ts'
 import { runScanInWorker } from '../src/main/services/disk-cleaner/scanner-worker.ts'
 
 test('scanDriveDirectory finds Top N large files, aggregates directory tree, skips junctions and OneDrive', async () => {
@@ -94,6 +94,66 @@ test('scanDriveDirectory supports AbortSignal cancellation', async () => {
   }
 })
 
+test('scanRulesPhase does not measure protected/guide rule paths (sizes stay 0, paths still matched)', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dj-scan-phase1-'))
+  try {
+    await writeFile(join(base, 'huge.bin'), Buffer.alloc(8192))
+    const rules = [
+      {
+        id: 'test.protected',
+        name: '受保护项',
+        category: 'system',
+        paths: [base],
+        risk: 'protected',
+        clean: { kind: 'contents' },
+        reason: '受保护测试规则',
+      },
+      {
+        id: 'test.guide',
+        name: '指引项',
+        category: 'system',
+        paths: [base],
+        risk: 'migrate',
+        clean: { kind: 'guide', steps: ['请按指引处理'] },
+        reason: '指引型测试规则',
+      },
+      {
+        id: 'test.safe',
+        name: '安全项',
+        category: 'system',
+        paths: [base],
+        risk: 'safe',
+        clean: { kind: 'contents' },
+        reason: '安全测试规则',
+      },
+    ]
+    const { hits, matchedPathToRule } = await scanRulesPhase({ rules, env: {}, runningProcesses: new Set() })
+    const byId = new Map(hits.map((h) => [h.id, h]))
+    assert.equal(byId.get('test.protected')?.sizeBytes, 0)
+    assert.equal(byId.get('test.protected')?.fileCount, 0)
+    assert.equal(byId.get('test.guide')?.sizeBytes, 0)
+    assert.equal(byId.get('test.safe')?.sizeBytes, 8192)
+    // matchedPathToRule 仍须登记，供大文件归类使用
+    assert.ok(matchedPathToRule.size >= 1)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('ARCHIVE_EXTS stays in sync between scanner-core, worker script and advisor', async () => {
+  const coreSrc = await readFile(new URL('../src/main/services/disk-cleaner/scanner-core.ts', import.meta.url), 'utf8')
+  const workerSrc = await readFile(new URL('../src/main/services/disk-cleaner/scanner-worker.ts', import.meta.url), 'utf8')
+  const advisorSrc = await readFile(new URL('../src/main/services/disk-cleaner/advisor.ts', import.meta.url), 'utf8')
+  const extract = (src) => {
+    const m = /ARCHIVE_EXTS\s*=\s*new Set\(\[([^\]]+)\]\)/.exec(src)
+    assert.ok(m, 'ARCHIVE_EXTS definition not found')
+    return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]).sort()
+  }
+  const expected = extract(coreSrc)
+  assert.deepEqual(extract(workerSrc), expected)
+  assert.deepEqual(extract(advisorSrc), expected)
+})
+
 test('runScanInWorker executes scan off the main thread and returns same Top N + tree', async () => {
   const base = await mkdtemp(join(tmpdir(), 'dj-scan-worker-'))
   try {
@@ -121,6 +181,33 @@ test('runScanInWorker executes scan off the main thread and returns same Top N +
     assert.equal(res.largeFiles[0].sizeBytes, 5000)
     assert.equal(res.dirTree[0]?.name, 'Data')
     assert.equal(res.dirTree[0]?.sizeBytes, 5020)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('runScanInWorker cancel() terminates a long scan and resolves as cancelled', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dj-scan-cancel-'))
+  try {
+    // 足够大的目录树让 worker 扫描耗时超过 cancel 的 300ms 优雅等待窗口
+    for (let d = 0; d < 120; d++) {
+      const dir = join(base, `dir-${d}`)
+      await mkdir(dir, { recursive: true })
+      for (let f = 0; f < 20; f++) {
+        await writeFile(join(dir, `f-${f}.bin`), Buffer.alloc(2048))
+      }
+    }
+    const handle = runScanInWorker({
+      rootDir: base,
+      minFileBytes: 1024,
+      maxLargeFiles: 10,
+      maxTreeDepth: 2,
+      skipRoots: [],
+      progressIntervalMs: 50,
+    })
+    await handle.cancel()
+    const res = await handle.promise
+    assert.equal(res.cancelled, true)
   } finally {
     await rm(base, { recursive: true, force: true })
   }

@@ -497,7 +497,9 @@ export const CLEAN_RULES: CleanRule[] = [
     id: 'dev.jetbrains.old-configs',
     name: 'JetBrains 历史旧版本目录',
     category: 'dev',
-    paths: ['%LOCALAPPDATA%\\JetBrains\\*'],
+    // specialDetector 规则的删除目标只能来自探测器结果：paths 故意置空，
+    // 防止扫描无命中时消费端兜底展开原始路径误删全部版本目录
+    paths: [],
     risk: 'caution',
     clean: { kind: 'contents' },
     lockedBy: ['idea64.exe', 'webstorm64.exe', 'pycharm64.exe', 'goland64.exe', 'rider64.exe'],
@@ -508,7 +510,8 @@ export const CLEAN_RULES: CleanRule[] = [
     id: 'dev.idle-node-modules',
     name: '闲置项目 node_modules（90 天未修改）',
     category: 'dev',
-    paths: ['%USERPROFILE%'],
+    // 同上：目标只能来自闲置探测器结果，绝不回退展开 %USERPROFILE%
+    paths: [],
     risk: 'caution',
     clean: { kind: 'contents' },
     specialDetector: 'idle-node-modules',
@@ -894,6 +897,15 @@ export async function expandEnvAndWildcards(
   return Array.from(results)
 }
 
+function executablePriority(p: string): number {
+  const lower = p.toLowerCase()
+  if (lower.endsWith('.exe')) return 0
+  if (lower.endsWith('.cmd')) return 1
+  if (lower.endsWith('.bat')) return 2
+  if (lower.endsWith('.ps1')) return 4
+  return 3 // 无扩展名（如 nodejs 目录里的 unix shim）排在 .bat 之后、.ps1 之前
+}
+
 export async function findExecutableOnWindows(exe: string): Promise<string | null> {
   return new Promise((resolve) => {
     const child = spawn('where.exe', [exe], {
@@ -908,13 +920,37 @@ export async function findExecutableOnWindows(exe: string): Promise<string | nul
     child.on('error', () => resolve(null))
     child.on('close', (code) => {
       if (code !== 0) return resolve(null)
-      const firstLine = out
+      const candidates = out
         .split(/\r?\n/)
         .map((l) => l.trim())
-        .find(Boolean)
-      resolve(firstLine ?? null)
+        .filter(Boolean)
+      candidates.sort((a, b) => executablePriority(a) - executablePriority(b))
+      resolve(candidates[0] ?? null)
     })
   })
+}
+
+/**
+ * 决定命令型清理的实际 spawn 方式（纯函数，可测）。
+ * Windows 上 .cmd/.bat 不能被 spawn(shell:false) 直接执行（CVE-2024-27980 后 Node 直接拒绝），
+ * 必须经 cmd.exe /d /s /c 转发；无扩展名的 where 结果按同名 .cmd 处理；.exe 直接启动；
+ * .ps1 经 powershell -File 启动。参数均为内置规则的静态常量，不含用户输入。
+ */
+export function buildCommandSpawn(exePath: string, args: string[]): { command: string; args: string[] } {
+  const lower = exePath.toLowerCase()
+  if (lower.endsWith('.ps1')) {
+    return {
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', exePath, ...args],
+    }
+  }
+  if (lower.endsWith('.exe')) {
+    return { command: exePath, args }
+  }
+  const cmdTarget = lower.endsWith('.cmd') || lower.endsWith('.bat') ? exePath : `${exePath}.cmd`
+  // 注意：实测 `cmd.exe /c <exe> <args>` 数组形式可正确处理带空格路径；
+  // 单字符串拼接引号会被 libuv 转义破坏，/s 会拆开带空格的程序路径，均不可用
+  return { command: 'cmd.exe', args: ['/c', cmdTarget, ...args] }
 }
 
 export interface CommandCleanOptions {
@@ -946,7 +982,8 @@ function defaultSpawnExec(
   timeoutMs: number,
 ): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(exePath, args, {
+    const launch = buildCommandSpawn(exePath, args)
+    const child = spawn(launch.command, launch.args, {
       shell: false,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -984,7 +1021,8 @@ function defaultSpawnExec(
 }
 
 /**
- * 执行 command 类缓存清理：先 where.exe 检查，再参数数组直接启动（不经 shell），缺失时按 fallback 降级。
+ * 执行 command 类缓存清理：先 where.exe 检查（优先 .exe/.cmd），再直启执行
+ * （.cmd/.bat 经 cmd.exe 转发，参数为内置静态常量、无用户输入），缺失时按 fallback 降级。
  */
 export async function executeCommandClean(
   spec: Extract<RuleCleanSpec, { kind: 'command' }>,

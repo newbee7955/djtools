@@ -9,6 +9,7 @@ import {
   validateRuleCatalog,
   expandEnvAndWildcards,
   executeCommandClean,
+  buildCommandSpawn,
 } from '../src/main/services/disk-cleaner/rules.ts'
 
 test('all built-in rules pass static integrity checks (unique IDs, Chinese reason, valid risk)', () => {
@@ -36,7 +37,10 @@ test('expandEnvAndWildcards expands %VAR% and * wildcards without following syml
     const outside = join(base, 'OutsideSecret')
     await mkdir(profile1, { recursive: true })
     await mkdir(profile2, { recursive: true })
-    await mkdir(outside, { recursive: true })
+    // 联接目标内也放 Cache 子目录：若展开逻辑漏掉符号链接判断跟随联接，
+    // 断言能抓到 OutsideSecret\Cache 被错误展开（OCR 测试缺口修复）
+    await mkdir(join(outside, 'Cache'), { recursive: true })
+    await writeFile(join(outside, 'Cache', 'secret.txt'), 'secret')
     await symlink(outside, join(base, 'UserData', 'LinkedProfile'), 'junction')
 
     const expanded = await expandEnvAndWildcards(
@@ -82,4 +86,31 @@ test('executeCommandClean falls back to contents when executable is missing and 
   } finally {
     await rm(base, { recursive: true, force: true })
   }
+})
+
+test('specialDetector rules carry no executable paths (detector-only targets)', () => {
+  for (const rule of CLEAN_RULES) {
+    if (rule.specialDetector) {
+      assert.deepEqual(rule.paths, [], `${rule.id} paths must be empty so stale scans can never fall back to raw paths`)
+    }
+  }
+})
+
+test('buildCommandSpawn wraps .cmd/.bat via cmd.exe and leaves .exe direct', () => {
+  const cmd = buildCommandSpawn('C:\\Program Files\\nodejs\\npm.cmd', ['cache', 'clean', '--force'])
+  assert.equal(cmd.command, 'cmd.exe')
+  assert.deepEqual(cmd.args, ['/c', 'C:\\Program Files\\nodejs\\npm.cmd', 'cache', 'clean', '--force'])
+
+  const bat = buildCommandSpawn('C:\\tools\\yarn.bat', ['cache', 'clean'])
+  assert.equal(bat.command, 'cmd.exe')
+  assert.match(bat.args[1], /yarn\.bat$/)
+
+  const exe = buildCommandSpawn('C:\\Program Files\\dotnet\\dotnet.exe', ['nuget', 'locals', 'all', '--clear'])
+  assert.equal(exe.command, 'C:\\Program Files\\dotnet\\dotnet.exe')
+  assert.deepEqual(exe.args, ['nuget', 'locals', 'all', '--clear'])
+
+  // 无扩展名 where 结果（npm/yarn 的 unix shim 与 .cmd 并存时）按 .cmd 处理
+  const noExt = buildCommandSpawn('C:\\Program Files\\nodejs\\npm', ['cache', 'clean'])
+  assert.equal(noExt.command, 'cmd.exe')
+  assert.match(noExt.args[1], /npm\.cmd$/)
 })

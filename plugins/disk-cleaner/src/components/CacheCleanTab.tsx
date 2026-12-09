@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import type {
   DiskCleanCategory,
   DiskCleanElevatedActionId,
@@ -38,14 +38,33 @@ export const CacheCleanTab: React.FC<CacheCleanTabProps> = ({
   const [checkedElevated, setCheckedElevated] = useState<Set<DiskCleanElevatedActionId>>(new Set())
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
-  // 当新扫描结果到达时，自动默认勾选新的安全项
+  // rules 数组更新（扫描分段推送/清理后复测）时做增量合并：
+  // 保留用户已手动勾选/取消的状态，仅对新出现的规则应用默认勾选，避免勾选被静默重置
+  const knownRuleIdsRef = useRef<Set<string>>(new Set(rules.map((r) => r.id)))
   React.useEffect(() => {
-    const next = new Set<string>()
-    for (const r of rules) {
-      if (r.defaultChecked && r.cleanKind !== 'elevated') next.add(r.id)
-    }
-    setCheckedNormal(next)
-    setCheckedElevated(new Set())
+    const known = knownRuleIdsRef.current
+    const currentIds = new Set(rules.map((r) => r.id))
+    setCheckedNormal((prev) => {
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (currentIds.has(id)) next.add(id)
+      }
+      for (const r of rules) {
+        if (!known.has(r.id) && r.defaultChecked && r.cleanKind !== 'elevated') next.add(r.id)
+      }
+      return next
+    })
+    setCheckedElevated((prev) => {
+      const validActions = new Set(
+        rules.map((r) => r.elevatedActionId).filter((a): a is DiskCleanElevatedActionId => Boolean(a)),
+      )
+      const next = new Set<DiskCleanElevatedActionId>()
+      for (const a of prev) {
+        if (validActions.has(a)) next.add(a)
+      }
+      return next
+    })
+    knownRuleIdsRef.current = currentIds
   }, [rules])
 
   const grouped = useMemo(() => {

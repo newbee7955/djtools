@@ -61,14 +61,32 @@ test('archive with sibling extracted folder is marked caution', () => {
   assert.match(res.reason, /解压/)
 })
 
-test('logs, dumps, tmp, bak, old files are marked caution with trash action', () => {
-  for (const ext of ['.log', '.dmp', '.etl', '.tmp', '.bak', '.old']) {
+test('logs, dumps, tmp files are marked caution with trash action', () => {
+  for (const ext of ['.log', '.dmp', '.etl', '.tmp']) {
     const res = adviseLargeFile(
       { path: `C:\\Users\\Alice\\Work\\app${ext}`, sizeBytes: 200e6, mtimeMs: NOW - 2 * DAY },
       CTX,
     )
     assert.equal(res.risk, 'caution', ext)
     assert.ok(res.actions.includes('trash'), ext)
+  }
+})
+
+test('.bak/.old in personal folders get open-only advice; in cache/system locations they may be trashed', () => {
+  for (const ext of ['.bak', '.old']) {
+    const personal = adviseLargeFile(
+      { path: `C:\\Users\\Alice\\Documents\\manual-backup${ext}`, sizeBytes: 200e6, mtimeMs: NOW - 2 * DAY },
+      CTX,
+    )
+    assert.equal(personal.risk, 'caution', ext)
+    assert.deepEqual(personal.actions, ['open'], ext)
+
+    const cached = adviseLargeFile(
+      { path: `C:\\Users\\Alice\\AppData\\Local\\Temp\\scratch${ext}`, sizeBytes: 200e6, mtimeMs: NOW - 2 * DAY },
+      CTX,
+    )
+    assert.equal(cached.risk, 'caution', ext)
+    assert.ok(cached.actions.includes('trash'), ext)
   }
 })
 

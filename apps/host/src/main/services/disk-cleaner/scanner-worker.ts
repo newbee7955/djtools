@@ -7,7 +7,9 @@ export interface WorkerScanHandle {
   cancel: () => Promise<void>
 }
 
-// 内联纯 CJS Worker 源码（兼容开发模式、node --test 与打包后的 app.asar）
+// 内联纯 CJS Worker 源码（兼容开发模式、node --test 与打包后的 app.asar）。
+// 与 scanner-core.ts 的遍历逻辑为同源复制（eval worker 无法 import TS 源码），
+// 两边常量（ARCHIVE_EXTS 等）与行为一致性由 disk-cleaner-scanner.test.mjs 的同步/等价测试守护，改一处必须同步另一处。
 const WORKER_SCRIPT = `
 'use strict';
 const { parentPort, workerData } = require('node:worker_threads');
@@ -318,8 +320,12 @@ export async function detectCloudOnlyPaths(filePaths: string[]): Promise<Set<str
   if (filePaths.length === 0 || process.platform !== 'win32') return cloudOnly
 
   // 固定 PowerShell 脚本，路径列表通过 stdin JSON 传入，杜绝命令注入
+  // 显式把 Console 编码设为 UTF-8：无控制台重定向时默认是 ANSI/OEM 代码页，
+  // 中文/非 ASCII 路径会被解码乱码导致云端占位文件漏检
   const script = `
 $ErrorActionPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $raw = [Console]::In.ReadToEnd()
 if (-not $raw) { exit 0 }
 $paths = $raw | ConvertFrom-Json
@@ -351,6 +357,7 @@ $out | ConvertTo-Json -Compress
       resolve(cloudOnly)
     }, 15_000)
 
+    child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk) => {
       stdout += String(chunk)
     })
@@ -370,6 +377,8 @@ $out | ConvertTo-Json -Compress
       } catch {}
       resolve(cloudOnly)
     })
+    // powershell 提前退出时 stdin 写入触发的 EPIPE 不得成为未捕获异常崩主进程
+    child.stdin.on('error', () => {})
     child.stdin.write(JSON.stringify(filePaths), 'utf8')
     child.stdin.end()
   })

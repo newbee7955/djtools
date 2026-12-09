@@ -105,6 +105,7 @@ async function runFixedPowerShellJson<T>(script: string, timeoutMs = 12_000): Pr
       resolve(null)
     }, timeoutMs)
 
+    child.stdout.setEncoding('utf8')
     child.stdout.on('data', (c) => {
       out += String(c)
     })
@@ -238,6 +239,7 @@ export class DiskCleanerService {
 
   private readonly systemDrive: string
   private readonly userDataDir: string
+  private readonly userProfileDir?: string
   private readonly dataDir: string
   private readonly historyFile: string
   private readonly migrator: DiskMigrator
@@ -257,10 +259,13 @@ export class DiskCleanerService {
   private constructor() {
     this.systemDrive = (process.env.SystemDrive || 'C:').slice(0, 2).toUpperCase()
     this.userDataDir = app.getPath('userData')
+    const profileEnv = process.env.USERPROFILE?.trim()
+    this.userProfileDir = profileEnv ? profileEnv : undefined
     this.dataDir = path.win32.join(this.userDataDir, 'plugin-data', 'disk-cleaner')
     this.historyFile = path.win32.join(this.dataDir, 'history.jsonl')
     this.migrator = new DiskMigrator(this.dataDir, {
       userDataDir: this.userDataDir,
+      userProfileDir: this.userProfileDir,
       systemDrive: this.systemDrive,
     })
   }
@@ -273,6 +278,7 @@ export class DiskCleanerService {
   }
 
   registerListener(wc: WebContents): void {
+    if (this.listeners.has(wc)) return
     this.listeners.add(wc)
     wc.once('destroyed', () => this.listeners.delete(wc))
   }
@@ -291,7 +297,21 @@ export class DiskCleanerService {
     }
   }
 
-  async recoverOnStartup(): Promise<void> {
+  private recoveryPromise: Promise<void> | null = null
+
+  recoverOnStartup(): Promise<void> {
+    if (!this.recoveryPromise) {
+      this.recoveryPromise = this.runStartupRecovery()
+    }
+    return this.recoveryPromise
+  }
+
+  /** 所有写操作与历史读取入口的就绪门闩：启动恢复未完成前不执行，避免与恢复流程并发改目录/台账 */
+  private async ensureRecovered(): Promise<void> {
+    await this.recoverOnStartup()
+  }
+
+  private async runStartupRecovery(): Promise<void> {
     try {
       const notices = await this.migrator.recoverIncompleteMigrations()
       if (notices.length > 0) {
@@ -331,6 +351,7 @@ export class DiskCleanerService {
   }
 
   async getHistory(): Promise<DiskCleanHistoryResponse> {
+    await this.ensureRecovered()
     let history: DiskCleanHistoryEntry[] = []
     try {
       const raw = await readFile(this.historyFile, 'utf8')
@@ -614,6 +635,7 @@ export class DiskCleanerService {
             downloadsDir,
             appDataDir,
             userDataDir: this.userDataDir,
+            userProfileDir: this.userProfileDir,
             systemDrive: this.systemDrive,
           },
         )
@@ -710,6 +732,7 @@ export class DiskCleanerService {
       recycleBinDrives?: string[]
     },
   ): Promise<DiskCleanExecutionResult> {
+    await this.ensureRecovered()
     const ruleIds = Array.isArray(request.ruleIds) ? request.ruleIds.filter((x) => typeof x === 'string') : []
     const indices = Array.isArray(request.indices)
       ? request.indices.filter((x) => typeof x === 'number' && Number.isInteger(x) && x >= 0)
@@ -741,7 +764,19 @@ export class DiskCleanerService {
         throw new Error(`清理「${rule.name}」前请先关闭 ${blocked.join(' / ')}`)
       }
       const hit = latestSession?.ruleHitMap.get(rid)
-      const paths = hit?.matchedPaths ?? (rule.paths.length > 0 ? await expandEnvAndWildcards(rule.paths) : [])
+      let paths: string[]
+      if (rule.specialDetector) {
+        // 探测器类规则没有可兜底展开的原始路径：无扫描命中时拒绝执行，
+        // 绝不退回展开 rule.paths（占位路径会指向全部版本目录或用户根目录）
+        if (!hit || hit.matchedPaths.length === 0) {
+          throw new Error(
+            `规则「${rule.name}」需要先完成扫描以确定目标列表，当前无有效扫描结果，已拒绝执行`,
+          )
+        }
+        paths = hit.matchedPaths
+      } else {
+        paths = hit?.matchedPaths ?? (rule.paths.length > 0 ? await expandEnvAndWildcards(rule.paths) : [])
+      }
       const sz = hit?.sizeBytes ?? 0
       estimatedBytes += sz
       selectedRules.push({ rule, hit, paths })
@@ -765,6 +800,27 @@ export class DiskCleanerService {
           size: rec.sizeBytes,
           riskRank: rec.item.risk === 'migrate' ? 3 : 2,
         })
+      }
+    }
+
+    // 回收站目标盘符：必须与宿主枚举到的真实磁盘交集，渲染进程无权指定任意盘符
+    let resolvedRecycleDrives: string[] | undefined
+    if (selectedRules.some((r) => r.rule.clean.kind === 'recycle-bin')) {
+      const requested = Array.isArray(request.recycleBinDrives)
+        ? request.recycleBinDrives.filter((d): d is string => typeof d === 'string')
+        : []
+      if (requested.length > 0) {
+        const realDrives = new Set(
+          (await queryDrivesWindows(this.systemDrive)).map((d) => d.letter.toUpperCase()),
+        )
+        resolvedRecycleDrives = requested
+          .map((d) => d.trim().toUpperCase())
+          .filter((d) => /^[A-Z]:$/.test(d) && realDrives.has(d))
+        if (resolvedRecycleDrives.length === 0) {
+          throw new Error('所选回收站盘符不存在或无效，已拒绝执行')
+        }
+      } else {
+        resolvedRecycleDrives = [this.systemDrive]
       }
     }
 
@@ -826,11 +882,7 @@ export class DiskCleanerService {
         } satisfies DiskTaskProgressEvent)
 
         if (rule.clean.kind === 'recycle-bin') {
-          const targetDrives =
-            request.recycleBinDrives && request.recycleBinDrives.length > 0
-              ? request.recycleBinDrives
-              : [this.systemDrive]
-          await clearRecycleBinDrives(targetDrives)
+          await clearRecycleBinDrives(resolvedRecycleDrives ?? [this.systemDrive])
           deletedFiles += 1
         } else if (rule.clean.kind === 'command') {
           const cmdRes = await executeCommandClean(rule.clean, {
@@ -843,6 +895,7 @@ export class DiskCleanerService {
                 const r = await safeDeletePath(p, {
                   keepRootDir: true,
                   userDataDir: this.userDataDir,
+                  userProfileDir: this.userProfileDir,
                   systemDrive: this.systemDrive,
                 })
                 fDel += r.deletedFiles
@@ -857,6 +910,7 @@ export class DiskCleanerService {
           errors.push(...cmdRes.errors)
         } else if (rule.clean.kind === 'contents') {
           const fileRe = rule.clean.filePattern ? new RegExp(rule.clean.filePattern, 'i') : null
+          const cleanOlderThanDays = rule.clean.olderThanDays
           for (const p of paths) {
             if (fileRe) {
               // 仅删匹配正则的文件
@@ -878,7 +932,9 @@ export class DiskCleanerService {
                     } else if (st.isFile() && fileRe.test(entry.name)) {
                       const r = await safeDeletePath(full, {
                         keepRootDir: false,
+                        olderThanDays: cleanOlderThanDays,
                         userDataDir: this.userDataDir,
+                        userProfileDir: this.userProfileDir,
                         systemDrive: this.systemDrive,
                       })
                       deletedFiles += r.deletedFiles
@@ -893,6 +949,7 @@ export class DiskCleanerService {
                 keepRootDir: rule.specialDetector ? false : true,
                 olderThanDays: rule.clean.olderThanDays,
                 userDataDir: this.userDataDir,
+                userProfileDir: this.userProfileDir,
                 systemDrive: this.systemDrive,
               })
               deletedFiles += r.deletedFiles
@@ -908,6 +965,7 @@ export class DiskCleanerService {
         if (
           await isProtectedPathAsync(fileRec.path, {
             userDataDir: this.userDataDir,
+            userProfileDir: this.userProfileDir,
             systemDrive: this.systemDrive,
           })
         ) {
@@ -939,6 +997,7 @@ export class DiskCleanerService {
           const r = await safeDeletePath(fileRec.path, {
             keepRootDir: false,
             userDataDir: this.userDataDir,
+            userProfileDir: this.userProfileDir,
             systemDrive: this.systemDrive,
           })
           deletedFiles += r.deletedFiles
@@ -1066,6 +1125,7 @@ export class DiskCleanerService {
     win: BrowserWindow | null,
     request: { actionIds: DiskCleanElevatedActionId[] },
   ): Promise<DiskCleanExecutionResult> {
+    await this.ensureRecovered()
     const actionIds = validateElevatedActionIds(request.actionIds)
 
     const lines = actionIds.map((id, i) => {
@@ -1137,11 +1197,21 @@ export class DiskCleanerService {
         if (!it.ok && it.error) errors.push(`${ELEVATED_ACTION_META[it.actionId].name}: ${it.error}`)
       }
 
+      const allFailed =
+        Boolean(batch.error) || (batch.items.length > 0 && batch.items.every((it) => !it.ok))
+      const someFailed = !allFailed && batch.items.some((it) => !it.ok)
+      const failureDetail =
+        batch.error || batch.items.find((it) => !it.ok && it.error)?.error || '全部清理动作执行失败'
+
       await this.appendHistory({
         id: `hist-${randomUUID().slice(0, 8)}`,
         timestamp: Date.now(),
         kind: 'elevated',
-        summary: `管理员提权清理 ${actionIds.length} 项系统缓存`,
+        summary: allFailed
+          ? `管理员提权清理失败（${actionIds.length} 项）：${failureDetail}`
+          : someFailed
+            ? `管理员提权清理部分失败（${actionIds.length} 项）`
+            : `管理员提权清理 ${actionIds.length} 项系统缓存`,
         ruleOrActionIds: actionIds,
         itemCount: deletedFiles,
         estimatedFreedBytes: actualFreedBytes,
@@ -1153,10 +1223,15 @@ export class DiskCleanerService {
       this.broadcast('plugin:disk-cleaner:task-progress', {
         taskType: 'elevated',
         taskId,
-        stage: 'done',
-        message: '系统级清理完成',
-        percent: 100,
+        stage: allFailed ? 'failed' : 'done',
+        message: allFailed
+          ? `系统级清理失败：${failureDetail}`
+          : someFailed
+            ? '系统级清理部分完成'
+            : '系统级清理完成',
+        percent: allFailed ? undefined : 100,
         done: true,
+        error: allFailed ? failureDetail : undefined,
       } satisfies DiskTaskProgressEvent)
 
       const updatedRules: Array<{ id: string; sizeBytes: number; fileCount: number }> = []
@@ -1258,6 +1333,7 @@ export class DiskCleanerService {
     win: BrowserWindow | null,
     request: { candidateId: string; targetDrive: string },
   ): Promise<{ canceled?: boolean; record?: DiskMigrationRecord; error?: string }> {
+    await this.ensureRecovered()
     const tpl = MIGRATION_TEMPLATES.find((t) => t.id === request.candidateId)
     if (!tpl || tpl.kind !== 'junction') {
       throw new Error('该项不支持自动目录联接迁移，请按指引使用软件或系统原生方式迁移')
@@ -1270,9 +1346,10 @@ export class DiskCleanerService {
     const sourcePath = normalizeWinPath(expanded[0])
 
     const drives = await queryDrivesWindows(this.systemDrive)
-    const targetDrive = drives.find((d) => d.letter.toUpperCase() === request.targetDrive.trim().toUpperCase())
+    const targetDriveRaw = typeof request.targetDrive === 'string' ? request.targetDrive.trim().toUpperCase() : ''
+    const targetDrive = drives.find((d) => d.letter.toUpperCase() === targetDriveRaw)
     if (!targetDrive) {
-      throw new Error(`未找到目标磁盘 ${request.targetDrive}`)
+      throw new Error(`未找到目标磁盘 ${String(request.targetDrive)}`)
     }
 
     const targetPath = normalizeWinPath(path.win32.join(`${targetDrive.letter}\\`, tpl.targetSubdir))
@@ -1341,6 +1418,7 @@ export class DiskCleanerService {
     win: BrowserWindow | null,
     request: { migrationId: string },
   ): Promise<{ canceled?: boolean; record?: DiskMigrationRecord; error?: string }> {
+    await this.ensureRecovered()
     const records = await this.migrator.listRecords()
     const target = records.find((r) => r.id === request.migrationId)
     if (!target) throw new Error('未找到对应的迁移记录')
@@ -1378,6 +1456,7 @@ export class DiskCleanerService {
     win: BrowserWindow | null,
     request: { migrationId: string },
   ): Promise<{ canceled?: boolean; record?: DiskMigrationRecord; actualFreedBytes?: number; error?: string }> {
+    await this.ensureRecovered()
     const records = await this.migrator.listRecords()
     const target = records.find((r) => r.id === request.migrationId)
     if (!target) throw new Error('未找到对应的迁移记录')

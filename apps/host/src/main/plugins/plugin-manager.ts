@@ -15,6 +15,7 @@ import {
   mkdtempSync
 } from 'fs'
 import { extractPluginArchive, readPluginArchive } from './plugin-archive.ts'
+import { assertPluginPackageIdentity } from '../ipc/plugin-policy.ts'
 import type { PluginManifest } from '@doujiao/plugin-sdk'
 
 export interface PluginState {
@@ -186,10 +187,9 @@ export class PluginManager {
       }
 
       const manifest: PluginManifest = JSON.parse(readFileSync(manifestPath, 'utf-8'))
-      if (expected && (manifest.id !== expected.id || manifest.version !== expected.version ||
-          (expected.publisher !== undefined && manifest.publisher !== expected.publisher))) {
-        throw new Error('插件包身份与所选发布版本不匹配')
-      }
+      // expected 仅由已验签/已校验的渠道传入（registry-client、bundled-install）；
+      // 本地 ZIP 无 expected 时不得自声明官方发布者（防冒充官方插件拿高权限）
+      assertPluginPackageIdentity(manifest, expected)
       await commitPackage(this.userDataPluginsDir, extractedRoot, manifest)
 
       // 5. 更新不可变状态指针 state.json

@@ -133,3 +133,78 @@ test('verifyFileUnchanged detects size/mtime modifications and symlink replaceme
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('isProtectedPath protects Users roots on ANY drive and custom USERPROFILE dirs (H3)', () => {
+  const opts = { systemDrive: 'C:' }
+  // 用户配置文件被重定向到非系统盘时，<Drive>:\Users 与 <Drive>:\Users\<name> 仍须保护
+  assert.equal(isProtectedPath('D:\\Users', opts), true)
+  assert.equal(isProtectedPath('D:\\Users\\Bob', opts), true)
+  assert.equal(isProtectedPath('E:\\Users\\Carol', opts), true)
+  // 用户目录内的具体缓存仍可清理（与 C 盘语义一致）
+  assert.equal(isProtectedPath('D:\\Users\\Bob\\AppData\\Local\\Temp\\a.tmp', opts), false)
+  assert.equal(isProtectedPath('D:\\Work\\cache\\a.bin', opts), false)
+
+  // 自定义 USERPROFILE（不在 \Users 下）时，目录本身受保护、内部内容可清理
+  const profOpts = { systemDrive: 'C:', userProfileDir: 'D:\\Home\\Alice' }
+  assert.equal(isProtectedPath('D:\\Home\\Alice', profOpts), true)
+  assert.equal(isProtectedPath('D:\\Home\\Alice\\Documents\\a.txt', profOpts), false)
+})
+
+test('isProtectedPath blocks additional system root segments (Windows.old etc.)', () => {
+  const opts = { systemDrive: 'C:' }
+  for (const p of [
+    'C:\\Windows.old',
+    'C:\\Windows.old\\Windows\\System32\\a.dll',
+    'C:\\$WinREAgent\\a.bin',
+    'C:\\Config.Msi\\a.msi',
+    'C:\\PerfLogs\\a.dat',
+    'C:\\$Windows.~BT\\a.bin',
+    'C:\\$Windows.~WS\\a.bin',
+  ]) {
+    assert.equal(isProtectedPath(p, opts), true, `Expected protected: ${p}`)
+  }
+})
+
+test('safeDeletePath refuses protected targets and preserves files', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dj-pg-prot-'))
+  try {
+    const f = join(base, 'keep.txt')
+    await writeFile(f, 'keep-me')
+    const res = await safeDeletePath(f, { userDataDir: base })
+    assert.equal(res.deletedFiles, 0)
+    assert.equal(res.skipped.length, 1)
+    assert.match(res.skipped[0].reason, /保护名单/)
+    const kept = await stat(f)
+    assert.equal(kept.isFile(), true)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('verifyFileUnchanged detects mtime-only changes and junction replacement', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dj-verify2-'))
+  try {
+    const f = join(base, 'data.bin')
+    await writeFile(f, 'hello')
+    const st = await stat(f)
+
+    // 仅 mtime 变化（大小不变）
+    const later = new Date(st.mtimeMs + 60_000)
+    await utimes(f, later, later)
+    const mtimeChanged = await verifyFileUnchanged(f, { size: st.size, mtimeMs: st.mtimeMs })
+    assert.equal(mtimeChanged.ok, false)
+
+    // 文件被目录联接替换（lstat 为符号链接）
+    const realDir = join(base, 'realdir')
+    await mkdir(realDir, { recursive: true })
+    await writeFile(join(realDir, 'x.txt'), 'x')
+    const { rm: rmFs } = await import('node:fs/promises')
+    await rmFs(f)
+    await symlink(realDir, f, 'junction')
+    const linked = await verifyFileUnchanged(f, { size: st.size, mtimeMs: st.mtimeMs })
+    assert.equal(linked.ok, false)
+    assert.match(linked.reason ?? '', /符号链接|目录联接/)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})

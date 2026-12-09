@@ -29,6 +29,7 @@ export interface DiskMigratorOptions {
   minFreeBufferBytes?: number
   userDataDir?: string
   systemDrive?: string
+  userProfileDir?: string
   hooks?: MigrationHooks
   copyDirectory?: (src: string, dst: string) => Promise<void>
 }
@@ -165,6 +166,21 @@ async function removeJunctionOnly(linkPath: string): Promise<void> {
   }
 }
 
+/**
+ * 仅当路径是符号链接/目录联接时才删除，若是普通目录/文件则不触碰并明确报告。
+ */
+async function removeJunctionOnlyIfLink(linkPath: string): Promise<'removed' | 'not-link' | 'missing'> {
+  let st
+  try {
+    st = await lstat(linkPath)
+  } catch {
+    return 'missing'
+  }
+  if (!st.isSymbolicLink()) return 'not-link'
+  await removeJunctionOnly(linkPath)
+  return 'removed'
+}
+
 async function probeJunctionReadWrite(linkPath: string, expectedTargetPath: string): Promise<void> {
   const st = await lstat(linkPath)
   if (!st.isSymbolicLink()) throw new Error('联接校验失败：源路径不是目录联接')
@@ -202,6 +218,7 @@ export class DiskMigrator {
   private readonly minFreeBufferBytes: number
   private readonly userDataDir?: string
   private readonly systemDrive?: string
+  private readonly userProfileDir?: string
   private readonly hooks: MigrationHooks
   private readonly copyDirectory: (src: string, dst: string) => Promise<void>
 
@@ -211,6 +228,7 @@ export class DiskMigrator {
     this.minFreeBufferBytes = options.minFreeBufferBytes ?? TWO_GIB
     this.userDataDir = options.userDataDir
     this.systemDrive = options.systemDrive
+    this.userProfileDir = options.userProfileDir?.trim() ? options.userProfileDir : undefined
     this.hooks = options.hooks ?? {}
     this.copyDirectory = options.copyDirectory ?? robocopyDirectory
   }
@@ -247,6 +265,7 @@ export class DiskMigrator {
       keepRootDir: false,
       userDataDir: this.userDataDir,
       systemDrive: this.systemDrive,
+      userProfileDir: this.userProfileDir,
     })
   }
 
@@ -259,10 +278,10 @@ export class DiskMigrator {
 
     // 第 0 步：预检
     params.onStage?.('planned', '正在执行迁移预检…', 5)
-    if (await isProtectedPathAsync(src, { userDataDir: this.userDataDir, systemDrive: this.systemDrive })) {
+    if (await isProtectedPathAsync(src, { userDataDir: this.userDataDir, systemDrive: this.systemDrive, userProfileDir: this.userProfileDir })) {
       throw new Error('源路径命中系统保护名单，禁止迁移')
     }
-    if (await isProtectedPathAsync(dst, { userDataDir: this.userDataDir, systemDrive: this.systemDrive })) {
+    if (await isProtectedPathAsync(dst, { userDataDir: this.userDataDir, systemDrive: this.systemDrive, userProfileDir: this.userProfileDir })) {
       throw new Error('目标路径命中系统保护名单，禁止迁移')
     }
 
@@ -385,12 +404,19 @@ export class DiskMigrator {
       if (await pathExists(src)) {
         await removeJunctionOnly(src).catch(() => {})
       }
+      let restoreNote = ''
       if ((await pathExists(backupPath)) && !(await pathExists(src))) {
-        await rename(backupPath, src).catch(() => {})
+        try {
+          await rename(backupPath, src)
+        } catch {
+          restoreNote = `；且原目录恢复失败，数据仍保留在备份目录 ${backupPath}，请手动改名恢复（目标副本保留在 ${dst}）`
+        }
       }
-      await this.removeDirectorySafe(dst).catch(() => {})
+      if (!restoreNote) {
+        await this.removeDirectorySafe(dst).catch(() => {})
+      }
       record.status = 'failed'
-      record.error = err instanceof Error ? err.message : String(err)
+      record.error = (err instanceof Error ? err.message : String(err)) + restoreNote
       await this.upsertRecord(record)
       throw err
     }
@@ -422,6 +448,7 @@ export class DiskMigrator {
         keepRootDir: false,
         userDataDir: this.userDataDir,
         systemDrive: this.systemDrive,
+        userProfileDir: this.userProfileDir,
       })
       if (del.skipped.length > 0 || del.errors.length > 0) {
         throw new Error(`备份目录部分文件无法删除：${del.skipped[0]?.reason ?? del.errors[0]}`)
@@ -450,8 +477,12 @@ export class DiskMigrator {
     const backupExists = Boolean(record.backupPath && (await pathExists(record.backupPath)))
 
     if (backupExists && record.backupPath) {
-      if (await pathExists(record.sourcePath)) {
-        await removeJunctionOnly(record.sourcePath)
+      const linkState = await removeJunctionOnlyIfLink(record.sourcePath)
+      if (linkState === 'not-link') {
+        // 源路径被普通目录占用（多为手动恢复残留）：绝不自动删除，明确告知处理方式，记录保持可重试
+        throw new Error(
+          `源路径当前是普通目录而非目录联接（可能是手动恢复导致的），备份仍完整保留在 ${record.backupPath}。请先将该普通目录改名移开，再重新回滚；系统不会自动删除该目录。`,
+        )
       }
       await rename(record.backupPath, record.sourcePath)
     } else {
@@ -461,8 +492,11 @@ export class DiskMigrator {
         await mkdir(restoreTmp, { recursive: true })
         await this.copyDirectory(record.targetPath, restoreTmp)
         await verifyCopyIntegrity(record.targetPath, restoreTmp)
-        if (await pathExists(record.sourcePath)) {
-          await removeJunctionOnly(record.sourcePath)
+        const linkState = await removeJunctionOnlyIfLink(record.sourcePath)
+        if (linkState === 'not-link') {
+          throw new Error(
+            `源路径当前是普通目录而非目录联接（可能是手动恢复导致的），已中止回滚。目标盘副本仍完整保留在 ${record.targetPath}，请先将该普通目录改名移开，再重新回滚；系统不会自动删除该目录。`,
+          )
         }
         await rename(restoreTmp, record.sourcePath)
       } catch (err) {
@@ -495,14 +529,33 @@ export class DiskMigrator {
       } else if (record.status === 'renamed') {
         const srcExists = await pathExists(record.sourcePath)
         const bakExists = Boolean(record.backupPath && (await pathExists(record.backupPath)))
+        let restored = srcExists
+        let restoreError = ''
         if (!srcExists && bakExists && record.backupPath) {
-          await rename(record.backupPath, record.sourcePath).catch(() => {})
+          try {
+            await rename(record.backupPath, record.sourcePath)
+            restored = true
+          } catch (err) {
+            restoreError = err instanceof Error ? err.message : String(err)
+          }
+        } else if (!srcExists && !bakExists) {
+          restoreError = '源目录与备份目录均不存在'
         }
-        await this.removeDirectorySafe(record.targetPath).catch(() => {})
-        record.status = 'rolled-back'
-        record.error = '上次迁移在切换阶段中断，已自动恢复原目录'
-        record.updatedAt = Date.now()
-        notices.push(`「${record.name}」上次迁移在切换阶段中断，已自动恢复原目录并清理副本。`)
+        if (restored) {
+          await this.removeDirectorySafe(record.targetPath).catch(() => {})
+          record.status = 'rolled-back'
+          record.error = '上次迁移在切换阶段中断，已自动恢复原目录'
+          record.updatedAt = Date.now()
+          notices.push(`「${record.name}」上次迁移在切换阶段中断，已自动恢复原目录并清理副本。`)
+        } else {
+          // 恢复失败：不删除目标副本、不误报成功，记录置为 failed 并给出备份位置供手动恢复
+          record.status = 'failed'
+          record.error = `自动恢复原目录失败（${restoreError}），源数据仍保留在备份目录：${record.backupPath ?? '未知'}，目标副本已保留，请勿删除备份，可手动改名恢复`
+          record.updatedAt = Date.now()
+          notices.push(
+            `「${record.name}」上次迁移在切换阶段中断且自动恢复失败！源数据仍保留在备份目录 ${record.backupPath ?? ''}，目标副本已保留，请手动处理。`,
+          )
+        }
         changed = true
       } else if (record.status === 'linked') {
         try {
@@ -513,17 +566,34 @@ export class DiskMigrator {
           notices.push(`「${record.name}」上次迁移已完成联接校验，已转为待确认状态（可删除 C 盘备份或回滚）。`)
           changed = true
         } catch {
-          if (await pathExists(record.sourcePath)) {
-            await removeJunctionOnly(record.sourcePath).catch(() => {})
-          }
+          await removeJunctionOnlyIfLink(record.sourcePath).catch(() => {})
+          let restored = false
           if (record.backupPath && (await pathExists(record.backupPath)) && !(await pathExists(record.sourcePath))) {
-            await rename(record.backupPath, record.sourcePath).catch(() => {})
+            try {
+              await rename(record.backupPath, record.sourcePath)
+              restored = true
+            } catch {
+              restored = false
+            }
+          } else if (await pathExists(record.sourcePath)) {
+            // 源路径已是普通目录（手动恢复残留）且不是联接，视为已恢复原状，不再动目标副本
+            const st = await lstat(record.sourcePath).catch(() => null)
+            restored = Boolean(st && !st.isSymbolicLink())
           }
-          await this.removeDirectorySafe(record.targetPath).catch(() => {})
-          record.status = 'rolled-back'
-          record.error = '上次迁移的目录联接校验异常，已自动回滚'
-          record.updatedAt = Date.now()
-          notices.push(`「${record.name}」上次迁移联接校验异常，已自动回滚到原始目录。`)
+          if (restored) {
+            await this.removeDirectorySafe(record.targetPath).catch(() => {})
+            record.status = 'rolled-back'
+            record.error = '上次迁移的目录联接校验异常，已自动回滚'
+            record.updatedAt = Date.now()
+            notices.push(`「${record.name}」上次迁移联接校验异常，已自动回滚到原始目录。`)
+          } else {
+            record.status = 'failed'
+            record.error = `上次迁移的目录联接校验异常且自动回滚失败，备份仍保留在：${record.backupPath ?? '未知'}，目标副本已保留，请手动处理`
+            record.updatedAt = Date.now()
+            notices.push(
+              `「${record.name}」上次迁移联接校验异常且自动回滚失败！备份仍保留在 ${record.backupPath ?? ''}，请手动处理。`,
+            )
+          }
           changed = true
         }
       }

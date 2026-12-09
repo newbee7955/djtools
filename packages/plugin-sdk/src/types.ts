@@ -1070,6 +1070,7 @@ export interface DiskCleanerApi {
     scanId?: string;
     indices?: number[];
     mode?: 'trash' | 'permanent';
+    // 仅可传 getDriveOverview() 枚举出的真实盘符；宿主侧还会与真实磁盘列表求交集过滤
     recycleBinDrives?: string[];
   }): Promise<DiskCleanExecutionResult>;
   cleanElevated(request: { actionIds: DiskCleanElevatedActionId[] }): Promise<DiskCleanExecutionResult>;
