@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "registryVersion": 113,
-  "updatedAt": "2026-10-09T03:09:43.036Z",
+  "registryVersion": 114,
+  "updatedAt": "2026-12-09T10:59:47.187Z",
   "plugins": [
     {
       "id": "markdown-editor",
@@ -1677,6 +1677,40 @@
               "size": 64489,
               "sha256": "033f98ef9523bb23dda0c47c4124e174eca187020c0c3711193ae68b94a697a2",
               "signature": "DcFX4q1YAU3xXe7fHGTUCz43yRCXGqma+rdBbjnf7VS1vO6X/ImS1NeE+KwdSufVmdfnLQeschOHOgYfpmbnAg=="
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "disk-cleaner",
+      "publisher": "doujiao-official",
+      "name": "C 盘清理",
+      "description": "离线安全扫描 C 盘缓存与大文件，提供办公与开发缓存清理、风险分级建议、按需 UAC 系统清理及可回滚的目录联接迁移。",
+      "icon": "🧹",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "channel": "stable",
+          "publishedAt": "2026-12-09T10:59:47.188Z",
+          "changelog": "【v1.0.0】常规性能优化与体验改进",
+          "engines": {
+            "doujiao": ">=1.4.0 <2.0.0",
+            "pluginApi": "^1.0.0"
+          },
+          "permissions": [
+            {
+              "capability": "disk.clean"
+            }
+          ],
+          "artifacts": [
+            {
+              "platform": "any",
+              "arch": "any",
+              "url": "https://raw.githubusercontent.com/newbee7955/djtools/main/registry/releases/disk-cleaner-v1.0.0.zip",
+              "size": 61525,
+              "sha256": "fc1d7f5f99d8cee082e318dc9b2138289eb61864248b5bca21524d59f87df233",
+              "signature": "PXxdG8wasXdpc9Ij9rKXq05eU2JrkHTIzmgUyxoyK+sSpjXd6KmdH7tkoUtlyD3XnEtWpsni1MpHEo4t57O6Bw=="
             }
           ]
         }
