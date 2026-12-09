@@ -2309,7 +2309,15 @@ export class KbService {
 
   public async exportConfigForBackup(): Promise<KbBackupPayload> {
     await this.configStore.init()
-    return this.configStore.exportForBackup()
+    const payload = this.configStore.exportForBackup()
+    try {
+      await this.ensureConnectorsReady()
+      const connectors = this.connectorStore.exportForBackup()
+      if (connectors.length > 0) payload.kbConnectors = connectors
+    } catch {
+      // connector configs are optional in backups
+    }
+    return payload
   }
 
   public async importConfigFromBackup(
@@ -2323,6 +2331,16 @@ export class KbService {
       await this.configStore.init()
       const prevRootDir = this.configStore.getConfig().rootDir
       const updated = await this.configStore.importFromBackup(payload, mode)
+
+      // Connector configs ride along with the knowledge-base module (never credentials).
+      if (Array.isArray(payload.kbConnectors) && payload.kbConnectors.length > 0) {
+        try {
+          await this.ensureConnectorsReady()
+          await this.connectorStore.importFromBackup(payload.kbConnectors)
+        } catch (err) {
+          console.warn('[KbService] 导入连接器备份配置失败:', err)
+        }
+      }
 
       WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
 

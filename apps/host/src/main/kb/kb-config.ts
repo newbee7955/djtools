@@ -12,6 +12,7 @@ import {
   KB_ENTRY_TYPE_ID_RE,
   KB_RESERVED_INBOX_SPACE,
   type KbConfig,
+  type KbConnectorConfig,
   type KbEntryTypeConfig,
   type KbEntryTypeFieldDef,
   type KbFileIngestMode,
@@ -39,6 +40,8 @@ export interface KbBackupPayload {
   aiEnabled?: boolean
   contextMenuEnabled?: boolean
   consentedCloudModels?: string[]
+  /** Connector configs only — credentials are never included in backups. */
+  kbConnectors?: KbConnectorConfig[]
 }
 
 function cloneEntryTypes(entryTypes: KbEntryTypeConfig[]): KbEntryTypeConfig[] {

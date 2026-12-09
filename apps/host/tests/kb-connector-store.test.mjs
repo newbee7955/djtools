@@ -141,3 +141,28 @@ test('connector store backs up configs without secrets and tolerates corrupt fil
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('importFromBackup drops incoming secretCipher and preserves existing local secret', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-conn-store5-'))
+  try {
+    const { store } = makeStore(dir)
+    await store.init()
+    const saved = await store.save(validInput())
+    const backup = store.exportForBackup()
+    // Simulate a tampered backup carrying a cipher + a different label.
+    const tampered = JSON.parse(JSON.stringify(backup))
+    tampered[0].label = '导入后的名称'
+    tampered[0].secretCipher = Buffer.from('attacker-secret', 'utf8').toString('base64url')
+
+    const restored = makeStore(dir).store
+    await restored.init()
+    // Point restored at the same file, then import over it via merge.
+    const count = await restored.importFromBackup(tampered)
+    assert.equal(count, 1)
+    assert.equal(restored.listViews()[0].label, '导入后的名称')
+    // Existing local credential preserved; tampered cipher ignored.
+    assert.equal(restored.getSecret(saved.id), 'pat-secret-123')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -447,6 +447,9 @@ export class KbConnectorStore {
     for (const raw of configs) {
       const normalized = this.normalizeStored(raw)
       if (!normalized) continue
+      // Backups must never carry credentials: drop any incoming secretCipher,
+      // preserving only an already-stored local credential on merge.
+      delete normalized.secretCipher
       const idx = this.connectors.findIndex((c) => c.id === normalized.id)
       const existingSecret = idx >= 0 ? this.connectors[idx].secretCipher : undefined
       const merged: StoredConnector = {
