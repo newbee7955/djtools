@@ -67,6 +67,7 @@ export interface KbIngestPipelineDeps {
   jobManager: KbJobManager
   ai: KbPipelineAiAdapter
   confirmCard: (payload: KbCardPayload) => Promise<KbCardDecision>
+  updateCard?: (payload: KbCardPayload) => boolean
   resizeImage?: ImageResizer
   searchForRelations?: (req: KbSearchRequest) => Promise<KbSearchResponse>
   onOpenEntry?: (relativePath: string, heading?: string) => void | Promise<void>
@@ -865,7 +866,6 @@ export class KbIngestPipeline {
         ...(data.sourceMtime !== undefined ? { sourceMtime: data.sourceMtime } : {})
       })
 
-      const ctx = await this.getKbContext(cfg.rootDir, aiSpaceNames)
       const preferredTitle =
         typeof data.preferredTitle === 'string' && data.preferredTitle.trim()
           ? data.preferredTitle.trim().slice(0, 80)
@@ -886,6 +886,74 @@ export class KbIngestPipeline {
         isImage: data.isImage,
         titleOverride: sensitive.sensitive ? '敏感内容（待人工整理）' : preferredTitle
       }
+      const defaultFileIngestMode: KbFileIngestMode | undefined =
+        job.sourceType === 'file' ? (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE) : undefined
+
+      const makeCardPayload = (
+        nextClassification: KbClassifyResult,
+        nextPrivacy: KbPrivacy,
+        nextRelations: KbRelationAssessment[],
+        nextDuplicateOf: { path: string; title: string } | null,
+        processing: boolean,
+        categoryTree: Record<string, string[]>
+      ): KbCardPayload => ({
+        jobId: job.id,
+        title: nextClassification.title,
+        space: nextClassification.space,
+        category: nextClassification.category,
+        isNewCategory: nextClassification.isNewCategory,
+        type: nextClassification.type,
+        tags: nextClassification.tags,
+        privacy: nextPrivacy,
+        summaryFirstLine: processing ? '' : (nextClassification.summary.split(/\r?\n/)[0] ?? ''),
+        spaces: spaceNames,
+        categoryTree,
+        entryTypes: cfg.entryTypes.map((t) => ({ id: t.id, label: t.label })),
+        ...(nextClassification.suggestedNewType ? { suggestedNewType: nextClassification.suggestedNewType } : {}),
+        sourceType: job.sourceType,
+        sourcePath: job.sourcePath,
+        fileIngestMode: defaultFileIngestMode,
+        duplicateOf: nextDuplicateOf ?? undefined,
+        relations: nextRelations.length > 0 ? nextRelations : undefined,
+        sensitiveWarning: sensitive.sensitive ? sensitive.reasons : undefined,
+        aiStatus: processing ? 'pending' : nextClassification.ai.status,
+        aiReason: processing ? 'AI 正在整理条目…' : nextClassification.ai.reason,
+        ...(processing ? { processing: true } : {}),
+        autoSaveMs: 5000,
+        queuedMoreCount: 0
+      })
+
+      const canOpenEarlyCard =
+        Boolean(this.deps.updateCard) &&
+        !duplicateOf &&
+        !data.skipAiClassification &&
+        cfg.aiEnabled &&
+        !isPrivateRequested &&
+        !sensitive.sensitive &&
+        aiSpaceNames.length > 0 &&
+        (!data.isImage || this.deps.ai.hasVisionProvider())
+
+      let earlyCardPromise: Promise<KbCardDecision> | null = null
+      if (canOpenEarlyCard) {
+        const earlyClassification = buildInboxFallback(fallbackInput, 'pending', 'AI 正在整理条目…')
+        earlyCardPromise = this.deps.confirmCard(
+          makeCardPayload(
+            earlyClassification,
+            job.privacy === 'private' ? 'private' : job.privacy,
+            [],
+            null,
+            true,
+            Object.fromEntries(spaceNames.map((sp) => [sp, []]))
+          )
+        )
+        earlyCardPromise.catch(() => {})
+        await this.deps.jobManager.updateJob(job.id, {
+          state: 'awaiting_confirm',
+          classification: compactClassification(earlyClassification)
+        })
+      }
+
+      const ctx = await this.getKbContext(cfg.rootDir, aiSpaceNames)
       let classification: KbClassifyResult
       if (data.skipAiClassification) {
         classification = buildInboxFallback(
@@ -952,9 +1020,6 @@ export class KbIngestPipeline {
           ? 'private'
           : (classifiedSpaceCfg?.defaultPrivacy ?? job.privacy)
 
-      const defaultFileIngestMode: KbFileIngestMode | undefined =
-        job.sourceType === 'file' ? (cfg.fileIngestMode ?? DEFAULT_FILE_INGEST_MODE) : undefined
-
       let relations: KbRelationAssessment[] = []
       if (
         !duplicateOf &&
@@ -998,31 +1063,24 @@ export class KbIngestPipeline {
         duplicateOf ??
         (semanticDuplicate ? { path: semanticDuplicate.targetPath, title: semanticDuplicate.targetTitle } : null)
 
-      const decision = await this.deps.confirmCard({
-        jobId: job.id,
-        title: classification.title,
-        space: classification.space,
-        category: classification.category,
-        isNewCategory: classification.isNewCategory,
-        type: classification.type,
-        tags: classification.tags,
-        privacy: suggestedPrivacy,
-        summaryFirstLine: classification.summary.split(/\r?\n/)[0] ?? '',
-        spaces: spaceNames,
-        categoryTree: flatTree,
-        entryTypes: cfg.entryTypes.map((t) => ({ id: t.id, label: t.label })),
-        ...(classification.suggestedNewType ? { suggestedNewType: classification.suggestedNewType } : {}),
-        sourceType: job.sourceType,
-        sourcePath: job.sourcePath,
-        fileIngestMode: defaultFileIngestMode,
-        duplicateOf: effectiveDuplicateOf ?? undefined,
-        relations: relations.length > 0 ? relations : undefined,
-        sensitiveWarning: sensitive.sensitive ? sensitive.reasons : undefined,
-        aiStatus: classification.ai.status,
-        aiReason: classification.ai.reason,
-        autoSaveMs: 5000,
-        queuedMoreCount: 0
-      })
+      const readyPayload = makeCardPayload(
+        classification,
+        suggestedPrivacy,
+        relations,
+        effectiveDuplicateOf,
+        false,
+        flatTree
+      )
+      let decision: KbCardDecision
+      if (earlyCardPromise) {
+        // Replace the placeholder card in place. If the user canceled while AI
+        // was running, updateCard returns false and the already-settled promise
+        // yields the cancel decision below.
+        this.deps.updateCard?.(readyPayload)
+        decision = await earlyCardPromise
+      } else {
+        decision = await this.deps.confirmCard(readyPayload)
+      }
 
       if (decision.action === 'open-existing' && effectiveDuplicateOf) {
         await this.deps.onOpenEntry?.(effectiveDuplicateOf.path)

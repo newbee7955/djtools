@@ -232,6 +232,8 @@ export interface KbCardPayload {
   sensitiveWarning?: string[]
   aiStatus: KbAiStatus
   aiReason?: string
+  /** True while the card is visible for feedback but AI classification is still running. */
+  processing?: boolean
   autoSaveMs: number
   queuedMoreCount: number
 }

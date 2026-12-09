@@ -573,6 +573,7 @@ export class KbService {
       },
       searchForRelations: (req) => this.searchRaw(req),
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
+      updateCard: (payload) => this.cardWindow.updateCard(payload),
       onEntryWritten: (relativePath) => {
         this.invalidateSourceStatusesCache()
         this.enqueueIndex(relativePath)

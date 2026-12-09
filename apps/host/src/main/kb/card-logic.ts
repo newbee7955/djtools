@@ -100,8 +100,11 @@ export function computeBounds(
 
 /** Determine the fallback decision when the confirmation window closes unexpectedly (e.g. Alt+F4). */
 export function resolveUnexpectedCloseAction(
-  payload: Pick<KbCardPayload, 'duplicateOf' | 'relations' | 'privacy' | 'sensitiveWarning'>
+  payload: Pick<KbCardPayload, 'duplicateOf' | 'relations' | 'privacy' | 'sensitiveWarning'> & {
+    processing?: boolean
+  }
 ): 'save' | 'cancel' {
+  if (payload.processing) return 'cancel'
   if (payload.duplicateOf) return 'cancel'
   if (Array.isArray(payload.relations) && payload.relations.some((r) => r.relation === 'duplicate')) {
     return 'cancel'
