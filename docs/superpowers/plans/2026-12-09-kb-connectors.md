@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-09):** Tasks 1–14 implemented on branch `feat/kb-connectors`. Verified: `node --test "apps/host/tests/kb-*.test.mjs"` 201/201 green, host `typecheck:node`+`typecheck:web` clean, plugin `tsc && vite build` clean. Remaining: P0 真实实例验证（设计文档第 16 节）、插件重打包发布（registry）。
+
 **Goal:** 按 `docs/superpowers/specs/2026-12-09-kb-connectors-final-design.md` 实现知识库 Confluence/Jira 只读连接器：配置与凭据、GET-only 客户端、内容转换、增量同步与全量对账、IPC/SDK、插件 UI。
 
 **Architecture:** 宿主主进程新增 Electron-free 核心模块 `apps/host/src/main/kb/connectors/`（配置存储注入 encrypt/decrypt/fetch，仿 `AiServiceCore` 模式）；`kb-service.ts` 负责 safeStorage + `net.fetch` 接线与调度生命周期；拉取结果走现有 `entry-writer` 原子写与 `replaceRawContentSection`，kb-worker 保持零网络仅扩展类型白名单与两列索引。
