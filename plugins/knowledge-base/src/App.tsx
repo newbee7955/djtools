@@ -26,10 +26,11 @@ import { SearchTab } from './components/SearchTab'
 import { ChatTab } from './components/ChatTab'
 import { TimelineTab } from './components/TimelineTab'
 import { RecordsTab } from './components/RecordsTab'
+import { ConnectorsTab } from './components/ConnectorsTab'
 import { SettingsTab } from './components/SettingsTab'
 import { DirectoryIngestModal } from './components/DirectoryIngestModal'
 
-type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'settings'
+type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'connectors' | 'settings'
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('search')
@@ -828,6 +829,12 @@ export default function App() {
             </span>
           )}
         </button>
+        <button
+          className={`kb-tab ${tab === 'connectors' ? 'active' : ''}`}
+          onClick={() => setTab('connectors')}
+        >
+          连接器
+        </button>
         <button className={`kb-tab ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
           设置
           {status && !status.index.modelReady && (
@@ -919,6 +926,10 @@ export default function App() {
           onOpenEntry={handleOpenEntry}
         />
       )}
+
+      <div className={tab === 'connectors' ? '' : 'hidden'}>
+        <ConnectorsTab key={kbRootKey} status={status} active={tab === 'connectors'} />
+      </div>
 
       <div className={tab === 'settings' ? '' : 'hidden'}>
         <SettingsTab

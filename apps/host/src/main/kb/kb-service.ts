@@ -2127,7 +2127,40 @@ export class KbService {
     return this.connectorSync.cancel(id)
   }
 
+  /** Resolve the verified remote URL for connector-backed entries (origin must match its connector). */
+  private async resolveRemoteSourceUrl(relativePath: string): Promise<string | null> {
+    try {
+      await this.ensureConnectorsReady()
+      const rootDir = this.configStore.getConfig().rootDir
+      const normalized = String(relativePath ?? '').replace(/\\/g, '/').trim()
+      if (!normalized || normalized.startsWith('.') || normalized.includes('..')) return null
+      const absPath = workspaceChild(rootDir, normalized, false)
+      const text = await readFile(absPath, 'utf8')
+      const { frontMatter: rawFm } = parseEntryMarkdown(text)
+      const fm = normalizeParsedFrontMatter(rawFm)
+      const remote = fm.source.remote
+      if (!remote?.url) return null
+      const config = this.connectorStore.getConfig(remote.connectorId)
+      if (config) {
+        const expectedOrigin = new URL(config.baseUrl).origin
+        const actualOrigin = new URL(remote.url).origin
+        if (actualOrigin !== expectedOrigin) {
+          throw new Error('远程链接域名与连接器配置不符，已拒绝打开')
+        }
+      }
+      return remote.url
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('远程链接域名')) throw err
+      return null
+    }
+  }
+
   public async openSourceFile(relativePath: string): Promise<void> {
+    const remoteUrl = await this.resolveRemoteSourceUrl(relativePath)
+    if (remoteUrl) {
+      await shell.openExternal(remoteUrl)
+      return
+    }
     const sourcePath = await this.resolveVerifiedSourceFilePath(relativePath)
     if (DANGEROUS_SOURCE_EXTENSIONS.has(extname(sourcePath).toLowerCase())) {
       throw new Error('出于安全原因，不能直接打开可执行类源文件；请使用「定位」在资源管理器中查看')
@@ -2139,6 +2172,11 @@ export class KbService {
   }
 
   public async revealSourceFile(relativePath: string): Promise<void> {
+    const remoteUrl = await this.resolveRemoteSourceUrl(relativePath)
+    if (remoteUrl) {
+      await shell.openExternal(remoteUrl)
+      return
+    }
     const sourcePath = await this.resolveVerifiedSourceFilePath(relativePath)
     shell.showItemInFolder(sourcePath)
   }

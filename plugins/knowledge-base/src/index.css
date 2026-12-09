@@ -423,6 +423,64 @@ button:disabled {
   color: var(--kb-text-heading);
 }
 
+.kb-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--kb-text-heading);
+  margin-bottom: 6px;
+}
+
+.kb-card-desc {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--kb-text-secondary);
+  margin: 0;
+}
+
+.kb-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.kb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--kb-text-secondary);
+}
+
+.kb-field > span:first-child {
+  font-weight: 600;
+  color: var(--kb-text-heading);
+}
+
+.kb-field-hint {
+  font-size: 11px;
+  color: var(--kb-text-subtle);
+}
+
+.kb-section-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--kb-text-heading);
+}
+
+.kb-progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--kb-track);
+  overflow: hidden;
+}
+
+.kb-progress-bar {
+  height: 100%;
+  background: var(--kb-sky);
+  transition: width 0.2s ease;
+}
+
 .kb-row {
   border: 1px solid var(--kb-border);
   border-radius: 12px;

@@ -48,7 +48,9 @@ export const SOURCE_TYPE_LABELS: Record<KbSourceType, string> = {
   clipboard: '剪贴板',
   screenshot: '截图',
   file: '文件',
-  mcp: 'MCP'
+  mcp: 'MCP',
+  confluence: 'Confluence',
+  jira: 'Jira'
 }
 
 export const JOB_STATE_META: Record<KbJobState, { label: string; badgeClass: string }> = {

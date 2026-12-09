@@ -635,6 +635,7 @@ export function RecordsTab({
                 const isMissing = item.state === 'missing'
                 const isSynced = item.state === 'synced'
                 const isSyncingThis = syncingSourcePath === item.relativePath
+                const isRemote = /^https?:\/\//i.test(item.sourcePath)
                 const scopeDisplay = item.category ? `${item.space} / ${item.category}` : item.space
                 const displaySize = item.currentSize ?? item.recordedSize
 
@@ -653,7 +654,7 @@ export function RecordsTab({
                           </button>
                           <span className={`kb-badge ${stateMeta.badgeClass}`}>{stateMeta.label}</span>
                           <span className="kb-badge kb-badge-muted">
-                            {item.sourceMode === 'link' ? '引用源文件' : '副本归档'}
+                            {isRemote ? '远程同步' : item.sourceMode === 'link' ? '引用源文件' : '副本归档'}
                           </span>
                           <span className="kb-badge kb-badge-info">{scopeDisplay}</span>
                           {item.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
