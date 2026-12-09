@@ -27,6 +27,9 @@ export const ELEVATED_ACTION_META: Record<
 
 const ALLOWED_SET = new Set<string>(Object.keys(ELEVATED_ACTION_META))
 
+// 提权启动器总超时（含 UAC 等待与 DISM 等长耗时动作），超时后终止并释放写锁
+const ELEVATED_TIMEOUT_MS = 30 * 60 * 1000
+
 export function validateElevatedActionIds(actionIds: unknown): DiskCleanElevatedActionId[] {
   if (!Array.isArray(actionIds) || actionIds.length === 0) {
     throw new Error('请至少选择一项系统级清理动作')
@@ -52,8 +55,10 @@ export function buildElevatedPowerShellScript(
   actionIds: DiskCleanElevatedActionId[],
   resultFilePath: string,
 ): string {
+  // 纵深防御：即便调用方已校验，拼接脚本前仍在本函数入口复核白名单
+  const validated = validateElevatedActionIds(actionIds)
   const safeResultFile = escapePsSingleQuote(resultFilePath)
-  const actionsLiteral = actionIds.map((id) => `'${id}'`).join(',')
+  const actionsLiteral = validated.map((id) => `'${id}'`).join(',')
 
   return `
 $ErrorActionPreference = 'Continue'
@@ -65,13 +70,35 @@ function Remove-OldContent($dirPath, $days) {
   $skipped = @()
   if (-not (Test-Path -LiteralPath $dirPath)) { return @{ deleted = 0; skipped = @() } }
   $cutoff = (Get-Date).AddDays(-$days)
+  # 自写递归删除（禁止 Remove-Item 的递归模式）：每层判断 ReparsePoint，
+  # 联接仅删除链接本身绝不跟随；$days 年龄门槛只作用于顶层项
+  function Remove-EntrySafe($fullPath, $checkAge) {
+    $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+    if ($checkAge -and $days -gt 0 -and $item.LastWriteTime -gt $cutoff) { return $false }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      # 只删链接本身：Remove-Item 删目录联接在 NonInteractive 下会尝试弹确认，
+      # 故用 .NET Delete（目录联接用 Directory.Delete，文件链接用 File.Delete）
+      if ($item.PSIsContainer) {
+        [System.IO.Directory]::Delete($fullPath)
+      } else {
+        [System.IO.File]::Delete($fullPath)
+      }
+      return $true
+    }
+    if ($item.PSIsContainer) {
+      $children = Get-ChildItem -LiteralPath $fullPath -Force -ErrorAction SilentlyContinue
+      foreach ($child in $children) { $null = Remove-EntrySafe $child.FullName $false }
+      Remove-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+    } else {
+      Remove-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+    }
+    return $true
+  }
   $items = Get-ChildItem -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue
   foreach ($it in $items) {
-    if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-    if ($days -gt 0 -and $it.LastWriteTime -gt $cutoff) { continue }
     try {
-      Remove-Item -LiteralPath $it.FullName -Recurse -Force -ErrorAction Stop
-      $deleted += 1
+      $removed = Remove-EntrySafe $it.FullName $true
+      if ($removed) { $deleted += 1 }
     } catch {
       $skipped += @{ path = $it.FullName; reason = '文件被占用或无权限' }
     }
@@ -193,21 +220,46 @@ try {
     )
     let stdout = ''
     let stderr = ''
+    let settled = false
+    const finish = (outcome: { canceled: boolean; error?: string }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(outcome)
+    }
+    // 总超时兜底：UAC 被忽略或 DISM 等内层操作卡死时不能无限期占用 service 写锁
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) {
+          spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+            shell: false,
+            windowsHide: true,
+            stdio: 'ignore',
+          })
+        } else {
+          child.kill()
+        }
+      } catch {}
+      finish({
+        canceled: false,
+        error: '提权清理执行超时（30 分钟），已终止等待；若系统清理仍在后台进行，请稍后再试',
+      })
+    }, ELEVATED_TIMEOUT_MS)
     child.stdout.on('data', (c) => {
       stdout += String(c)
     })
     child.stderr.on('data', (c) => {
       stderr += String(c)
     })
-    child.on('error', (err) => resolve({ canceled: false, error: err.message }))
+    child.on('error', (err) => finish({ canceled: false, error: err.message }))
     child.on('close', (code) => {
       if (stdout.includes('CANCELED')) {
-        return resolve({ canceled: true })
+        return finish({ canceled: true })
       }
       if (code !== 0) {
-        return resolve({ canceled: false, error: stderr.trim() || `提权启动失败 (退出码 ${code})` })
+        return finish({ canceled: false, error: stderr.trim() || `提权启动失败 (退出码 ${code})` })
       }
-      resolve({ canceled: false })
+      finish({ canceled: false })
     })
   })
 

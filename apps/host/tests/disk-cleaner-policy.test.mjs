@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { permitsPluginFrame, requiredCapabilities, validatePluginArguments } from '../src/main/ipc/plugin-policy.ts'
+import {
+  permitsPluginFrame,
+  requiredCapabilities,
+  validatePluginArguments,
+  assertPluginPackageIdentity,
+} from '../src/main/ipc/plugin-policy.ts'
 import { validateElevatedActionIds, buildElevatedPowerShellScript } from '../src/main/services/disk-cleaner/elevated.ts'
 import { ScanSessionStore, SCAN_SESSION_TTL_MS } from '../src/main/services/disk-cleaner/session-store.ts'
 
@@ -93,6 +98,64 @@ test('disk-cleaner IPC argument shapes reject invalid payloads', () => {
   assert.throws(() => validatePluginArguments('plugin:disk-cleaner:get-drive-overview', ['extra']))
 })
 
+test('disk-cleaner deep argument validation rejects malformed nested fields', () => {
+  // 合法嵌套字段
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:disk-cleaner:clean-items', [
+      { ruleIds: ['system.recycle-bin'], recycleBinDrives: ['C:', 'd:'] },
+    ]),
+  )
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:disk-cleaner:rollback-migration', [{ migrationId: 'mig-123-abc' }]),
+  )
+
+  // 畸形嵌套字段必须在通道层被拒（不能直达 service 抛 TypeError）
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:run-migration', [{ candidateId: 'dev.maven', targetDrive: 123 }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:run-migration', [{ candidateId: 'C:\\Users\\Alice', targetDrive: 'D:' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ recycleBinDrives: 'C:' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ recycleBinDrives: ['C:\\Windows'] }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ ruleIds: 'system.temp' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ indices: ['0'] }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ indices: [-1] }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ mode: 'rm-everything' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-items', [{ path: 'C:\\Windows\\Temp' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-elevated', [{ actionIds: 'windows-temp' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:clean-elevated', [{}]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:rollback-migration', [{ migrationId: 42 }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:start-scan', [{ minFileBytes: '100MB' }]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:open-in-explorer', [{}]))
+  assert.throws(() => validatePluginArguments('plugin:disk-cleaner:open-system-setting', [{ target: 123 }]))
+})
+
+test('local zip installs cannot claim the official publisher (H1 install-time guard)', () => {
+  // 无可信来源（expected 缺省=本地 ZIP 安装）时声明官方发布者必须被拒
+  assert.throws(
+    () => assertPluginPackageIdentity({ id: 'disk-cleaner', version: '1.0.0', publisher: 'doujiao-official' }),
+    /官方/,
+  )
+  assert.throws(
+    () => assertPluginPackageIdentity({ id: 'anything', version: '1.0.0', publisher: 'doujiao-official' }),
+    /官方/,
+  )
+  // 第三方本地包可正常安装
+  assert.doesNotThrow(() => assertPluginPackageIdentity({ id: 'my-plugin', version: '1.0.0', publisher: 'alice' }))
+  assert.doesNotThrow(() => assertPluginPackageIdentity({ id: 'my-plugin', version: '1.0.0' }))
+  // 经可信渠道（registry 签名/内置 sha 校验后传入 expected）官方包可装
+  assert.doesNotThrow(() =>
+    assertPluginPackageIdentity(
+      { id: 'disk-cleaner', version: '1.0.0', publisher: 'doujiao-official' },
+      { id: 'disk-cleaner', version: '1.0.0', publisher: 'doujiao-official' },
+    ),
+  )
+  // expected 身份不匹配必须被拒
+  assert.throws(() =>
+    assertPluginPackageIdentity(
+      { id: 'disk-cleaner', version: '9.9.9', publisher: 'doujiao-official' },
+      { id: 'disk-cleaner', version: '1.0.0', publisher: 'doujiao-official' },
+    ),
+  )
+})
+
 test('every channel registered in disk-cleaner/ipc.ts is covered by plugin-policy', async () => {
   const src = await readFile(new URL('../src/main/services/disk-cleaner/ipc.ts', import.meta.url), 'utf8')
   const channels = [...src.matchAll(/pluginHandler\(\s*'(plugin:disk-cleaner:[^']+)'/g)].map((m) => m[1])
@@ -114,6 +177,13 @@ test('elevated action whitelist rejects unknown or empty actions and builds hard
   const script = buildElevatedPowerShellScript(['windows-temp'], 'C:\\Users\\Alice\\AppData\\Roaming\\doujiao\\res.json')
   assert.match(script, /Remove-OldContent/)
   assert.match(script, /'windows-temp'/)
+  // H2: 不得使用 Remove-Item -Recurse（会跟随子目录联接删除目标真实数据）；
+  // 脚本须逐层判断 ReparsePoint 并递归自删除
+  assert.doesNotMatch(script, /Remove-Item[^\n]*-Recurse/)
+  assert.ok((script.match(/ReparsePoint/g) || []).length >= 2, 'script must check reparse points at every level')
+  // 导出函数入口自校验：未登记 actionId 必须在拼接脚本前被拒（纵深防御）
+  assert.throws(() => buildElevatedPowerShellScript(['windows-temp; calc.exe'], 'C:\\x.json'))
+  assert.throws(() => buildElevatedPowerShellScript([], 'C:\\x.json'))
 })
 
 test('ScanSessionStore expires scan snapshots after 10 minutes', () => {

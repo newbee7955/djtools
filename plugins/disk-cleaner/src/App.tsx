@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getSDK,
   type DiskCleanElevatedActionId,
@@ -43,6 +43,8 @@ export default function App() {
 
   const [busy, setBusy] = useState(false)
   const [lastCleanResult, setLastCleanResult] = useState<DiskCleanExecutionResult | null>(null)
+  const [backupCleanNotice, setBackupCleanNotice] = useState<{ actualFreedBytes: number } | null>(null)
+  const taskDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [showFirstRun, setShowFirstRun] = useState(() => {
     try {
@@ -118,14 +120,25 @@ export default function App() {
 
     const unsubTask = api.onTaskProgress((ev) => {
       setTaskProgress(ev)
+      if (taskDoneTimerRef.current) {
+        clearTimeout(taskDoneTimerRef.current)
+        taskDoneTimerRef.current = null
+      }
       if (ev.done) {
-        setTimeout(() => setTaskProgress(null), 2000)
+        taskDoneTimerRef.current = setTimeout(() => {
+          taskDoneTimerRef.current = null
+          setTaskProgress(null)
+        }, 2000)
       }
     })
 
     return () => {
       unsubScan()
       unsubTask()
+      if (taskDoneTimerRef.current) {
+        clearTimeout(taskDoneTimerRef.current)
+        taskDoneTimerRef.current = null
+      }
     }
   }, [api, refreshOverview, refreshHistory, refreshMigrations])
 
@@ -136,6 +149,10 @@ export default function App() {
     if (!api) return
     setErrorMsg(null)
     setLastCleanResult(null)
+    setBackupCleanNotice(null)
+    // 清空上一次扫描结果与中间态，避免重扫期间展示过期数据并被误操作
+    setScanResult(null)
+    setInterimRules([])
     try {
       await api.startScan({ minFileBytes: 100 * 1024 * 1024 })
     } catch (err) {
@@ -310,15 +327,8 @@ export default function App() {
       const res = await api.cleanupMigrationBackup({ migrationId })
       if (res.error) setErrorMsg(res.error)
       else if (!res.canceled) {
-        setLastCleanResult({
-          requestedCount: 1,
-          deletedFiles: 1,
-          estimatedFreedBytes: res.record?.sizeBytes ?? 0,
-          actualFreedBytes: res.actualFreedBytes ?? 0,
-          usedRecycleBin: false,
-          skipped: [],
-          errors: [],
-        })
+        // 删除备份是独立成功提示，不伪造 DiskCleanExecutionResult 冒充宿主清理结果
+        setBackupCleanNotice({ actualFreedBytes: res.actualFreedBytes ?? 0 })
         await Promise.all([refreshOverview(), refreshHistory()])
       }
     } catch (err) {
@@ -439,6 +449,16 @@ export default function App() {
             )}
           </div>
           <button className="dc-btn dc-btn-sm" onClick={() => setLastCleanResult(null)}>关闭</button>
+        </div>
+      )}
+
+      {/* 删除迁移备份成功提示（独立于清理结果横幅） */}
+      {backupCleanNotice && (
+        <div className="dc-banner dc-banner-success">
+          <div>
+            <strong>C 盘迁移备份已删除，实际腾出 C 盘空间 {formatBytes(backupCleanNotice.actualFreedBytes)}</strong>
+          </div>
+          <button className="dc-btn dc-btn-sm" onClick={() => setBackupCleanNotice(null)}>关闭</button>
         </div>
       )}
 

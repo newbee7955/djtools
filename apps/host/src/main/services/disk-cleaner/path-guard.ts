@@ -11,9 +11,22 @@ const SHORT_PROTECTED_ROOT_SEGMENTS = new Set([
   'system~1',
 ])
 
+// 系统盘根目录下整棵受保护的系统/恢复目录（其内容同样禁止经通用清理删除）
+const PROTECTED_SYSTEM_ROOT_SEGMENTS = new Set([
+  'windows.old',
+  '$winreagent',
+  'config.msi',
+  'perflogs',
+  '$windows.~bt',
+  '$windows.~ws',
+])
+
 export interface ProtectedPathOptions {
   userDataDir?: string
   systemDrive?: string
+  // 当前用户主目录（%USERPROFILE%）：其本身受保护，内部缓存仍可清理。
+  // 主目录被重定向到非系统盘或非 \Users 路径时（企业漫游配置场景）同样生效。
+  userProfileDir?: string
 }
 
 export interface SafeDeleteOptions {
@@ -23,6 +36,7 @@ export interface SafeDeleteOptions {
   signal?: AbortSignal
   userDataDir?: string
   systemDrive?: string
+  userProfileDir?: string
 }
 
 export interface SafeDeleteSkipped {
@@ -116,9 +130,17 @@ function checkProtectedNormalized(normalized: string, options: ProtectedPathOpti
     return true
   }
 
+  // 任意盘符的 Users 根目录及每个用户目录本身受保护（<Drive>:\Users 与 <Drive>:\Users\<name>；
+  // 用户配置重定向到非系统盘时同样生效，目录内部缓存仍可清理）
+  {
+    const segments = afterDrive.split('\\').filter(Boolean)
+    if (segments[0] === 'users' && segments.length <= 2) return true
+  }
+
   // 系统盘核心保护目录及 8.3 短名别名
   if (lower.startsWith(sysDrive + '\\')) {
     if (SHORT_PROTECTED_ROOT_SEGMENTS.has(firstSeg)) return true
+    if (PROTECTED_SYSTEM_ROOT_SEGMENTS.has(firstSeg)) return true
 
     const protectedRoots = [
       `${sysDrive}\\windows`,
@@ -132,12 +154,15 @@ function checkProtectedNormalized(normalized: string, options: ProtectedPathOpti
 
     // C:\ProgramData 根目录本身保护（允许其下已知非 Microsoft 缓存子目录）
     if (lower === `${sysDrive}\\programdata`) return true
+  }
 
-    // C:\Users 根目录及每个用户目录本身（C:\Users\<name>）受保护
-    if (lower === `${sysDrive}\\users`) return true
-    if (lower.startsWith(`${sysDrive}\\users\\`)) {
-      const rest = lower.slice(`${sysDrive}\\users\\`.length).split('\\').filter(Boolean)
-      if (rest.length <= 1) return true
+  // 当前用户主目录本身保护（任意盘符/任意位置，如 D:\Home\Alice）；内部缓存目录仍可清理
+  if (options.userProfileDir) {
+    try {
+      const profile = normalizeWinPath(options.userProfileDir).toLowerCase()
+      if (lower === profile) return true
+    } catch {
+      return true
     }
   }
 
@@ -284,6 +309,7 @@ export async function safeDeletePath(
   const protectedOpts: ProtectedPathOptions = {
     userDataDir: options.userDataDir,
     systemDrive: options.systemDrive,
+    userProfileDir: options.userProfileDir,
   }
 
   let normalized: string
@@ -304,6 +330,14 @@ export async function safeDeletePath(
     typeof options.olderThanDays === 'number' && options.olderThanDays > 0
       ? nowMs - options.olderThanDays * 24 * 60 * 60 * 1000
       : null
+
+  // 清理根的真实路径（TOCTOU  containment 复核基准）：子目录解析后必须仍位于此根内
+  let rootRealLower = normalized.toLowerCase()
+  try {
+    rootRealLower = normalizeWinPath(await realpath(normalized)).toLowerCase()
+  } catch {
+    // 根尚不存在时保持字面路径，walk 内 lstat 会返回 ENOENT 直接结束
+  }
 
   async function walk(current: string, isRoot: boolean): Promise<boolean> {
     if (options.signal?.aborted) {
@@ -358,6 +392,38 @@ export async function safeDeletePath(
     try {
       dirHandle = await opendir(current)
     } catch (err) {
+      result.skipped.push({ path: current, reason: formatFsErrorReason(err) })
+      return false
+    }
+
+    // TOCTOU 复核：opendir 后重新 lstat + realpath containment，
+    // 防止「lstat 非链接 → opendir」之间目录被替换为联接后跟随到根外目录
+    try {
+      const rechecked = await lstat(current)
+      if (rechecked.isSymbolicLink()) {
+        try {
+          dirHandle.close()
+        } catch {}
+        if (isRoot && options.keepRootDir) {
+          result.skipped.push({ path: current, reason: '目标为符号链接/目录联接，不进入清理' })
+          return false
+        }
+        await removeLinkOnly(current)
+        result.deletedFiles += 1
+        return true
+      }
+      const realCurrent = normalizeWinPath(await realpath(current)).toLowerCase()
+      if (realCurrent !== rootRealLower && !realCurrent.startsWith(rootRealLower + '\\')) {
+        try {
+          dirHandle.close()
+        } catch {}
+        result.skipped.push({ path: current, reason: '路径解析后位于清理根目录之外，已跳过' })
+        return false
+      }
+    } catch (err) {
+      try {
+        dirHandle.close()
+      } catch {}
       result.skipped.push({ path: current, reason: formatFsErrorReason(err) })
       return false
     }

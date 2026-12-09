@@ -25,6 +25,7 @@ export interface AdvisorContext {
   appDataDir?: string
   userDataDir?: string
   systemDrive?: string
+  userProfileDir?: string
 }
 
 export interface LargeFileAdvice {
@@ -39,7 +40,9 @@ const DAY_MS = 24 * 60 * 60 * 1000
 
 const INSTALLER_EXTS = new Set(['.exe', '.msi', '.iso', '.img'])
 const ARCHIVE_EXTS = new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.tgz', '.xz', '.bz2'])
-const TEMP_LOG_EXTS = new Set(['.log', '.dmp', '.etl', '.tmp', '.bak', '.old'])
+const TEMP_LOG_EXTS = new Set(['.log', '.dmp', '.etl', '.tmp'])
+// .bak/.old 可能是用户手工备份（数据库/文档），只在缓存/系统类位置才给出删除建议
+const BACKUP_EXTS = new Set(['.bak', '.old'])
 const PERSONAL_MEDIA_DOC_EXTS = new Set([
   // 视频
   '.mp4', '.mkv', '.mov', '.avi', '.wmv', '.flv', '.webm', '.m4v', '.ts', '.mts',
@@ -84,7 +87,7 @@ export function adviseLargeFile(entry: LargeFileCandidate, ctx: AdvisorContext):
   const sysDrive = (ctx.systemDrive || process.env.SystemDrive || 'C:').slice(0, 2).toLowerCase()
 
   // 1. 命中系统保护名单
-  if (isProtectedPath(normalized, { userDataDir: ctx.userDataDir, systemDrive: ctx.systemDrive })) {
+  if (isProtectedPath(normalized, { userDataDir: ctx.userDataDir, systemDrive: ctx.systemDrive, userProfileDir: ctx.userProfileDir })) {
     if (
       lower.startsWith(`${sysDrive}\\program files\\`) ||
       lower.startsWith(`${sysDrive}\\program files (x86)\\`)
@@ -146,12 +149,34 @@ export function adviseLargeFile(entry: LargeFileCandidate, ctx: AdvisorContext):
     }
   }
 
-  // 3.3 日志 / 转储 / 临时 / 备份
+  // 3.3 日志 / 转储 / 临时文件
   if (TEMP_LOG_EXTS.has(ext)) {
     return {
       risk: 'caution',
-      reason: '日志、崩溃转储或临时备份文件，通常可以清理。',
+      reason: '日志、崩溃转储或临时文件，通常可以清理。',
       actions: ['trash', 'permanent', 'open'],
+    }
+  }
+
+  // 3.3b 备份文件（.bak/.old）：个人目录里很可能是手工备份，只给定位不给删除建议；
+  // 位于应用数据/下载/系统目录时才按缓存处理
+  if (BACKUP_EXTS.has(ext)) {
+    const inCacheOrSystem =
+      isInsideDir(lower, ctx.appDataDir) ||
+      isInsideDir(lower, ctx.downloadsDir) ||
+      lower.startsWith(`${sysDrive}\\windows\\`) ||
+      lower.startsWith(`${sysDrive}\\programdata\\`)
+    if (inCacheOrSystem) {
+      return {
+        risk: 'caution',
+        reason: '位于应用数据或系统目录的备份/旧版本文件，通常可以清理。',
+        actions: ['trash', 'permanent', 'open'],
+      }
+    }
+    return {
+      risk: 'caution',
+      reason: '该文件是备份文件且位于个人目录，可能是手动备份，未给出删除建议，请确认用途后自行处理。',
+      actions: ['open'],
     }
   }
 

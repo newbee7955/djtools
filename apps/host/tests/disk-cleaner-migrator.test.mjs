@@ -171,6 +171,81 @@ test('preflight rejects system drive, non-NTFS drive, removable drive, insuffici
   }
 })
 
+test('recoverIncompleteMigrations rolls back planned/copying/copied crashes and preserves source', async () => {
+  for (const status of ['planned', 'copying', 'copied']) {
+    const { root, source, target, dataDir } = await makeFixture()
+    try {
+      // 半成品目标副本（复制中途崩溃残留）
+      await mkdir(target, { recursive: true })
+      await writeFile(join(target, 'a.jar'), 'artifact-a-content')
+
+      const ledgerPath = join(dataDir, 'migrations.json')
+      await writeFile(
+        ledgerPath,
+        JSON.stringify([
+          {
+            id: `mig-crash-${status}`,
+            candidateId: 'dev.maven.repo',
+            name: 'Maven Repo',
+            sourcePath: source,
+            targetPath: target,
+            status,
+            sizeBytes: 38,
+            fileCount: 2,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        ]),
+      )
+
+      const migrator = new DiskMigrator(dataDir)
+      const notices = await migrator.recoverIncompleteMigrations()
+      assert.equal(notices.length, 1, status)
+      assert.equal((await lstat(source)).isSymbolicLink(), false, status)
+      assert.equal(await readFile(join(source, 'a.jar'), 'utf8'), 'artifact-a-content', status)
+      await assert.rejects(() => stat(target), `target copy should be cleaned for ${status}`)
+      const records = await migrator.listRecords()
+      assert.equal(records[0].status, 'rolled-back', status)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('rollback refuses to delete a regular directory standing at sourcePath and keeps backup', async () => {
+  const { root, source, target, dataDir } = await makeFixture()
+  try {
+    const migrator = new DiskMigrator(dataDir, { minFreeBufferBytes: 1024 })
+    const rec = await migrator.migrate({
+      candidateId: 'dev.maven.repo',
+      name: 'Maven Repo',
+      sourcePath: source,
+      targetPath: target,
+      targetDrive: MOCK_DRIVE,
+      runningProcesses: new Set(),
+    })
+    assert.equal(rec.status, 'pending-cleanup')
+
+    // 模拟手动恢复：删掉联接，在源路径放回普通目录（含标记文件）
+    const { rmdir } = await import('node:fs/promises')
+    await rmdir(source)
+    await mkdir(source, { recursive: true })
+    await writeFile(join(source, 'manual-marker.txt'), 'manual-data')
+
+    await assert.rejects(
+      () => migrator.rollback(rec.id),
+      /普通目录/,
+    )
+    // 普通目录与标记文件必须原样保留，备份不能被动，记录状态不变（可修正后重试）
+    assert.equal(await readFile(join(source, 'manual-marker.txt'), 'utf8'), 'manual-data')
+    assert.equal(await readFile(join(rec.backupPath, 'a.jar'), 'utf8'), 'artifact-a-content')
+    const records = await migrator.listRecords()
+    assert.equal(records.find((r) => r.id === rec.id)?.status, 'pending-cleanup')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('recoverIncompleteMigrations handles crashes at copied, renamed, and linked states', async () => {
   const { root, source, target, dataDir } = await makeFixture()
   try {

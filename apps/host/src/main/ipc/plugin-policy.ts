@@ -95,6 +95,29 @@ register(
 export function requiredCapabilities(channel: string): readonly string[] {
   return capabilities.get(channel) ?? []
 }
+
+/**
+ * 插件包安装身份校验（安装阶段纵深防御）：
+ * - 经可信渠道安装（内置 sha256 校验 / 已签名 registry 记录）时传入 expected，要求 id/version/publisher 全匹配；
+ * - 本地 ZIP 安装（无 expected）不得声明官方发布者 doujiao-official，
+ *   防止第三方包自声明官方身份冒充 disk.clean 等官方专属能力。
+ */
+export function assertPluginPackageIdentity(
+  manifest: { id?: unknown; version?: unknown; publisher?: unknown },
+  expected?: { id: string; version?: string; publisher?: string },
+): void {
+  if (expected) {
+    if (
+      manifest.id !== expected.id ||
+      (expected.version !== undefined && manifest.version !== expected.version) ||
+      (expected.publisher !== undefined && manifest.publisher !== expected.publisher)
+    )
+      throw Error('插件包身份与所选发布版本不匹配')
+    return
+  }
+  if (manifest.publisher === 'doujiao-official')
+    throw Error('本地安装的插件包不能声明官方发布者 doujiao-official，官方插件请通过应用商店或内置渠道安装')
+}
 export function permitsPluginFrame(
   event: { sender: Contents; senderFrame?: Frame | null },
   registered: Contents | undefined,
@@ -418,6 +441,97 @@ function validateKbSourceSyncOptions(opts: unknown): void {
     }
   }
 }
+const DISK_CLEANER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const DISK_CLEANER_DRIVE_RE = /^[A-Za-z]:$/
+
+function assertDiskCleanerId(value: unknown, message: string): void {
+  if (typeof value !== 'string' || !DISK_CLEANER_ID_RE.test(value)) throw Error(message)
+}
+
+function assertDiskCleanerKeys(req: Record<string, unknown>, allowed: string[], message: string): void {
+  for (const key of Object.keys(req)) {
+    if (!allowed.includes(key)) throw Error(message)
+  }
+}
+
+function validateDiskCleanerArguments(channel: string, args: unknown[]): void {
+  const action = channel.slice('plugin:disk-cleaner:'.length)
+  if (action === 'start-scan') {
+    if (args[0] === undefined) return
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['minFileBytes'], '扫描参数无效')
+    if (
+      req.minFileBytes !== undefined &&
+      (typeof req.minFileBytes !== 'number' || !Number.isFinite(req.minFileBytes) || req.minFileBytes < 0)
+    )
+      throw Error('扫描阈值无效')
+    return
+  }
+  if (action === 'clean-items') {
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['ruleIds', 'scanId', 'indices', 'mode', 'recycleBinDrives'], '清理参数无效')
+    if (req.ruleIds !== undefined) {
+      if (!Array.isArray(req.ruleIds) || req.ruleIds.length > 500) throw Error('清理规则无效')
+      for (const id of req.ruleIds) assertDiskCleanerId(id, '清理规则无效')
+    }
+    if (req.scanId !== undefined) assertDiskCleanerId(req.scanId, '扫描 ID 无效')
+    if (req.indices !== undefined) {
+      if (!Array.isArray(req.indices) || req.indices.length > 1000) throw Error('大文件序号无效')
+      for (const idx of req.indices) {
+        if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0) throw Error('大文件序号无效')
+      }
+    }
+    if (req.mode !== undefined && req.mode !== 'trash' && req.mode !== 'permanent') throw Error('清理模式无效')
+    if (req.recycleBinDrives !== undefined) {
+      if (!Array.isArray(req.recycleBinDrives) || req.recycleBinDrives.length > 26) throw Error('回收站盘符无效')
+      for (const d of req.recycleBinDrives) {
+        if (typeof d !== 'string' || !DISK_CLEANER_DRIVE_RE.test(d)) throw Error('回收站盘符无效')
+      }
+    }
+    return
+  }
+  if (action === 'clean-elevated') {
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['actionIds'], '提权清理参数无效')
+    if (!Array.isArray(req.actionIds) || req.actionIds.length === 0 || req.actionIds.length > 64)
+      throw Error('提权清理参数无效')
+    for (const id of req.actionIds) assertDiskCleanerId(id, '提权清理动作无效')
+    return
+  }
+  if (action === 'run-migration') {
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['candidateId', 'targetDrive'], '迁移参数无效')
+    assertDiskCleanerId(req.candidateId, '迁移目标无效')
+    if (typeof req.targetDrive !== 'string' || !DISK_CLEANER_DRIVE_RE.test(req.targetDrive))
+      throw Error('迁移目标磁盘无效')
+    return
+  }
+  if (action === 'rollback-migration' || action === 'cleanup-migration-backup') {
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['migrationId'], '迁移记录参数无效')
+    assertDiskCleanerId(req.migrationId, '迁移记录无效')
+    return
+  }
+  if (action === 'open-in-explorer') {
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['scanId', 'index', 'ruleId', 'migrationId', 'candidateId'], '定位参数无效')
+    if (Object.keys(req).length === 0) throw Error('定位参数无效')
+    if (req.scanId !== undefined) assertDiskCleanerId(req.scanId, '扫描 ID 无效')
+    if (req.ruleId !== undefined) assertDiskCleanerId(req.ruleId, '规则 ID 无效')
+    if (req.migrationId !== undefined) assertDiskCleanerId(req.migrationId, '迁移记录无效')
+    if (req.candidateId !== undefined) assertDiskCleanerId(req.candidateId, '迁移目标无效')
+    if (req.index !== undefined && (typeof req.index !== 'number' || !Number.isInteger(req.index) || req.index < 0))
+      throw Error('大文件序号无效')
+    return
+  }
+  if (action === 'open-system-setting') {
+    const req = args[0] as Record<string, unknown>
+    assertDiskCleanerKeys(req, ['target'], '系统设置参数无效')
+    if (typeof req.target !== 'string' || req.target.length === 0 || req.target.length > 64 || /[\x00-\x1f\x7f\\]/.test(req.target))
+      throw Error('系统设置目标无效')
+  }
+}
+
 export function validatePluginArguments(channel: string, args: unknown[]) {
   const signature = shapes.get(channel)
   if (signature === undefined) throw Error('未知插件操作')
@@ -452,6 +566,8 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
   }
   if (channel === 'plugin:clipboard:pause' && ((args[0] as number) < 0 || (args[0] as number) > 10080))
     throw Error('暂停时长无效')
+  // disk-cleaner 深层校验：只接受 ID/枚举/盘符等结构化字段，绝不把畸形嵌套对象透传到 service
+  if (channel.startsWith('plugin:disk-cleaner:')) validateDiskCleanerArguments(channel, args)
   if (channel === 'plugin:clipboard:set-settings') {
     const values = args[0] as Record<string, unknown>
     for (const [key, value] of Object.entries(values)) {

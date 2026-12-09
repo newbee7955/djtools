@@ -126,6 +126,97 @@ export const LargeFilesTab: React.FC<LargeFilesTabProps> = ({
 
   const rootTotal = dirTree.reduce((s, n) => s + n.sizeBytes, 0)
 
+  const renderBody = () => {
+    if (scanningFull && largeFiles.length === 0) {
+      return <div className="dc-empty">后台线程正在遍历 C 盘目录，请稍候…</div>
+    }
+    if (view === 'tree') {
+      if (dirTree.length === 0) {
+        return <div className="dc-empty">暂无目录占用树数据。</div>
+      }
+      return (
+        <div>
+          {dirTree.map((node) => (
+            <DirTreeNodeRow key={node.displayPath} node={node} depth={0} parentSize={rootTotal} />
+          ))}
+        </div>
+      )
+    }
+    if (filteredFiles.length === 0) {
+      return <div className="dc-empty">当前筛选条件下没有匹配的大文件。</div>
+    }
+    return (
+      <div className="dc-list">
+        {filteredFiles.map((f) => {
+          const deletable = f.actions.includes('trash') || f.actions.includes('permanent')
+          const checked = selected.has(f.index)
+          return (
+            <div key={f.index} className="dc-row">
+              <div className="dc-row-head">
+                <div className="dc-row-left">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={!deletable || busy}
+                    onChange={() => {
+                      if (!deletable) return
+                      setSelected((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(f.index)) next.delete(f.index)
+                        else next.add(f.index)
+                        return next
+                      })
+                    }}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="dc-row-title">{f.name}</span>
+                      <span className={`dc-badge dc-badge-${f.risk}`}>{RISK_LABEL[f.risk]}</span>
+                      <span style={{ fontSize: 11, color: 'var(--dc-text-subtle)' }}>修改于 {formatAgeDays(f.mtimeMs)}</span>
+                    </div>
+                    <div className="dc-row-path">{f.displayPath}</div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                  <strong style={{ fontSize: 13, marginRight: 4 }}>{formatBytes(f.sizeBytes)}</strong>
+                  {f.actions.includes('trash') && (
+                    <button
+                      className="dc-btn dc-btn-sm"
+                      disabled={busy}
+                      onClick={() => onDeleteFiles([f.index], 'trash')}
+                    >
+                      进回收站
+                    </button>
+                  )}
+                  {f.actions.includes('permanent') && (
+                    <button className="dc-btn dc-btn-danger dc-btn-sm" disabled={busy} onClick={() => onDeleteFiles([f.index], 'permanent')}>
+                      永久删除
+                    </button>
+                  )}
+                  {f.actions.includes('migrate') && (
+                    <button className="dc-btn dc-btn-sm" onClick={onGoMigrate}>
+                      迁移建议
+                    </button>
+                  )}
+                  {f.openSettingTarget && (
+                    <button className="dc-btn dc-btn-sm" onClick={() => onOpenSetting(f.openSettingTarget!)}>
+                      应用卸载
+                    </button>
+                  )}
+                  <button className="dc-btn dc-btn-sm" onClick={() => onOpenFile(f.index)}>
+                    打开位置
+                  </button>
+                </div>
+              </div>
+              <div className="dc-row-reason">{f.reason}</div>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
   if (!scanId && !scanningFull) {
     return (
       <div className="dc-card dc-empty">
@@ -211,99 +302,7 @@ export const LargeFilesTab: React.FC<LargeFilesTabProps> = ({
           </div>
         )}
 
-        {scanningFull && largeFiles.length === 0 ? (
-          <div className="dc-empty">后台线程正在遍历 C 盘目录，请稍候…</div>
-        ) : view === 'tree' ? (
-          dirTree.length === 0 ? (
-            <div className="dc-empty">暂无目录占用树数据。</div>
-          ) : (
-            <div>
-              {dirTree.map((node) => (
-                <DirTreeNodeRow key={node.displayPath} node={node} depth={0} parentSize={rootTotal} />
-              ))}
-            </div>
-          )
-        ) : filteredFiles.length === 0 ? (
-          <div className="dc-empty">当前筛选条件下没有匹配的大文件。</div>
-        ) : (
-          <div className="dc-list">
-            {filteredFiles.map((f) => {
-              const deletable = f.actions.includes('trash') || f.actions.includes('permanent')
-              const checked = selected.has(f.index)
-              return (
-                <div key={f.index} className="dc-row">
-                  <div className="dc-row-head">
-                    <div className="dc-row-left">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={!deletable || busy}
-                        onChange={() => {
-                          if (!deletable) return
-                          setSelected((prev) => {
-                            const next = new Set(prev)
-                            if (next.has(f.index)) next.delete(f.index)
-                            else next.add(f.index)
-                            return next
-                          })
-                        }}
-                      />
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span className="dc-row-title">{f.name}</span>
-                          <span className={`dc-badge dc-badge-${f.risk}`}>{RISK_LABEL[f.risk]}</span>
-                          <span style={{ fontSize: 11, color: 'var(--dc-text-subtle)' }}>
-                            修改于 {formatAgeDays(f.mtimeMs)}
-                          </span>
-                        </div>
-                        <div className="dc-row-path">{f.displayPath}</div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                      <strong style={{ fontSize: 13, marginRight: 4 }}>{formatBytes(f.sizeBytes)}</strong>
-                      {f.actions.includes('trash') && (
-                        <button
-                          className="dc-btn dc-btn-sm"
-                          disabled={busy}
-                          onClick={() => onDeleteFiles([f.index], 'trash')}
-                        >
-                          进回收站
-                        </button>
-                      )}
-                      {f.actions.includes('permanent') && (
-                        <button
-                          className="dc-btn dc-btn-danger dc-btn-sm"
-                          disabled={busy}
-                          onClick={() => onDeleteFiles([f.index], 'permanent')}
-                        >
-                          永久删除
-                        </button>
-                      )}
-                      {f.actions.includes('migrate') && (
-                        <button className="dc-btn dc-btn-sm" onClick={onGoMigrate}>
-                          迁移建议
-                        </button>
-                      )}
-                      {f.openSettingTarget && (
-                        <button
-                          className="dc-btn dc-btn-sm"
-                          onClick={() => onOpenSetting(f.openSettingTarget!)}
-                        >
-                          应用卸载
-                        </button>
-                      )}
-                      <button className="dc-btn dc-btn-sm" onClick={() => onOpenFile(f.index)}>
-                        打开位置
-                      </button>
-                    </div>
-                  </div>
-                  <div className="dc-row-reason">{f.reason}</div>
-                </div>
-              )
-            })}
-          </div>
-        )}
+        {renderBody()}
       </div>
     </div>
   )

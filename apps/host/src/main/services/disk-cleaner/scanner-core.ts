@@ -252,6 +252,9 @@ export async function scanRulesPhase(options: Phase1ScanOptions = {}): Promise<{
       sizeBytes = options.recycleBinBytes ?? 0
       fileCount = options.recycleBinCount ?? 0
     } else {
+      // 受保护/仅指引规则永远不会被自动清理，跳过递归测量避免 Installer/Prefetch 等
+      // 大目录拖慢第一阶段扫描；但仍登记 matchedPathToRule 供大文件归类
+      const skipMeasure = rule.risk === 'protected' || rule.clean.kind === 'guide'
       const measureOpts =
         rule.clean.kind === 'contents'
           ? {
@@ -263,11 +266,12 @@ export async function scanRulesPhase(options: Phase1ScanOptions = {}): Promise<{
           : { nowMs, signal: options.signal }
 
       for (const p of matchedPaths) {
+        matchedPathToRule.set(p.toLowerCase(), rule)
+        if (skipMeasure) continue
         if (options.signal?.aborted) break
         const m = await measurePathSize(p, measureOpts)
         sizeBytes += m.sizeBytes
         fileCount += m.fileCount
-        matchedPathToRule.set(p.toLowerCase(), rule)
       }
     }
 
