@@ -702,6 +702,33 @@ export class KbIndexCoordinator {
         this.enqueueInternal(relPath, 'edit', false)
       }
 
+      // Backfill connector identity columns for remote docs indexed before they existed.
+      try {
+        const missingRemote = this.store.listDocumentsMissingRemoteColumns()
+        if (missingRemote.length > 0) {
+          const items: Array<{ path: string; connectorId: string; sourceRemoteId: string }> = []
+          for (const relPath of missingRemote) {
+            const info = diskFiles.get(relPath)
+            if (!info) continue
+            try {
+              const text = await readFile(info.absPath, 'utf8')
+              const { frontMatter } = parseEntryMarkdown(text)
+              const src = (frontMatter as Record<string, unknown>).source as Record<string, unknown> | undefined
+              const remote = src?.remote as Record<string, unknown> | undefined
+              const connectorId = typeof remote?.connectorId === 'string' ? remote.connectorId.trim() : ''
+              const ext = remote?.externalId
+              const externalId = typeof ext === 'string' || typeof ext === 'number' ? String(ext).trim() : ''
+              if (connectorId && externalId) items.push({ path: relPath, connectorId, sourceRemoteId: externalId })
+            } catch {
+              // skip unreadable entry
+            }
+          }
+          if (items.length > 0) this.store.backfillRemoteColumns(items)
+        }
+      } catch {
+        // backfill is best-effort; upserts keep columns current afterwards
+      }
+
       if (this.queue.size > 0) {
         this.kickPump()
       } else {
@@ -1237,6 +1264,20 @@ export class KbIndexCoordinator {
       ? (rawSourceType as KbSourceType)
       : 'file'
 
+    const remoteObj =
+      sourceObj.remote && typeof sourceObj.remote === 'object' && !Array.isArray(sourceObj.remote)
+        ? (sourceObj.remote as Record<string, unknown>)
+        : {}
+    const connectorId =
+      typeof remoteObj.connectorId === 'string' && remoteObj.connectorId.trim()
+        ? remoteObj.connectorId.trim().slice(0, 128)
+        : null
+    const sourceRemoteIdRaw = remoteObj.externalId
+    const sourceRemoteId =
+      typeof sourceRemoteIdRaw === 'string' || typeof sourceRemoteIdRaw === 'number'
+        ? String(sourceRemoteIdRaw).trim().slice(0, 128) || null
+        : null
+
     const aiObj =
       frontMatter.ai && typeof frontMatter.ai === 'object'
         ? (frontMatter.ai as Record<string, unknown>)
@@ -1369,6 +1410,8 @@ export class KbIndexCoordinator {
       capturedAt,
       updatedAt,
       aiStatus,
+      sourceRemoteId,
+      connectorId,
       chunks: upsertChunks
     })
 

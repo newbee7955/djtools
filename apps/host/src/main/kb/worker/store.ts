@@ -57,6 +57,8 @@ export interface UpsertDocumentInput {
   capturedAt: string
   updatedAt: string
   aiStatus: KbAiStatus
+  sourceRemoteId?: string | null
+  connectorId?: string | null
   chunks: UpsertChunkInput[]
 }
 
@@ -81,6 +83,8 @@ export interface KbDocumentRecord {
   capturedAt: string
   updatedAt: string
   aiStatus: KbAiStatus
+  sourceRemoteId: string | null
+  connectorId: string | null
 }
 
 /** Lightweight document stamp used during incremental startup scans. */
@@ -156,7 +160,9 @@ CREATE TABLE IF NOT EXISTS documents (
   source_type TEXT NOT NULL,
   captured_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  ai_status TEXT NOT NULL
+  ai_status TEXT NOT NULL,
+  source_remote_id TEXT,
+  connector_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_documents_space_status ON documents(space, status);
@@ -234,7 +240,10 @@ function mapDocumentRow(row: Record<string, unknown>): KbDocumentRecord {
     sourceType: String(row.source_type) as KbSourceType,
     capturedAt: String(row.captured_at),
     updatedAt: String(row.updated_at),
-    aiStatus: String(row.ai_status) as KbAiStatus
+    aiStatus: String(row.ai_status) as KbAiStatus,
+    sourceRemoteId:
+      row.source_remote_id === null || row.source_remote_id === undefined ? null : String(row.source_remote_id),
+    connectorId: row.connector_id === null || row.connector_id === undefined ? null : String(row.connector_id)
   }
 }
 
@@ -289,6 +298,7 @@ export class KbIndexStore {
     db.exec('PRAGMA journal_mode = WAL;')
     db.exec('PRAGMA synchronous = NORMAL;')
     db.exec(SCHEMA_SQL)
+    this.ensureRemoteColumns(db)
 
     this.db = db
 
@@ -350,6 +360,59 @@ export class KbIndexStore {
     this.requireDb()
     this.writeMeta(config)
     this.pendingCorruptionRebuild = false
+  }
+
+  /** Add connector identity columns to pre-connector databases (idempotent migration). */
+  private ensureRemoteColumns(db: DatabaseSync): void {
+    const cols = db.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>
+    const names = new Set(cols.map((c) => String(c.name)))
+    if (!names.has('source_remote_id')) db.exec('ALTER TABLE documents ADD COLUMN source_remote_id TEXT')
+    if (!names.has('connector_id')) db.exec('ALTER TABLE documents ADD COLUMN connector_id TEXT')
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_documents_connector_remote ON documents(connector_id, source_remote_id)'
+    )
+  }
+
+  /** Fetch a document by its connector remote identity `(connectorId, sourceRemoteId)`. */
+  public getDocumentByRemoteIdentity(
+    connectorId: string,
+    sourceRemoteId: string
+  ): KbDocumentRecord | null {
+    const db = this.requireDb()
+    const row = db
+      .prepare('SELECT * FROM documents WHERE connector_id = ? AND source_remote_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(connectorId, sourceRemoteId) as Record<string, unknown> | undefined
+    return row ? mapDocumentRow(row) : null
+  }
+
+  /** Paths of remote-sourced documents whose connector identity columns are not yet populated. */
+  public listDocumentsMissingRemoteColumns(): string[] {
+    const db = this.requireDb()
+    const rows = db
+      .prepare(
+        "SELECT path FROM documents WHERE source_type IN ('confluence', 'jira') AND connector_id IS NULL"
+      )
+      .all() as Array<{ path: string }>
+    return rows.map((r) => String(r.path))
+  }
+
+  /** Backfill connector identity columns from front-matter (called by the watcher after scans). */
+  public backfillRemoteColumns(
+    items: Array<{ path: string; connectorId: string; sourceRemoteId: string }>
+  ): number {
+    if (items.length === 0) return 0
+    const db = this.requireDb()
+    let updated = 0
+    this.runInTransaction(() => {
+      const stmt = db.prepare(
+        'UPDATE documents SET connector_id = ?, source_remote_id = ? WHERE path = ? AND (connector_id IS NOT ? OR source_remote_id IS NOT ?)'
+      )
+      for (const item of items) {
+        const res = stmt.run(item.connectorId, item.sourceRemoteId, item.path, item.connectorId, item.sourceRemoteId)
+        updated += Number(res.changes ?? 0)
+      }
+    })
+    return updated
   }
 
   /** Fetch a single document record by its KB-relative path. */
@@ -539,7 +602,8 @@ export class KbIndexStore {
           `UPDATE documents SET
             content_hash = ?, mtime = ?, size = ?, title = ?, space = ?, category = ?,
             type = ?, tags = ?, privacy = ?, status = ?, supersedes = ?, superseded_by = ?,
-            related = ?, source_type = ?, captured_at = ?, updated_at = ?, ai_status = ?
+            related = ?, source_type = ?, captured_at = ?, updated_at = ?, ai_status = ?,
+            source_remote_id = ?, connector_id = ?
            WHERE id = ?`
         ).run(
           input.contentHash,
@@ -559,6 +623,8 @@ export class KbIndexStore {
           input.capturedAt,
           input.updatedAt,
           input.aiStatus,
+          input.sourceRemoteId ?? null,
+          input.connectorId ?? null,
           docId
         )
       } else {
@@ -567,8 +633,8 @@ export class KbIndexStore {
             `INSERT INTO documents (
               path, content_hash, mtime, size, title, space, category, type, tags,
               privacy, status, supersedes, superseded_by, related, source_type,
-              captured_at, updated_at, ai_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              captured_at, updated_at, ai_status, source_remote_id, connector_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             input.path,
@@ -588,7 +654,9 @@ export class KbIndexStore {
             input.sourceType,
             input.capturedAt,
             input.updatedAt,
-            input.aiStatus
+            input.aiStatus,
+            input.sourceRemoteId ?? null,
+            input.connectorId ?? null
           )
         docId = Number(res.lastInsertRowid)
       }
