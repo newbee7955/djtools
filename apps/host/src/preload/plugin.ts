@@ -602,6 +602,37 @@ const sdk: DoujiaoSDK = {
     getTaxonomy: () => ipcRenderer.invoke('plugin:kb:get-taxonomy'),
     renameCategory: (request) => ipcRenderer.invoke('plugin:kb:rename-category', request),
     renameTag: (request) => ipcRenderer.invoke('plugin:kb:rename-tag', request),
+    connectors: {
+      list: () => ipcRenderer.invoke('plugin:kb:connector-list'),
+      save: (input) => ipcRenderer.invoke('plugin:kb:connector-save', input),
+      remove: (id) => ipcRenderer.invoke('plugin:kb:connector-delete', id),
+      test: (input) => ipcRenderer.invoke('plugin:kb:connector-test', input),
+      remoteSpaces: (ref) => ipcRenderer.invoke('plugin:kb:connector-remote-spaces', ref),
+      remoteProjects: (ref) => ipcRenderer.invoke('plugin:kb:connector-remote-projects', ref),
+      importPreview: (connectorId) => ipcRenderer.invoke('plugin:kb:connector-import-preview', connectorId),
+      importSelected: (connectorId, externalIds) =>
+        ipcRenderer.invoke('plugin:kb:connector-import-selected', connectorId, externalIds),
+      importUrl: (connectorId, urlOrKey) =>
+        ipcRenderer.invoke('plugin:kb:connector-import-url', connectorId, urlOrKey),
+      syncNow: (id) => ipcRenderer.invoke('plugin:kb:connector-sync', id),
+      syncEntry: (relativePath) => ipcRenderer.invoke('plugin:kb:connector-sync-entry', relativePath),
+      cancel: (id) => ipcRenderer.invoke('plugin:kb:connector-cancel', id),
+      status: (id) => ipcRenderer.invoke('plugin:kb:connector-status', id),
+      fullReconcile: (id) => ipcRenderer.invoke('plugin:kb:connector-full-reconcile', id),
+      onProgress: (callback) => {
+        const handler = (_: any, event: any) => {
+          try {
+            callback(event)
+          } catch (err) {
+            console.error('[DoujiaoSDK] 连接器进度回调异常:', err)
+          }
+        }
+        ipcRenderer.on('plugin:kb:connector-progress', handler)
+        return () => {
+          ipcRenderer.removeListener('plugin:kb:connector-progress', handler)
+        }
+      }
+    },
     onProgress: (callback: (event: KbProgressEvent) => void) => {
       const handler = (_: any, event: KbProgressEvent) => {
         try {

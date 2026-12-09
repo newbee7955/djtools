@@ -1054,6 +1054,12 @@ export function registerPluginIpcBridge(): void {
           wc.send('plugin:kb:progress', kbEvent)
         }
       })
+      KbService.getInstance().onConnectorProgress((connectorEvent) => {
+        const wc = containerManager.getPluginContents('knowledge-base')
+        if (wc && canDeliver(wc, 'plugin:kb:get-status')) {
+          wc.send('plugin:kb:connector-progress', connectorEvent)
+        }
+      })
     })
     .catch(console.error)
 
@@ -1313,6 +1319,76 @@ export function registerPluginIpcBridge(): void {
   handle('plugin:kb:rename-tag', async (_event, request) => {
     const { KbService } = await import('../kb/kb-service')
     return KbService.getInstance().renameTag(request)
+  })
+
+  handle('plugin:kb:connector-list', async () => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listConnectors()
+  })
+
+  handle('plugin:kb:connector-save', async (_event, input) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().saveConnector(input)
+  })
+
+  handle('plugin:kb:connector-delete', async (_event, id: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().deleteConnector(id)
+  })
+
+  handle('plugin:kb:connector-test', async (_event, input) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().testConnector(input)
+  })
+
+  handle('plugin:kb:connector-remote-spaces', async (_event, ref) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listConnectorRemoteSpaces(ref)
+  })
+
+  handle('plugin:kb:connector-remote-projects', async (_event, ref) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().listConnectorRemoteProjects(ref)
+  })
+
+  handle('plugin:kb:connector-import-preview', async (_event, connectorId: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getConnectorPreview(connectorId)
+  })
+
+  handle('plugin:kb:connector-import-selected', async (_event, connectorId: string, externalIds: string[]) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().importConnectorSelected(connectorId, externalIds)
+  })
+
+  handle('plugin:kb:connector-import-url', async (_event, connectorId: string, urlOrKey: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().importConnectorUrl(connectorId, urlOrKey)
+  })
+
+  handle('plugin:kb:connector-sync', async (_event, id: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().syncConnectorNow(id)
+  })
+
+  handle('plugin:kb:connector-sync-entry', async (_event, relativePath: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().syncSourceEntry(relativePath)
+  })
+
+  handle('plugin:kb:connector-cancel', async (_event, id: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().cancelConnectorSync(id)
+  })
+
+  handle('plugin:kb:connector-status', async (_event, id?: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().getConnectorStatuses(id)
+  })
+
+  handle('plugin:kb:connector-full-reconcile', async (_event, id: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().fullReconcileConnector(id)
   })
 
   registerDiskCleanerIpc()

@@ -89,7 +89,7 @@ register(
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
 register(
   'kb',
-  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag connector-list connector-save connector-delete connector-test connector-remote-spaces connector-remote-projects connector-import-preview connector-import-selected connector-import-url connector-sync connector-sync-entry connector-cancel connector-status connector-full-reconcile',
   'knowledge.base',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -275,6 +275,12 @@ shape('kb', {
   'sync-source': 's o?',
   'sync-sources-batch': 'v o?',
   'apply-source-remap': 'a',
+  'connector-list': '',
+  'connector-save connector-test connector-remote-spaces connector-remote-projects': 'o',
+  'connector-delete connector-import-preview connector-sync connector-sync-entry connector-cancel connector-full-reconcile': 's',
+  'connector-import-selected': 's a',
+  'connector-import-url': 's s',
+  'connector-status': 's?'
 })
 
 const KB_CHAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -295,6 +301,112 @@ function validateKbLocalPathArg(value: unknown, message: string): void {
 function validateKbRelPath(value: unknown, message = '知识库条目路径无效'): void {
   if (typeof value !== 'string' || !value.trim() || value.length > 1024 || value.includes('\0')) {
     throw Error(message)
+  }
+}
+
+function validateKbConnectorId(value: unknown): void {
+  if (typeof value !== 'string' || !value.trim() || value.length > 128 || KB_CONTROL_CHAR_RE.test(value)) {
+    throw Error('连接器 ID 无效')
+  }
+}
+
+function validateKbConnectorInput(value: unknown): void {
+  if (!isPlainRecord(value)) throw Error('连接器参数无效')
+  for (const key of Object.keys(value)) {
+    if (!['id', 'provider', 'label', 'baseUrl', 'auth', 'scope', 'target', 'sync'].includes(key)) {
+      throw Error('连接器参数字段无效')
+    }
+  }
+  if (value.id !== undefined) validateKbConnectorId(value.id)
+  if (value.provider !== 'confluence' && value.provider !== 'jira') throw Error('连接器类型无效')
+  if (
+    typeof value.label !== 'string' ||
+    !value.label.trim() ||
+    value.label.length > 40 ||
+    KB_CONTROL_CHAR_RE.test(value.label)
+  ) {
+    throw Error('连接器名称无效')
+  }
+  if (
+    typeof value.baseUrl !== 'string' ||
+    !value.baseUrl.trim() ||
+    value.baseUrl.length > 512 ||
+    KB_CONTROL_CHAR_RE.test(value.baseUrl)
+  ) {
+    throw Error('服务地址无效')
+  }
+  const auth = value.auth
+  if (!isPlainRecord(auth)) throw Error('认证参数无效')
+  if (auth.mode !== 'pat' && auth.mode !== 'basic') throw Error('认证方式无效')
+  if (
+    auth.username !== undefined &&
+    (typeof auth.username !== 'string' || auth.username.length > 128 || KB_CONTROL_CHAR_RE.test(auth.username))
+  ) {
+    throw Error('用户名无效')
+  }
+  if (
+    auth.secret !== undefined &&
+    (typeof auth.secret !== 'string' || auth.secret.length > 4096 || KB_CONTROL_CHAR_RE.test(auth.secret))
+  ) {
+    throw Error('凭据无效')
+  }
+  const scope = value.scope
+  if (!isPlainRecord(scope)) throw Error('同步范围参数无效')
+  for (const [key, list] of Object.entries(scope)) {
+    if (!['spaceKeys', 'projectKeys', 'labels'].includes(key)) {
+      if (key !== 'extraCql' && key !== 'extraJql') throw Error('同步范围字段无效')
+      if (typeof list !== 'string' || list.length > 2000 || KB_CONTROL_CHAR_RE.test(list.replace(/\n/g, ''))) {
+        throw Error('附加过滤条件无效')
+      }
+      continue
+    }
+    if (
+      !Array.isArray(list) ||
+      list.length > 50 ||
+      !list.every((v) => typeof v === 'string' && v.length <= 80 && !KB_CONTROL_CHAR_RE.test(v))
+    ) {
+      throw Error('同步范围列表无效')
+    }
+  }
+  const target = value.target
+  if (!isPlainRecord(target)) throw Error('归档位置参数无效')
+  if (
+    typeof target.space !== 'string' ||
+    !target.space.trim() ||
+    target.space.length > 40 ||
+    KB_CONTROL_CHAR_RE.test(target.space)
+  ) {
+    throw Error('目标知识库空间无效')
+  }
+  if (target.category !== undefined && (typeof target.category !== 'string' || target.category.length > 120)) {
+    throw Error('分类无效')
+  }
+  if (
+    typeof target.entryType !== 'string' ||
+    !target.entryType ||
+    target.entryType.length > 32 ||
+    KB_CONTROL_CHAR_RE.test(target.entryType)
+  ) {
+    throw Error('条目类型无效')
+  }
+  if (target.privacy !== 'normal' && target.privacy !== 'private') throw Error('隐私级别无效')
+  if (target.mirrorPageTree !== undefined && typeof target.mirrorPageTree !== 'boolean') {
+    throw Error('页面树镜像参数无效')
+  }
+  const sync = value.sync
+  if (!isPlainRecord(sync)) throw Error('同步策略参数无效')
+  for (const [key, v] of Object.entries(sync)) {
+    if (key === 'intervalMinutes') {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 5 || v > 1440) throw Error('同步间隔无效')
+    } else if (key === 'maxItems') {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 50000) throw Error('同步条数上限无效')
+    } else if (key === 'requestIntervalMs') {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 5000) throw Error('请求间隔无效')
+    } else if (['enabled', 'includeComments', 'reprocessAiOnSync', 'directConnection', 'allowSelfSignedCert'].includes(key)) {
+      if (typeof v !== 'boolean') throw Error('同步策略参数无效')
+    } else {
+      throw Error('同步策略字段无效')
+    }
   }
 }
 
@@ -935,6 +1047,53 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     if (args[1] !== undefined) {
       validateKbSourceSyncOptions(args[1])
     }
+  }
+  if (channel === 'plugin:kb:connector-save' || channel === 'plugin:kb:connector-test') {
+    validateKbConnectorInput(args[0])
+  }
+  if (
+    channel === 'plugin:kb:connector-delete' ||
+    channel === 'plugin:kb:connector-import-preview' ||
+    channel === 'plugin:kb:connector-sync' ||
+    channel === 'plugin:kb:connector-cancel' ||
+    channel === 'plugin:kb:connector-full-reconcile'
+  ) {
+    validateKbConnectorId(args[0])
+  }
+  if (channel === 'plugin:kb:connector-status' && args[0] !== undefined) {
+    validateKbConnectorId(args[0])
+  }
+  if (channel === 'plugin:kb:connector-remote-spaces' || channel === 'plugin:kb:connector-remote-projects') {
+    const ref = args[0] as Record<string, unknown>
+    const hasId = typeof ref.connectorId === 'string'
+    const hasDraft = isPlainRecord(ref.draft)
+    if (hasId === hasDraft) throw Error('范围查询参数无效（connectorId 与 draft 二选一）')
+    if (hasId) validateKbConnectorId(ref.connectorId)
+    if (hasDraft) validateKbConnectorInput(ref.draft)
+  }
+  if (channel === 'plugin:kb:connector-import-selected') {
+    validateKbConnectorId(args[0])
+    const ids = args[1] as string[]
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500) throw Error('导入条目列表无效')
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id.trim() || id.length > 128 || KB_CONTROL_CHAR_RE.test(id)) {
+        throw Error('导入条目 ID 无效')
+      }
+    }
+  }
+  if (channel === 'plugin:kb:connector-import-url') {
+    validateKbConnectorId(args[0])
+    if (
+      typeof args[1] !== 'string' ||
+      !args[1].trim() ||
+      args[1].length > 2048 ||
+      KB_CONTROL_CHAR_RE.test(args[1])
+    ) {
+      throw Error('链接或标识无效')
+    }
+  }
+  if (channel === 'plugin:kb:connector-sync-entry') {
+    validateKbRelPath(args[0])
   }
   if (channel === 'plugin:kb:apply-source-remap') {
     const mappings = args[0] as unknown[]

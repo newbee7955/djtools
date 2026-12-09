@@ -50,7 +50,21 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:ingest-directory-batch',
   'plugin:kb:get-taxonomy',
   'plugin:kb:rename-category',
-  'plugin:kb:rename-tag'
+  'plugin:kb:rename-tag',
+  'plugin:kb:connector-list',
+  'plugin:kb:connector-save',
+  'plugin:kb:connector-delete',
+  'plugin:kb:connector-test',
+  'plugin:kb:connector-remote-spaces',
+  'plugin:kb:connector-remote-projects',
+  'plugin:kb:connector-import-preview',
+  'plugin:kb:connector-import-selected',
+  'plugin:kb:connector-import-url',
+  'plugin:kb:connector-sync',
+  'plugin:kb:connector-sync-entry',
+  'plugin:kb:connector-cancel',
+  'plugin:kb:connector-status',
+  'plugin:kb:connector-full-reconcile'
 ]
 
 const KB_INGEST_CHANNELS = ['plugin:kb:ingest-text', 'plugin:kb:ingest-image']
