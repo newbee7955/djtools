@@ -653,6 +653,7 @@ export class KbIndexCoordinator {
         this.needsRebuildFlag ||
         this.store.needsRebuild({ embeddingModel: this.embeddingModel, dims: this.dims })
       this.needsRebuildFlag = needsRebuild
+      if (needsRebuild) this.rebuildHadEmbedError = false
 
       const missingVectorSet = this.embedder
         ? new Set(this.store.listDocumentsMissingVectors())
