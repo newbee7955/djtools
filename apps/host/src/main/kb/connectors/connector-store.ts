@@ -57,34 +57,12 @@ export function checkBalancedParens(text: string): boolean {
   return depth === 0 && !inSingle && !inDouble
 }
 
-function isPrivateOrLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
-  if (host === 'localhost' || host === '::1' || host === '[::1]') return true
-  if (!host.includes('.') && !host.includes(':')) return true
-  if (/\.(local|internal|lan|corp|home|intranet)$/.test(host)) return true
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
-    if (a === 10 || a === 127) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-    if (a === 169 && b === 254) return true
-    return false
-  }
-  if (host.includes(':')) {
-    return (
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      host.startsWith('fe8') ||
-      host.startsWith('fe9') ||
-      host.startsWith('fea') ||
-      host.startsWith('feb')
-    )
-  }
-  return false
-}
-
-/** Normalize and validate a connector base URL (context paths allowed, credentials/query rejected). */
+/**
+ * Normalize and validate a connector base URL (context paths allowed, credentials/query rejected).
+ * Plain http is allowed for any host: intranet deployments commonly use public-looking
+ * FQDNs (e.g. confluence.company.com resolving internally) served over http. The UI
+ * warns when http is used so operators can judge the plaintext-credential risk.
+ */
 export function normalizeBaseUrl(raw: string): string {
   const text = String(raw ?? '').trim()
   let url: URL
@@ -96,9 +74,6 @@ export function normalizeBaseUrl(raw: string): string {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('服务地址无效：仅支持 http/https')
   if (url.username || url.password) throw new Error('服务地址不能内嵌用户名密码')
   if (url.search || url.hash) throw new Error('服务地址不能包含查询参数或片段')
-  if (url.protocol === 'http:' && !isPrivateOrLocalHost(url.hostname)) {
-    throw new Error('公网地址必须使用 https（避免凭据明文传输）')
-  }
   const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '')
   return `${url.origin}${pathname}`
 }

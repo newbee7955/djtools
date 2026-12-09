@@ -79,11 +79,12 @@ test('connector store updates without secret keeps existing credential', async (
   }
 })
 
-test('normalizeBaseUrl rejects credentials, public http, and query strings', () => {
+test('normalizeBaseUrl rejects credentials and query strings, allows internal http domains', () => {
   assert.equal(normalizeBaseUrl('http://10.0.0.5:8090/jira/'), 'http://10.0.0.5:8090/jira')
   assert.equal(normalizeBaseUrl('https://jira.example.com'), 'https://jira.example.com')
+  // Intranet FQDNs that look public are served over http in many deployments.
+  assert.equal(normalizeBaseUrl('http://confluence.tngs.com'), 'http://confluence.tngs.com')
   assert.throws(() => normalizeBaseUrl('http://user:pass@jira.internal'), /用户名密码/)
-  assert.throws(() => normalizeBaseUrl('http://jira.example.com'), /https/)
   assert.throws(() => normalizeBaseUrl('http://jira.internal/browse?x=1'), /查询/)
   assert.throws(() => normalizeBaseUrl('not-a-url'), /无效/)
 })
