@@ -89,7 +89,7 @@ register(
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
 register(
   'kb',
-  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag connector-list connector-save connector-delete connector-test connector-remote-spaces connector-remote-projects connector-import-preview connector-import-selected connector-import-url connector-sync connector-sync-entry connector-cancel connector-status connector-full-reconcile',
+  'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag connector-list connector-save connector-delete connector-test connector-remote-spaces connector-remote-projects connector-import-preview connector-import-selected connector-import-url connector-sync connector-sync-entry connector-cancel connector-status connector-full-reconcile connector-plan connector-execute-plan',
   'knowledge.base',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -280,6 +280,8 @@ shape('kb', {
   'connector-delete connector-import-preview connector-sync connector-sync-entry connector-cancel connector-full-reconcile': 's',
   'connector-import-selected': 's a',
   'connector-import-url': 's s',
+  'connector-plan': 's',
+  'connector-execute-plan': 's v v',
   'connector-status': 's?'
 })
 
@@ -1094,6 +1096,23 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
   }
   if (channel === 'plugin:kb:connector-sync-entry') {
     validateKbRelPath(args[0])
+  }
+  if (channel === 'plugin:kb:connector-plan') {
+    validateKbConnectorId(args[0])
+  }
+  if (channel === 'plugin:kb:connector-execute-plan') {
+    validateKbConnectorId(args[0])
+    for (const list of [args[1], args[2]]) {
+      if (
+        !Array.isArray(list) ||
+        list.length > 4096 ||
+        !list.every(
+          (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 128 && !KB_CONTROL_CHAR_RE.test(v)
+        )
+      ) {
+        throw Error('同步计划条目列表无效')
+      }
+    }
   }
   if (channel === 'plugin:kb:apply-source-remap') {
     const mappings = args[0] as unknown[]

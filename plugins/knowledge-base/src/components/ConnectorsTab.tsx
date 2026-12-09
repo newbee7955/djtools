@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   getSDK,
   type KbConnectorInput,
+  type KbConnectorPlanAction,
+  type KbConnectorPlanItem,
   type KbConnectorProgressEvent,
   type KbConnectorProvider,
   type KbConnectorSyncState,
@@ -56,6 +58,22 @@ interface PreviewState {
   selected: Set<string>
 }
 
+interface PlanState {
+  connectorId: string
+  connectorLabel: string
+  items: KbConnectorPlanItem[]
+  truncated: boolean
+  selected: Set<string>
+}
+
+const PLAN_ACTION_META: Record<KbConnectorPlanAction, { label: string; badgeClass: string }> = {
+  create: { label: '新增', badgeClass: 'kb-badge-ok' },
+  update: { label: '待更新', badgeClass: 'kb-badge-warn' },
+  unchanged: { label: '无变化', badgeClass: 'kb-badge-muted' },
+  missing: { label: '源已删除', badgeClass: 'kb-badge-danger' }
+}
+const PLAN_ACTION_ORDER: KbConnectorPlanAction[] = ['create', 'update', 'unchanged', 'missing']
+
 function defaultDraft(provider: KbConnectorProvider, defaultSpace: string): DraftState {
   return {
     provider,
@@ -98,6 +116,8 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
   const [urlBusy, setUrlBusy] = useState(false)
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [previewBusy, setPreviewBusy] = useState(false)
+  const [plan, setPlan] = useState<PlanState | null>(null)
+  const [planBusy, setPlanBusy] = useState(false)
 
   const kbSpaces = useMemo(
     () => (status?.config.spaces ?? []).filter((s) => s.name !== '收件箱').map((s) => s.name),
@@ -307,15 +327,52 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
     }
   }
 
-  const handleSyncNow = async (id: string) => {
+  const handleOpenPlan = async (connector: KbConnectorView) => {
     const kb = getSDK().kb
     if (!kb?.connectors) return
+    setPlanBusy(true)
+    setErrorMsg(null)
     try {
-      const result = await kb.connectors.syncNow(id)
-      setNoticeMsg(result.started ? '同步已启动，可在卡片上查看进度。' : '该连接器已在同步中。')
-      if (result.started) void refreshStatuses()
+      const result = await kb.connectors.planSync(connector.id)
+      setPlan({
+        connectorId: connector.id,
+        connectorLabel: connector.label,
+        items: result.items,
+        truncated: result.truncated,
+        selected: new Set(
+          result.items.filter((i) => i.action !== 'unchanged').map((i) => i.externalId)
+        )
+      })
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPlanBusy(false)
+    }
+  }
+
+  const handleExecutePlan = async () => {
+    if (!plan) return
+    const kb = getSDK().kb
+    if (!kb?.connectors) return
+    setPlanBusy(true)
+    setErrorMsg(null)
+    try {
+      const syncIds = plan.items
+        .filter((i) => i.action !== 'missing' && plan.selected.has(i.externalId))
+        .map((i) => i.externalId)
+      const missingIds = plan.items
+        .filter((i) => i.action === 'missing' && plan.selected.has(i.externalId))
+        .map((i) => i.externalId)
+      const summary = await kb.connectors.executePlan(plan.connectorId, syncIds, missingIds)
+      setNoticeMsg(
+        `同步完成：新增 ${summary.created}，更新 ${summary.updated}，未变化 ${summary.unchanged}，标记失效 ${summary.missing}，失败 ${summary.failed}。`
+      )
+      setPlan(null)
+      await refresh()
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPlanBusy(false)
     }
   }
 
@@ -515,8 +572,13 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
                       取消同步
                     </button>
                   ) : (
-                    <button type="button" className="kb-btn kb-btn-sm kb-btn-primary" onClick={() => void handleSyncNow(conn.id)}>
-                      立即同步
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-sm kb-btn-primary"
+                      disabled={planBusy}
+                      onClick={() => void handleOpenPlan(conn)}
+                    >
+                      {planBusy ? '生成清单中…' : '立即同步'}
                     </button>
                   )}
                   <button
@@ -688,6 +750,106 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
             </button>
             <button type="button" className="kb-btn" disabled={previewBusy} onClick={() => setPreview(null)}>
               关闭
+            </button>
+          </div>
+        </div>
+      )}
+
+      {plan && (
+        <div className="kb-card">
+          <div className="kb-card-title">同步前预览 — {plan.connectorLabel}</div>
+          <p className="kb-card-desc">
+            与本地知识库比对后的差异清单（尚未拉取正文）。默认勾选新增、待更新与源已删除；无变化默认不勾选。
+            {plan.truncated ? ' 范围较大已截断，只显示条数上限内的条目。' : ''}
+          </p>
+          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {PLAN_ACTION_ORDER.map((action) => {
+              const groupItems = plan.items.filter((i) => i.action === action)
+              if (groupItems.length === 0) return null
+              const meta = PLAN_ACTION_META[action]
+              const allSelected = groupItems.every((i) => plan.selected.has(i.externalId))
+              return (
+                <div key={action}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`kb-badge ${meta.badgeClass}`}>{meta.label} {groupItems.length}</span>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-sm"
+                      disabled={planBusy}
+                      onClick={() =>
+                        setPlan((prev) => {
+                          if (!prev) return prev
+                          const next = new Set(prev.selected)
+                          if (allSelected) groupItems.forEach((i) => next.delete(i.externalId))
+                          else groupItems.forEach((i) => next.add(i.externalId))
+                          return { ...prev, selected: next }
+                        })
+                      }
+                    >
+                      {allSelected ? '取消本组' : '全选本组'}
+                    </button>
+                    {action === 'missing' && (
+                      <span className="text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                        勾选后仅标记本地条目失效，不删除本地副本
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+                    {groupItems.map((item) => (
+                      <label
+                        key={item.externalId}
+                        className="kb-row"
+                        style={{ alignItems: 'center', cursor: 'pointer' }}
+                        title={item.existingPath ? `本地条目：${item.existingPath}` : undefined}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={plan.selected.has(item.externalId)}
+                          disabled={planBusy}
+                          onChange={(e) =>
+                            setPlan((prev) => {
+                              if (!prev) return prev
+                              const next = new Set(prev.selected)
+                              if (e.target.checked) next.add(item.externalId)
+                              else next.delete(item.externalId)
+                              return { ...prev, selected: next }
+                            })
+                          }
+                        />
+                        <span className="min-w-0 flex-1 text-sm" style={{ color: 'var(--kb-text-body)' }}>
+                          {item.title}
+                        </span>
+                        {item.version && (
+                          <span className="kb-badge kb-badge-muted">v{item.version}</span>
+                        )}
+                        {item.updatedAt && (
+                          <span className="text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                            {formatDateTime(item.updatedAt)}
+                          </span>
+                        )}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+            {plan.items.length === 0 && (
+              <div className="text-[11px]" style={{ color: 'var(--kb-text-subtle)' }}>
+                范围内没有可同步的条目。
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2" style={{ marginTop: 14 }}>
+            <button
+              type="button"
+              className="kb-btn kb-btn-primary"
+              disabled={planBusy || plan.selected.size === 0}
+              onClick={() => void handleExecutePlan()}
+            >
+              {planBusy ? '同步中…' : `确认同步（已选 ${plan.selected.size} 项）`}
+            </button>
+            <button type="button" className="kb-btn" disabled={planBusy} onClick={() => setPlan(null)}>
+              取消
             </button>
           </div>
         </div>

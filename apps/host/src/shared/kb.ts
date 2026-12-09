@@ -1050,3 +1050,20 @@ export interface KbConnectorPreviewResult {
   items: KbConnectorPreviewItem[]
   truncated: boolean
 }
+
+export type KbConnectorPlanAction = 'create' | 'update' | 'unchanged' | 'missing'
+
+export interface KbConnectorPlanItem {
+  externalId: string
+  title: string
+  action: KbConnectorPlanAction
+  version?: string
+  updatedAt?: string
+  existingPath?: string
+}
+
+export interface KbConnectorPlanResult {
+  items: KbConnectorPlanItem[]
+  truncated: boolean
+  generatedAt: string
+}

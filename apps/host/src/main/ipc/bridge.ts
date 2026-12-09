@@ -1391,5 +1391,18 @@ export function registerPluginIpcBridge(): void {
     return KbService.getInstance().fullReconcileConnector(id)
   })
 
+  handle('plugin:kb:connector-plan', async (_event, connectorId: string) => {
+    const { KbService } = await import('../kb/kb-service')
+    return KbService.getInstance().planConnectorSync(connectorId)
+  })
+
+  handle(
+    'plugin:kb:connector-execute-plan',
+    async (_event, connectorId: string, externalIds: string[], missingIds: string[]) => {
+      const { KbService } = await import('../kb/kb-service')
+      return KbService.getInstance().executeConnectorPlan(connectorId, externalIds, missingIds)
+    }
+  )
+
   registerDiskCleanerIpc()
 }

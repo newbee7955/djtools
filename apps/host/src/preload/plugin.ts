@@ -619,6 +619,9 @@ const sdk: DoujiaoSDK = {
       cancel: (id) => ipcRenderer.invoke('plugin:kb:connector-cancel', id),
       status: (id) => ipcRenderer.invoke('plugin:kb:connector-status', id),
       fullReconcile: (id) => ipcRenderer.invoke('plugin:kb:connector-full-reconcile', id),
+      planSync: (connectorId) => ipcRenderer.invoke('plugin:kb:connector-plan', connectorId),
+      executePlan: (connectorId, externalIds, missingIds) =>
+        ipcRenderer.invoke('plugin:kb:connector-execute-plan', connectorId, externalIds, missingIds),
       onProgress: (callback) => {
         const handler = (_: any, event: any) => {
           try {

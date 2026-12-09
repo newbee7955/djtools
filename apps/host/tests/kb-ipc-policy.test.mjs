@@ -64,7 +64,9 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:connector-sync-entry',
   'plugin:kb:connector-cancel',
   'plugin:kb:connector-status',
-  'plugin:kb:connector-full-reconcile'
+  'plugin:kb:connector-full-reconcile',
+  'plugin:kb:connector-plan',
+  'plugin:kb:connector-execute-plan'
 ]
 
 const KB_INGEST_CHANNELS = ['plugin:kb:ingest-text', 'plugin:kb:ingest-image']

@@ -18,6 +18,7 @@ import {
   type KbConfigPatch,
   type KbConnectorConfig,
   type KbConnectorInput,
+  type KbConnectorPlanResult,
   type KbConnectorPreviewResult,
   type KbConnectorProgressEvent,
   type KbConnectorRemoteItem,
@@ -2123,6 +2124,30 @@ export class KbService {
       console.warn('[KbService] 连接器同步失败:', err)
     })
     return { started: true }
+  }
+
+  /** Dry-run diff for manual sync: enumerates the scope and classifies items without fetching bodies. */
+  public async planConnectorSync(id: string): Promise<KbConnectorPlanResult> {
+    await this.ensureConnectorsReady()
+    this.requireConnectorConfig(id)
+    return this.connectorSync.buildSyncPlan(id)
+  }
+
+  /** Execute a confirmed plan: sync only the selected ids (cursor not advanced) + mark selected missing. */
+  public async executeConnectorPlan(
+    id: string,
+    externalIds: string[],
+    missingIds: string[]
+  ): Promise<KbConnectorSyncResultSummary> {
+    await this.ensureConnectorsReady()
+    this.requireConnectorConfig(id)
+    const summary = await this.connectorSync.syncConnector(id, {
+      full: true,
+      onlyExternalIds: externalIds,
+      markMissingExternalIds: missingIds
+    })
+    this.invalidateSourceStatusesCache()
+    return summary
   }
 
   public async getConnectorStatuses(id?: string): Promise<KbConnectorSyncState[]> {

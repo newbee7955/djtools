@@ -3,6 +3,8 @@ import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   KbConnectorConfig,
+  KbConnectorPlanItem,
+  KbConnectorPlanResult,
   KbConnectorProgressEvent,
   KbConnectorSyncState,
   KbConnectorSyncResultSummary,
@@ -463,7 +465,7 @@ export class KbConnectorSyncService {
     rootDir: string,
     state: KbConnectorSyncState,
     summary: KbConnectorSyncResultSummary,
-    options: { full: boolean; signal?: AbortSignal }
+    options: { full: boolean; signal?: AbortSignal; onlyExternalIds?: string[]; markMissingIds?: string[] }
   ): Promise<{ cursorMax?: string; reconciled: boolean }> {
     const client = new KbConfluenceClient(http, config.baseUrl)
     const localMap = this.latestByExternalId(await scanRemoteEntries(rootDir, config.id))
@@ -539,8 +541,11 @@ export class KbConnectorSyncService {
 
     let cursorMax = state.cursor
     let processed = 0
+    const onlySet = options.onlyExternalIds ? new Set(options.onlyExternalIds) : null
+    const totalToProcess = onlySet ? candidates.filter((c) => onlySet.has(c.externalId)).length : candidates.length
     for (const candidate of candidates) {
       if (options.signal?.aborted) throw Object.assign(new Error('同步已取消'), { name: 'AbortError' })
+      if (onlySet && !onlySet.has(candidate.externalId)) continue
       processed += 1
       const local = localMap.get(candidate.externalId)
       const localRemote = local?.frontMatter.source.remote
@@ -557,7 +562,7 @@ export class KbConnectorSyncService {
           connectorId: config.id,
           phase: 'fetching',
           processed,
-          total: candidates.length,
+          total: totalToProcess,
           created: summary.created,
           updated: summary.updated,
           unchanged: summary.unchanged,
@@ -591,7 +596,7 @@ export class KbConnectorSyncService {
         connectorId: config.id,
         phase: 'writing',
         processed,
-        total: candidates.length,
+        total: totalToProcess,
         created: summary.created,
         updated: summary.updated,
         unchanged: summary.unchanged,
@@ -600,7 +605,15 @@ export class KbConnectorSyncService {
       })
     }
 
-    if (options.full) {
+    if (options.markMissingIds) {
+      for (const externalId of options.markMissingIds) {
+        const local = localMap.get(externalId)
+        const remote = local?.frontMatter.source.remote
+        if (!local || !remote || remote.detachedAt || remote.deletedAt) continue
+        await this.markDeleted(rootDir, local).catch(() => {})
+        summary.missing += 1
+      }
+    } else if (options.full) {
       for (const [externalId, local] of localMap) {
         const remote = local.frontMatter.source.remote
         if (!remote || remote.detachedAt || remote.deletedAt) continue
@@ -620,7 +633,7 @@ export class KbConnectorSyncService {
     rootDir: string,
     state: KbConnectorSyncState,
     summary: KbConnectorSyncResultSummary,
-    options: { full: boolean; signal?: AbortSignal }
+    options: { full: boolean; signal?: AbortSignal; onlyExternalIds?: string[]; markMissingIds?: string[] }
   ): Promise<{ cursorMax?: string; reconciled: boolean }> {
     const client = new KbJiraClient(http, config.baseUrl)
     const localMap = this.latestByExternalId(await scanRemoteEntries(rootDir, config.id))
@@ -668,8 +681,11 @@ export class KbConnectorSyncService {
 
     let cursorMax = state.cursor
     let processed = 0
+    const onlySet = options.onlyExternalIds ? new Set(options.onlyExternalIds) : null
+    const totalToProcess = onlySet ? candidates.filter((c) => onlySet.has(c.externalId)).length : candidates.length
     for (const issue of candidates) {
       if (options.signal?.aborted) throw Object.assign(new Error('同步已取消'), { name: 'AbortError' })
+      if (onlySet && !onlySet.has(issue.externalId)) continue
       processed += 1
       const local = localMap.get(issue.externalId)
       const localRemote = local?.frontMatter.source.remote
@@ -686,7 +702,7 @@ export class KbConnectorSyncService {
           connectorId: config.id,
           phase: 'fetching',
           processed,
-          total: candidates.length,
+          total: totalToProcess,
           created: summary.created,
           updated: summary.updated,
           unchanged: summary.unchanged,
@@ -711,7 +727,7 @@ export class KbConnectorSyncService {
         connectorId: config.id,
         phase: 'writing',
         processed,
-        total: candidates.length,
+        total: totalToProcess,
         created: summary.created,
         updated: summary.updated,
         unchanged: summary.unchanged,
@@ -720,7 +736,15 @@ export class KbConnectorSyncService {
       })
     }
 
-    if (options.full) {
+    if (options.markMissingIds) {
+      for (const externalId of options.markMissingIds) {
+        const local = localMap.get(externalId)
+        const remote = local?.frontMatter.source.remote
+        if (!local || !remote || remote.detachedAt || remote.deletedAt) continue
+        await this.markDeleted(rootDir, local).catch(() => {})
+        summary.missing += 1
+      }
+    } else if (options.full) {
       for (const [externalId, local] of localMap) {
         const remote = local.frontMatter.source.remote
         if (!remote || remote.detachedAt || remote.deletedAt) continue
@@ -740,7 +764,14 @@ export class KbConnectorSyncService {
 
   public async syncConnector(
     connectorId: string,
-    options?: { full?: boolean; signal?: AbortSignal }
+    options?: {
+      full?: boolean
+      signal?: AbortSignal
+      /** When set, only these external ids are processed (plan-confirmed execution). */
+      onlyExternalIds?: string[]
+      /** When set, these local entries are marked deleted instead of auto full-missing detection. */
+      markMissingExternalIds?: string[]
+    }
   ): Promise<KbConnectorSyncResultSummary> {
     if (this.inFlight.has(connectorId)) throw new Error('该连接器正在同步中，请稍后再试')
     const config = this.deps.store.getConfig(connectorId)
@@ -773,12 +804,25 @@ export class KbConnectorSyncService {
       const http = this.httpFor(config)
       const outcome =
         config.provider === 'confluence'
-          ? await this.syncConfluence(config, http, rootDir, stateBefore, summary, { full, signal: controller.signal })
-          : await this.syncJira(config, http, rootDir, stateBefore, summary, { full, signal: controller.signal })
+          ? await this.syncConfluence(config, http, rootDir, stateBefore, summary, {
+              full,
+              signal: controller.signal,
+              onlyExternalIds: options?.onlyExternalIds,
+              markMissingIds: options?.markMissingExternalIds
+            })
+          : await this.syncJira(config, http, rootDir, stateBefore, summary, {
+              full,
+              signal: controller.signal,
+              onlyExternalIds: options?.onlyExternalIds,
+              markMissingIds: options?.markMissingExternalIds
+            })
       summary.finishedAt = this.deps.isoNow()
+      // Filtered (plan-confirmed) runs must not advance the incremental cursor:
+      // unselected pages keep their chance to be picked up by the next scheduled sync.
+      const advanceCursor = !options?.onlyExternalIds || options.onlyExternalIds.length === 0
       this.setState(connectorId, {
         status: 'ok',
-        cursor: outcome.cursorMax ?? stateBefore.cursor,
+        cursor: advanceCursor ? (outcome.cursorMax ?? stateBefore.cursor) : stateBefore.cursor,
         ...(outcome.reconciled ? { lastFullReconcileAt: summary.finishedAt } : {}),
         lastResult: summary
       })
@@ -982,6 +1026,143 @@ export class KbConnectorSyncService {
     if (rootDir && this.loadedRootDir === rootDir) {
       await this.saveStates(rootDir).catch(() => {})
     }
+  }
+
+  /**
+   * Build a dry-run sync plan: enumerate the full scope, compare remote
+   * version/updated markers against local entries, and classify each item
+   * without fetching any document bodies.
+   */
+  public async buildSyncPlan(connectorId: string): Promise<KbConnectorPlanResult> {
+    const config = this.deps.store.getConfig(connectorId)
+    if (!config) throw new Error('连接器不存在')
+    const rootDir = this.requireRootDir()
+    await this.ensureStatesLoaded(rootDir)
+    if (!this.deps.store.getSecret(connectorId)) {
+      throw new Error('连接器未配置凭据，请先填写 PAT 或密码')
+    }
+    const http = this.httpFor(config)
+    const localMap = this.latestByExternalId(await scanRemoteEntries(rootDir, connectorId))
+    const items: KbConnectorPlanItem[] = []
+    const seen = new Set<string>()
+    let truncated = false
+    const maxItems = config.sync.maxItems
+
+    if (config.provider === 'confluence') {
+      const client = new KbConfluenceClient(http, config.baseUrl)
+      const candidates: Array<{ externalId: string; title: string; version?: string; updatedAt?: string }> = []
+      for (const spaceKey of config.scope.spaceKeys ?? []) {
+        let start = 0
+        for (;;) {
+          const page = await client.listPagesBySpace(spaceKey, { start, limit: PAGE_SIZE })
+          for (const item of page.results) {
+            if (seen.has(item.externalId)) continue
+            seen.add(item.externalId)
+            candidates.push(item)
+          }
+          if (page.results.length < PAGE_SIZE) break
+          if (candidates.length >= maxItems) {
+            truncated = true
+            break
+          }
+          start += PAGE_SIZE
+        }
+        if (truncated) break
+      }
+      if (!truncated && (config.scope.pageIds ?? []).length > 0) {
+        const subtree = await client.listSubtreeSummaries(config.scope.pageIds ?? [], maxItems)
+        for (const item of subtree) {
+          if (seen.has(item.externalId)) continue
+          seen.add(item.externalId)
+          candidates.push(item)
+        }
+        if (candidates.length >= maxItems) truncated = subtree.length >= maxItems
+      }
+      for (const candidate of candidates.slice(0, maxItems)) {
+        const local = localMap.get(candidate.externalId)
+        const remote = local?.frontMatter.source.remote
+        const action: KbConnectorPlanItem['action'] = !local
+          ? 'create'
+          : remote?.deletedAt
+            ? 'update'
+            : remote?.version && candidate.version && remote.version === candidate.version
+              ? 'unchanged'
+              : 'update'
+        items.push({
+          externalId: candidate.externalId,
+          title: candidate.title || candidate.externalId,
+          action,
+          version: candidate.version,
+          updatedAt: candidate.updatedAt,
+          existingPath: local?.relativePath
+        })
+      }
+    } else {
+      const client = new KbJiraClient(http, config.baseUrl)
+      const jql = buildJiraJql({
+        projectKeys: config.scope.projectKeys ?? [],
+        labels: config.scope.labels,
+        extra: config.scope.extraJql
+      })
+      let startAt = 0
+      const candidates: JiraIssueData[] = []
+      for (;;) {
+        const page = await client.search(jql, { startAt, maxResults: PAGE_SIZE })
+        for (const issue of page.issues) {
+          if (seen.has(issue.externalId)) continue
+          seen.add(issue.externalId)
+          candidates.push(issue)
+        }
+        startAt += page.issues.length
+        if (page.issues.length === 0 || startAt >= page.total) break
+        if (candidates.length >= maxItems) {
+          truncated = true
+          break
+        }
+      }
+      for (const issue of candidates.slice(0, maxItems)) {
+        const local = localMap.get(issue.externalId)
+        const remote = local?.frontMatter.source.remote
+        const action: KbConnectorPlanItem['action'] = !local
+          ? 'create'
+          : remote?.deletedAt
+            ? 'update'
+            : remote?.updatedAt && issue.updatedAt && remote.updatedAt === issue.updatedAt
+              ? 'unchanged'
+              : 'update'
+        items.push({
+          externalId: issue.externalId,
+          title: `${issue.issueKey} ${issue.summary}`.trim() || issue.issueKey,
+          action,
+          updatedAt: issue.updatedAt,
+          existingPath: local?.relativePath
+        })
+      }
+    }
+
+    for (const [externalId, local] of localMap) {
+      const remote = local.frontMatter.source.remote
+      if (!remote || remote.detachedAt || remote.deletedAt) continue
+      if (!seen.has(externalId)) {
+        items.push({
+          externalId,
+          title: local.frontMatter.title || externalId,
+          action: 'missing',
+          existingPath: local.relativePath
+        })
+      }
+    }
+
+    const ACTION_ORDER: Record<KbConnectorPlanItem['action'], number> = {
+      create: 0,
+      update: 1,
+      unchanged: 2,
+      missing: 3
+    }
+    items.sort(
+      (a, b) => ACTION_ORDER[a.action] - ACTION_ORDER[b.action] || a.title.localeCompare(b.title)
+    )
+    return { items, truncated, generatedAt: this.deps.isoNow() }
   }
 
   public cancel(connectorId: string): boolean {

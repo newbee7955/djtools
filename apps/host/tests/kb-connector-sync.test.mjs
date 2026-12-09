@@ -276,3 +276,47 @@ test('confluence page-subtree scope syncs only the root page and descendants', a
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('buildSyncPlan classifies create/update/unchanged/missing and filtered execution honors selection', async () => {
+  const { dir, root, svc, confId } = await setup()
+  try {
+    await svc.syncConnector(confId)
+
+    remote.pages['43'].version = 5
+    remote.pages['43'].storage = '<p>正文二改版</p>'
+    remote.pages['43'].when = '2026-12-03T03:00:00.000Z'
+    const plan = await svc.buildSyncPlan(confId)
+    const byId = Object.fromEntries(plan.items.map((i) => [i.externalId, i.action]))
+    assert.equal(byId['42'], 'unchanged')
+    assert.equal(byId['43'], 'update')
+
+    const exec = await svc.syncConnector(confId, {
+      full: true,
+      onlyExternalIds: ['43'],
+      markMissingExternalIds: []
+    })
+    assert.equal(exec.updated, 1, JSON.stringify(exec))
+    assert.equal(exec.unchanged, 0)
+    const entriesAfterExec = await scanRemoteEntries(root, confId)
+    const e43 = entriesAfterExec.find((e) => e.frontMatter.source.remote.externalId === '43')
+    assert.match(e43.body, /正文二改版/)
+
+    remote.include43 = false
+    const plan2 = await svc.buildSyncPlan(confId)
+    const missingItem = plan2.items.find((i) => i.externalId === '43')
+    assert.equal(missingItem?.action, 'missing')
+    const exec2 = await svc.syncConnector(confId, {
+      full: true,
+      onlyExternalIds: [],
+      markMissingExternalIds: ['43']
+    })
+    assert.equal(exec2.missing, 1, JSON.stringify(exec2))
+    const entriesFinal = await scanRemoteEntries(root, confId)
+    const e43Final = entriesFinal.find((e) => e.frontMatter.source.remote.externalId === '43')
+    assert.ok(e43Final.frontMatter.source.remote.deletedAt)
+  } finally {
+    remote.include43 = true
+    remote.pages['43'] = { id: '43', title: '发布流程', version: 1, when: '2026-12-01T03:00:00.000Z', storage: '<p>正文二</p>' }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

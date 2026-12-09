@@ -1934,6 +1934,23 @@ export interface KbConnectorPreviewResult {
   truncated: boolean;
 }
 
+export type KbConnectorPlanAction = 'create' | 'update' | 'unchanged' | 'missing';
+
+export interface KbConnectorPlanItem {
+  externalId: string;
+  title: string;
+  action: KbConnectorPlanAction;
+  version?: string;
+  updatedAt?: string;
+  existingPath?: string;
+}
+
+export interface KbConnectorPlanResult {
+  items: KbConnectorPlanItem[];
+  truncated: boolean;
+  generatedAt: string;
+}
+
 export interface KbPluginApi {
   ingestText(request: {
     text: string;
@@ -2001,6 +2018,12 @@ export interface KbPluginApi {
     importPreview(connectorId: string): Promise<KbConnectorPreviewResult>;
     importSelected(connectorId: string, externalIds: string[]): Promise<KbConnectorSyncResultSummary>;
     importUrl(connectorId: string, urlOrKey: string): Promise<{ jobId: string }>;
+    planSync(connectorId: string): Promise<KbConnectorPlanResult>;
+    executePlan(
+      connectorId: string,
+      externalIds: string[],
+      missingIds: string[]
+    ): Promise<KbConnectorSyncResultSummary>;
     syncNow(id: string): Promise<{ started: boolean }>;
     syncEntry(relativePath: string): Promise<KbSourceSyncResult>;
     cancel(id: string): Promise<boolean>;
