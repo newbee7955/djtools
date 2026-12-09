@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.3/djtools-Setup-1.5.3.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.5.4/djtools-Setup-1.5.4.exe"
   ],
-  "version": "1.5.3",
-  "releaseDate": "2026-12-08",
+  "version": "1.5.4",
+  "releaseDate": "2026-12-09",
   "productName": "豆角工具箱",
-  "changelog": "1. 知识库性能与质量优化：检索过滤下推、向量缓存增量更新、FTS 先 AND 回退、RAG 并行探针与自包含追问跳过改写；批量收录 3 并发、关系阈值放宽、敏感内容分级；超大/不支持格式文件建引用条目兜底；右键收录失败弹窗提示。内置知识库插件 1.4.1（记录页分页、高风险卡片暂停自动保存、向量规模监控）。\n2. 记事本与 Markdown 编辑器右键新增「收录到知识库」（选中文本或全文，1.4.3/1.5.1）。\n3. 时光相册大图支持滚轮缩放与左键拖动平移（1.8.2）。\n4. 远程账号窗口修复：忙时点击给提示不再静默吞掉；初始化失败自报；修复打包后 preload 路径导致的无响应窗口。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.3/djtools-Setup-1.5.3.exe",
-  "size": 207021002,
-  "sha256": "5834c820c84ae615fef129627602654cf0fc58a0faf643ed820b87a905296f56",
-  "signature": "bbzMgWCQEbmGoPFPqfOp31T+AvnoIwcufIdiOfC9UG35wCO/v/zuB41u0fjLpxfwGMM0pf/Xs1FeQWLCJlKbAA=="
+  "changelog": "1. C盘清理插件正式发布（v1.0.0）：离线扫描C盘缓存与大文件，风险分级清理、按需UAC系统清理、可回滚目录联接迁移；发布前完成一轮安全加固（官方发布者安装校验、路径保护与防跟随联接、提权递归删除与超时、IPC深层参数校验等）。\n2. 知识库合并更新：确认卡片即时呈现、重复收录合并、根目录切换在途保护与墓碑清理等稳定性修复。\n3. 插件市场新增「C盘清理」，可在应用内直接安装使用。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.5.4/djtools-Setup-1.5.4.exe",
+  "size": 207032404,
+  "sha256": "9d43796b8b873a04932a2e137de3d7686b792f954ae053d8f56309bf88ac89f7",
+  "signature": "yZ0+7CMvhCmIN437yotRtBgSWDHEc910vrxuCeThSXjIAc3pEtwfMaPBkGK9wADH0/uRX46wcPfmG2QxKkqRDA=="
 }
