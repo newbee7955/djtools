@@ -60,8 +60,8 @@
       "doujiao": ">=1.5.2",
       "pluginApi": "^1.0.0"
     },
-    "size": 99073,
-    "sha256": "96ac24b34112cd4a679ce4beac48138affd51dc4ecbce6b7e0a00dc585ddc442"
+    "size": 99153,
+    "sha256": "1bc8ad83c606b4bd7539b07ff1b858e7dece7e02c56b4314a532068449525d9b"
   },
   {
     "id": "lan-transfer",

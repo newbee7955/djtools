@@ -739,6 +739,11 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
                 onChange={(e) => setDraft((prev) => (prev ? { ...prev, baseUrl: e.target.value } : prev))}
               />
               <span className="kb-field-hint">仅发起 GET 只读请求。建议在源站创建仅有查看权限的专用账号 / PAT。</span>
+              {draft.baseUrl.trim().toLowerCase().startsWith('http://') && (
+                <span className="kb-field-hint" style={{ color: 'var(--kb-amber)' }}>
+                  ⚠️ 当前使用明文 HTTP，PAT / 密码将以明文传输——仅限可信内网环境。
+                </span>
+              )}
             </label>
 
             <label className="kb-field">
