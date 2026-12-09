@@ -477,3 +477,54 @@ test('KbIngestPipeline adopts suggestedNewType into configStore and renders cust
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('ingestFile coalesces concurrent ingests of the same file into one job/card', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-dedupe-'))
+  try {
+    const root = join(dir, 'kb')
+    const cfg = new KbConfigStore({ configPath: join(dir, 'cfg.json'), defaultRootDir: root })
+    await cfg.init()
+    await initKbDirectory(root, cfg.getConfig().spaces)
+    const jobs = new KbJobManager(root, { trashItem: async () => {} })
+    let cards = 0
+    let aiCalls = 0
+    const pipeline = new KbIngestPipeline({
+      configStore: cfg,
+      jobManager: jobs,
+      ai: {
+        chat: async () => {
+          aiCalls += 1
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          return {
+            model: 'test-model',
+            usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+            content: JSON.stringify({
+              space: '开发',
+              category: '',
+              isNewCategory: false,
+              type: 'knowledge',
+              title: '并发去重',
+              tags: [],
+              summary: '并发去重',
+              fields: {}
+            })
+          }
+        },
+        hasVisionProvider: () => true,
+        ensureCloudConsent: async () => true
+      },
+      confirmCard: async (payload) => {
+        cards += 1
+        return { jobId: payload.jobId, action: 'save' }
+      }
+    })
+    const filePath = join(dir, 'same.txt')
+    writeFileSync(filePath, '同样的内容', 'utf8')
+    const [a, b] = await Promise.all([pipeline.ingestFile(filePath), pipeline.ingestFile(filePath)])
+    assert.equal(a.id, b.id)
+    assert.equal(cards, 1)
+    assert.equal(aiCalls, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

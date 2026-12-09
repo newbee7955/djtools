@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, Notification, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
-import { extname, isAbsolute, join } from 'node:path'
+import { basename, extname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
   MAX_DIRECTORY_INGEST_FILES,
@@ -1016,6 +1016,19 @@ export class KbService {
     }
   }
 
+  private notifyIngestStarted(filePaths: readonly string[]): void {
+    if (filePaths.length === 0 || !Notification.isSupported()) return
+    try {
+      const body =
+        filePaths.length === 1
+          ? `已收到「${basename(filePaths[0])}」，正在解析并整理，稍后弹出确认卡片…`
+          : `已收到 ${filePaths.length} 个文件，正在解析并整理，稍后弹出确认卡片…`
+      new Notification({ title: '豆角知识库', body, silent: true }).show()
+    } catch {
+      // Notifications are best-effort; never block ingestion.
+    }
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (this.initialized) return
     if (!this.initPromise) {
@@ -1216,12 +1229,14 @@ export class KbService {
 
   public async ingestFile(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
     await this.ensureInitialized()
+    this.notifyIngestStarted([filePath])
     return this.withActiveIngest(() => this.pipeline!.ingestFile(filePath, privacy))
   }
 
   public async ingestFiles(filePaths: string[], privacy?: KbPrivacy): Promise<KbJobRecord[]> {
     await this.ensureInitialized()
     if (filePaths.length === 0) return []
+    this.notifyIngestStarted(filePaths)
     return this.withActiveIngest(async () => {
       const results: KbJobRecord[] = []
       const failures: Array<{ path: string; error: string }> = []

@@ -301,7 +301,25 @@ export class KbIngestPipeline {
     })
   }
 
+  private readonly inFlightFiles = new Map<string, Promise<KbJobRecord>>()
+
   public async ingestFile(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
+    const key = `file:${path.resolve(filePath)}`
+    const normalizedKey = process.platform === 'win32' ? key.toLowerCase() : key
+    const existing = this.inFlightFiles.get(normalizedKey)
+    if (existing) return existing
+    const task = this.ingestFileInternal(filePath, privacy)
+    this.inFlightFiles.set(normalizedKey, task)
+    try {
+      return await task
+    } finally {
+      if (this.inFlightFiles.get(normalizedKey) === task) {
+        this.inFlightFiles.delete(normalizedKey)
+      }
+    }
+  }
+
+  private async ingestFileInternal(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
     try {
       const parsed = await parseFileForKb(filePath)
       const st = await lstat(filePath)
