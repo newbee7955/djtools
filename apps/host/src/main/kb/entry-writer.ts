@@ -9,6 +9,7 @@ import {
   KB_ENTRY_TYPE_ID_RE,
   type KbAiMeta,
   type KbAiStatus,
+  type KbConnectorProvider,
   type KbEntryStatus,
   type KbEntryType,
   type KbEntryTypeConfig,
@@ -184,12 +185,12 @@ export function normalizeParsedFrontMatter(raw: Record<string, unknown>): KbFron
     const externalId =
       typeof externalIdRaw === 'string' || typeof externalIdRaw === 'number' ? String(externalIdRaw).trim() : ''
     const providerRaw = rawRemote.provider
-    const provider: KbSourceMeta['remote'] extends { provider: infer P } ? P : never =
+    const provider: KbConnectorProvider | undefined =
       providerRaw === 'confluence' || providerRaw === 'jira'
         ? providerRaw
         : sourceType === 'confluence' || sourceType === 'jira'
           ? sourceType
-          : (undefined as never)
+          : undefined
     if (connectorId && externalId && provider) {
       const remote: NonNullable<KbSourceMeta['remote']> = {
         connectorId: connectorId.slice(0, 128),

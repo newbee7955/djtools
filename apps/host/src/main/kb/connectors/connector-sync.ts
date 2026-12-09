@@ -35,7 +35,7 @@ export interface KbConnectorSyncDeps {
   store: KbConnectorStore
   rootDirProvider: () => string
   httpFactory: (config: KbConnectorConfig, secret: string | undefined) => KbConnectorHttpClient
-  maxAttachmentBytes: number
+  maxAttachmentBytes: number | (() => number)
   onEntryUpdated?: (relativePath: string) => void | Promise<void>
   onProgress?: (event: KbConnectorProgressEvent) => void
   onReprocessAi?: (relativePath: string) => Promise<boolean>
@@ -222,7 +222,10 @@ export class KbConnectorSyncService {
 
   private importDeps(): { maxAttachmentBytes: number; entryTypes?: KbEntryTypeConfig[] } {
     return {
-      maxAttachmentBytes: this.deps.maxAttachmentBytes,
+      maxAttachmentBytes:
+        typeof this.deps.maxAttachmentBytes === 'function'
+          ? this.deps.maxAttachmentBytes()
+          : this.deps.maxAttachmentBytes,
       ...(this.deps.entryTypes ? { entryTypes: this.deps.entryTypes } : {})
     }
   }
@@ -953,6 +956,15 @@ export class KbConnectorSyncService {
     const issue = await client.getIssue(externalId)
     const comments = config.sync.includeComments ? await this.fetchAllComments(client, issue) : []
     return this.buildJiraDraft(config, http, issue, comments)
+  }
+
+  /** Drop persisted sync state for a deleted connector (best-effort). */
+  public async forgetConnector(connectorId: string): Promise<void> {
+    this.states.delete(connectorId)
+    const rootDir = this.deps.rootDirProvider()
+    if (rootDir && this.loadedRootDir === rootDir) {
+      await this.saveStates(rootDir).catch(() => {})
+    }
   }
 
   public cancel(connectorId: string): boolean {

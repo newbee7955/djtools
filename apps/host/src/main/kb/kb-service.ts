@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, nativeImage, net, Notification, safeStorage, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -16,6 +16,15 @@ import {
   type KbChatSessionSummary,
   type KbConfig,
   type KbConfigPatch,
+  type KbConnectorConfig,
+  type KbConnectorInput,
+  type KbConnectorPreviewResult,
+  type KbConnectorProgressEvent,
+  type KbConnectorRemoteItem,
+  type KbConnectorSyncState,
+  type KbConnectorSyncResultSummary,
+  type KbConnectorTestResult,
+  type KbConnectorView,
   type KbDirectoryBatchIngestRequest,
   type KbDirectoryBatchIngestResult,
   type KbDirectoryScanResult,
@@ -99,6 +108,18 @@ import {
 import { buildKbTaxonomy, renameOrMergeCategory, renameOrMergeTag } from './taxonomy.ts'
 import { buildGlobalTimeline, buildTopicEvolution } from './timeline.ts'
 import { KbWorkerClient, type KbEmbeddingMode, type KbReloadModelParams } from './worker-client.ts'
+import { KbConnectorStore, normalizeBaseUrl } from './connectors/connector-store.ts'
+import { KbConnectorSyncService } from './connectors/connector-sync.ts'
+import {
+  ConnectorAuthError,
+  ConnectorHttpError,
+  KbConnectorHttpClient
+} from './connectors/connector-http.ts'
+import { KbConfluenceClient } from './connectors/confluence/client.ts'
+import { KbJiraClient } from './connectors/jira/client.ts'
+import { buildConfluenceCql, buildJiraJql } from './connectors/queries.ts'
+import { parseConfluenceRef, parseJiraRef } from './connectors/url-forms.ts'
+import { importRemoteEntry, scanRemoteEntries } from './connectors/connector-import.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_DATA_URL_LENGTH = 48 * 1024 * 1024
@@ -114,6 +135,16 @@ const DANGEROUS_SOURCE_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.scr', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
   '.wsf', '.wsh', '.lnk', '.reg', '.hta', '.cpl', '.jar', '.pif'
 ])
+
+function isSafeStorageAvailable(): boolean {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return false
+    return true
+  } catch {
+    return false
+  }
+}
 
 function normalizeApprovedDirKey(realDir: string): string {
   const cleaned = realDir.replace(/[\\/]+$/, '')
@@ -337,6 +368,11 @@ export class KbService {
   private workerStartPromise: Promise<void> | null = null
   private readonly pendingIndexPaths = new Set<string>()
   private sourceStatusesCache: { at: number; rootDir: string; data: import('../../shared/kb.ts').KbSourceEntryStatus[] } | null = null
+  private readonly connectorStore: KbConnectorStore
+  private readonly connectorSync: KbConnectorSyncService
+  private connectorInitPromise: Promise<void> | null = null
+  private connectorStoreReady = false
+  private readonly connectorProgressListeners = new Set<(event: KbConnectorProgressEvent) => void>()
 
   private constructor() {
     const userData = app.getPath('userData')
@@ -349,6 +385,40 @@ export class KbService {
       fetchImpl: (input, init) => net.fetch(input as any, init as any),
       onProgress: (status) => {
         this.emitProgress({ type: 'model', status })
+      }
+    })
+    this.connectorStore = new KbConnectorStore({
+      configPath: join(userData, 'kb-connectors.json'),
+      encrypt: (plain) => {
+        if (!isSafeStorageAvailable()) throw new Error('安全凭据存储不可用，无法保存连接器凭据')
+        return safeStorage.encryptString(plain).toString('base64')
+      },
+      decrypt: (cipher) => {
+        if (!isSafeStorageAvailable()) throw new Error('安全凭据存储不可用')
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cipher)) throw new Error('密文格式无效')
+        return safeStorage.decryptString(Buffer.from(cipher, 'base64'))
+      }
+    })
+    this.connectorSync = new KbConnectorSyncService({
+      store: this.connectorStore,
+      rootDirProvider: () => this.configStore.getConfig().rootDir,
+      httpFactory: (cfg, secret) => this.buildConnectorHttp(cfg, secret),
+      maxAttachmentBytes: () => this.configStore.getConfig().maxAttachmentBytes,
+      onEntryUpdated: (relativePath) => {
+        this.enqueueIndex(relativePath)
+      },
+      onProgress: (event) => {
+        for (const listener of this.connectorProgressListeners) {
+          try {
+            listener(event)
+          } catch {
+            // isolate subscriber exceptions
+          }
+        }
+      },
+      onReprocessAi: async (relativePath) => {
+        const result = await this.reprocessEntry(relativePath)
+        return result.updated
       }
     })
     WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
@@ -1053,6 +1123,10 @@ export class KbService {
         await this.recoverInterruptedJobs().catch((err) => {
           console.warn('[KbService] 恢复中断收录任务失败:', err)
         })
+        await this.ensureConnectorsReady().catch((err) => {
+          console.warn('[KbService] 初始化连接器失败:', err)
+        })
+        this.connectorSync.start()
         this.initialized = true
       })().finally(() => {
         this.initPromise = null
@@ -1612,6 +1686,31 @@ export class KbService {
       return this.sourceStatusesCache.data
     }
     const data = await scanSourceSyncStatuses(rootDir)
+    // Merge connector-backed entries (state derived from last sync, no per-entry network probes).
+    try {
+      const remoteEntries = await scanRemoteEntries(rootDir)
+      const known = new Set(data.map((d) => d.relativePath))
+      for (const entry of remoteEntries) {
+        if (known.has(entry.relativePath)) continue
+        const fm = entry.frontMatter
+        const remote = fm.source.remote
+        if (!remote || remote.detachedAt) continue
+        data.push({
+          relativePath: entry.relativePath,
+          title: fm.title,
+          space: fm.space,
+          category: fm.category,
+          sourcePath: remote.url || fm.source.path || '',
+          sourceName: fm.source.name || fm.title,
+          sourceMode: 'link',
+          state: remote.deletedAt ? 'missing' : 'synced',
+          privacy: fm.privacy,
+          updatedAt: fm.updatedAt || fm.capturedAt
+        })
+      }
+    } catch {
+      // remote statuses are best-effort
+    }
     this.sourceStatusesCache = { at: now, rootDir, data }
     return data
   }
@@ -1622,6 +1721,11 @@ export class KbService {
 
   public async syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult> {
     await this.ensureInitialized()
+    const remoteResult = await this.trySyncRemoteEntry(relativePath)
+    if (remoteResult) {
+      this.invalidateSourceStatusesCache()
+      return remoteResult
+    }
     const aiCore = this.aiCore ?? (await AiService.ready())
     const result = await syncSourceEntry(
       this.configStore.getConfig().rootDir,
@@ -1638,15 +1742,389 @@ export class KbService {
     options?: KbSourceSyncOptions
   ): Promise<KbSourceSyncResult[]> {
     await this.ensureInitialized()
-    const aiCore = this.aiCore ?? (await AiService.ready())
-    const results = await syncSourceEntriesBatch(
-      this.configStore.getConfig().rootDir,
-      relativePaths,
-      this.buildSourceSyncDeps(aiCore),
-      options
-    )
+    const unique = [...new Set((relativePaths ?? []).map((p) => String(p ?? '').replace(/\\/g, '/').trim()).filter(Boolean))]
+    const resultsByPath = new Map<string, KbSourceSyncResult>()
+    const filePaths: string[] = []
+    for (const rel of unique) {
+      const remoteResult = await this.trySyncRemoteEntry(rel)
+      if (remoteResult) resultsByPath.set(remoteResult.relativePath, remoteResult)
+      else filePaths.push(rel)
+    }
+    if (filePaths.length > 0) {
+      const aiCore = this.aiCore ?? (await AiService.ready())
+      const fileResults = await syncSourceEntriesBatch(
+        this.configStore.getConfig().rootDir,
+        filePaths,
+        this.buildSourceSyncDeps(aiCore),
+        options
+      )
+      for (const r of fileResults) resultsByPath.set(r.relativePath, r)
+    }
     this.invalidateSourceStatusesCache()
-    return results
+    return unique.map(
+      (rel) =>
+        resultsByPath.get(rel) ?? {
+          relativePath: rel,
+          updated: false,
+          state: 'missing' as KbSourceSyncState,
+          error: '同步结果缺失'
+        }
+    )
+  }
+
+  // ==========================================================================
+  // Connectors (Confluence / Jira read-only sync)
+  // ==========================================================================
+
+  public onConnectorProgress(listener: (event: KbConnectorProgressEvent) => void): () => void {
+    this.connectorProgressListeners.add(listener)
+    return () => {
+      this.connectorProgressListeners.delete(listener)
+    }
+  }
+
+  private async ensureConnectorsReady(): Promise<void> {
+    if (this.connectorStoreReady) return
+    if (!this.connectorInitPromise) {
+      this.connectorInitPromise = (async () => {
+        await this.connectorStore.init()
+        await this.connectorSync.init()
+        this.connectorStoreReady = true
+      })()
+    }
+    try {
+      await this.connectorInitPromise
+    } finally {
+      this.connectorInitPromise = null
+    }
+  }
+
+  private buildConnectorHttp(config: KbConnectorConfig, secret?: string): KbConnectorHttpClient {
+    let authHeader: string | undefined
+    if (secret) {
+      authHeader =
+        config.auth.mode === 'pat'
+          ? `Bearer ${secret}`
+          : `Basic ${Buffer.from(`${config.auth.username ?? ''}:${secret}`, 'utf8').toString('base64')}`
+    }
+    return new KbConnectorHttpClient({
+      baseUrl: config.baseUrl,
+      provider: config.provider,
+      authHeader,
+      fetchImpl: (input, init) => net.fetch(input as any, init as any),
+      requestIntervalMs: config.sync.requestIntervalMs,
+      timeoutMs: 30_000
+    })
+  }
+
+  /** Delegate to connector sync when the entry is remote-backed; null for local-file entries. */
+  private async trySyncRemoteEntry(relativePath: string): Promise<KbSourceSyncResult | null> {
+    try {
+      await this.ensureConnectorsReady()
+      const rootDir = this.configStore.getConfig().rootDir
+      const normalized = String(relativePath ?? '').replace(/\\/g, '/').trim()
+      if (!normalized || normalized.startsWith('.') || normalized.includes('..')) return null
+      const absPath = workspaceChild(rootDir, normalized, false)
+      const text = await readFile(absPath, 'utf8')
+      const { frontMatter: rawFm } = parseEntryMarkdown(text)
+      const fm = normalizeParsedFrontMatter(rawFm)
+      if (!fm.source.remote || (fm.source.type !== 'confluence' && fm.source.type !== 'jira')) return null
+      return this.connectorSync.syncEntry(normalized)
+    } catch {
+      return null
+    }
+  }
+
+  public async listConnectors(): Promise<KbConnectorView[]> {
+    await this.ensureConnectorsReady()
+    return this.connectorStore.listViews()
+  }
+
+  public async saveConnector(input: KbConnectorInput): Promise<KbConnectorView> {
+    await this.ensureConnectorsReady()
+    return this.connectorStore.save(input)
+  }
+
+  public async deleteConnector(id: string): Promise<boolean> {
+    await this.ensureConnectorsReady()
+    const deleted = await this.connectorStore.delete(id)
+    if (deleted) await this.connectorSync.forgetConnector(id).catch(() => {})
+    return deleted
+  }
+
+  private resolveConnectorDraft(input: KbConnectorInput): { config: KbConnectorConfig; secret?: string } {
+    const existing = input.id ? this.connectorStore.getConfig(input.id) : undefined
+    const secret =
+      (typeof input.auth?.secret === 'string' && input.auth.secret.trim() ? input.auth.secret.trim() : undefined) ??
+      (input.id ? this.connectorStore.getSecret(input.id) : undefined)
+    const base: KbConnectorConfig =
+      existing ??
+      ({
+        id: input.id ?? 'draft',
+        provider: input.provider,
+        label: input.label ?? '',
+        baseUrl: normalizeBaseUrl(input.baseUrl ?? ''),
+        auth:
+          input.auth?.mode === 'basic'
+            ? { mode: 'basic', username: input.auth.username }
+            : { mode: 'pat' },
+        scope: input.scope ?? {},
+        target: input.target,
+        sync: input.sync,
+        createdAt: '',
+        updatedAt: ''
+      } as KbConnectorConfig)
+    const config: KbConnectorConfig = {
+      ...base,
+      provider: input.provider ?? base.provider,
+      label: input.label?.trim() || base.label,
+      baseUrl: input.baseUrl ? normalizeBaseUrl(input.baseUrl) : base.baseUrl,
+      auth: input.auth?.mode
+        ? input.auth.mode === 'basic'
+          ? { mode: 'basic', username: input.auth.username ?? base.auth.username }
+          : { mode: 'pat' }
+        : base.auth,
+      scope: input.scope ?? base.scope,
+      target: input.target ?? base.target,
+      sync: input.sync ?? base.sync
+    }
+    return { config, secret }
+  }
+
+  private requireConnectorConfig(connectorId: string): KbConnectorConfig {
+    const config = this.connectorStore.getConfig(connectorId)
+    if (!config) throw new Error('连接器不存在')
+    return config
+  }
+
+  public async testConnector(input: KbConnectorInput): Promise<KbConnectorTestResult> {
+    await this.ensureConnectorsReady()
+    try {
+      const { config, secret } = this.resolveConnectorDraft(input)
+      const http = this.buildConnectorHttp(config, secret)
+      const user =
+        config.provider === 'confluence'
+          ? (await new KbConfluenceClient(http, config.baseUrl).testConnection()).user
+          : (await new KbJiraClient(http, config.baseUrl).testConnection()).user
+      return { ok: true, ...(user ? { user } : {}) }
+    } catch (err) {
+      if (err instanceof ConnectorAuthError) {
+        return { ok: false, error: '认证失败：请检查 PAT 是否有效，或改用账号密码（Basic Auth）' }
+      }
+      if (err instanceof ConnectorHttpError && err.status === undefined) {
+        return { ok: false, error: '无法连接服务器：请确认服务地址可达、VPN 已连接，或检查内网代理设置' }
+      }
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  public async listConnectorRemoteSpaces(
+    ref: { connectorId: string } | { draft: KbConnectorInput }
+  ): Promise<KbConnectorRemoteItem[]> {
+    await this.ensureConnectorsReady()
+    const { config, secret } =
+      'connectorId' in ref
+        ? { config: this.requireConnectorConfig(ref.connectorId), secret: this.connectorStore.getSecret(ref.connectorId) }
+        : this.resolveConnectorDraft(ref.draft)
+    if (config.provider !== 'confluence') throw new Error('该连接器不是 Confluence 类型')
+    const http = this.buildConnectorHttp(config, secret)
+    return new KbConfluenceClient(http, config.baseUrl).listSpaces()
+  }
+
+  public async listConnectorRemoteProjects(
+    ref: { connectorId: string } | { draft: KbConnectorInput }
+  ): Promise<KbConnectorRemoteItem[]> {
+    await this.ensureConnectorsReady()
+    const { config, secret } =
+      'connectorId' in ref
+        ? { config: this.requireConnectorConfig(ref.connectorId), secret: this.connectorStore.getSecret(ref.connectorId) }
+        : this.resolveConnectorDraft(ref.draft)
+    if (config.provider !== 'jira') throw new Error('该连接器不是 Jira 类型')
+    const http = this.buildConnectorHttp(config, secret)
+    return new KbJiraClient(http, config.baseUrl).listProjects()
+  }
+
+  public async getConnectorPreview(connectorId: string): Promise<KbConnectorPreviewResult> {
+    await this.ensureConnectorsReady()
+    const config = this.requireConnectorConfig(connectorId)
+    const rootDir = this.configStore.getConfig().rootDir
+    const localMap = new Map<string, string>()
+    for (const entry of await scanRemoteEntries(rootDir, connectorId)) {
+      const extId = entry.frontMatter.source.remote?.externalId
+      if (extId && !localMap.has(extId)) localMap.set(extId, entry.relativePath)
+    }
+    const http = this.buildConnectorHttp(config, this.connectorStore.getSecret(connectorId))
+    const items: KbConnectorPreviewResult['items'] = []
+    const LIMIT = 200
+    let truncated = false
+
+    if (config.provider === 'confluence') {
+      const client = new KbConfluenceClient(http, config.baseUrl)
+      for (const spaceKey of config.scope.spaceKeys ?? []) {
+        let start = 0
+        for (;;) {
+          const page = await client.listPagesBySpace(spaceKey, { start, limit: 50 })
+          for (const item of page.results) {
+            if (items.length >= LIMIT) {
+              truncated = true
+              break
+            }
+            items.push({
+              externalId: item.externalId,
+              title: item.title,
+              updatedAt: item.updatedAt,
+              version: item.version,
+              existingPath: localMap.get(item.externalId)
+            })
+          }
+          if (truncated || page.results.length < 50) break
+          start += 50
+        }
+        if (truncated) break
+      }
+    } else {
+      const client = new KbJiraClient(http, config.baseUrl)
+      const jql = buildJiraJql({
+        projectKeys: config.scope.projectKeys ?? [],
+        labels: config.scope.labels,
+        extra: config.scope.extraJql
+      })
+      let startAt = 0
+      for (;;) {
+        const page = await client.search(jql, { startAt, maxResults: 50 })
+        for (const issue of page.issues) {
+          if (items.length >= LIMIT) {
+            truncated = true
+            break
+          }
+          items.push({
+            externalId: issue.externalId,
+            title: `${issue.issueKey} ${issue.summary}`.trim(),
+            updatedAt: issue.updatedAt,
+            existingPath: localMap.get(issue.externalId)
+          })
+        }
+        startAt += page.issues.length
+        if (truncated || page.issues.length === 0 || startAt >= page.total) break
+      }
+    }
+    return { items, truncated }
+  }
+
+  public async importConnectorSelected(
+    connectorId: string,
+    externalIds: string[]
+  ): Promise<KbConnectorSyncResultSummary> {
+    await this.ensureConnectorsReady()
+    const config = this.requireConnectorConfig(connectorId)
+    const rootDir = this.configStore.getConfig().rootDir
+    const kbCfg = this.configStore.getConfig()
+    const summary: KbConnectorSyncResultSummary = {
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      missing: 0,
+      failed: 0,
+      errors: []
+    }
+    const unique = [...new Set((externalIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+    for (const externalId of unique) {
+      try {
+        const draft = await this.connectorSync.buildDraftForExternalId(config, externalId)
+        const result = await importRemoteEntry(rootDir, draft, {
+          maxAttachmentBytes: kbCfg.maxAttachmentBytes,
+          entryTypes: kbCfg.entryTypes
+        })
+        if (result.action === 'created') summary.created += 1
+        else if (result.action === 'updated') summary.updated += 1
+        else if (result.action === 'unchanged') summary.unchanged += 1
+        else {
+          summary.failed += 1
+          summary.errors.push({ externalId, message: '原文节已被用户手动修改，已跳过' })
+        }
+        if (result.action === 'created' || result.action === 'updated') {
+          this.enqueueIndex(result.relativePath)
+          this.invalidateSourceStatusesCache()
+        }
+      } catch (err) {
+        summary.failed += 1
+        summary.errors.push({ externalId, message: err instanceof Error ? err.message : String(err) })
+      }
+    }
+    summary.finishedAt = new Date().toISOString()
+    return summary
+  }
+
+  public async importConnectorUrl(connectorId: string, urlOrKey: string): Promise<{ jobId: string }> {
+    await this.ensureConnectorsReady()
+    const config = this.requireConnectorConfig(connectorId)
+    const rootDir = this.configStore.getConfig().rootDir
+    const kbCfg = this.configStore.getConfig()
+    let externalId: string
+
+    if (config.provider === 'confluence') {
+      const ref = parseConfluenceRef(urlOrKey)
+      if (!ref) throw new Error('无法识别的 Confluence 链接或页面 ID')
+      if (ref.kind === 'pageId') {
+        externalId = ref.pageId
+      } else {
+        const http = this.buildConnectorHttp(config, this.connectorStore.getSecret(connectorId))
+        const page = await new KbConfluenceClient(http, config.baseUrl).getPageByTitle(ref.spaceKey, ref.title)
+        if (!page) throw new Error('未找到对应页面（标题在该空间不存在或无权限）')
+        externalId = page.externalId
+      }
+    } else {
+      const ref = parseJiraRef(urlOrKey)
+      if (!ref) throw new Error('无法识别的 Jira 链接或 Issue Key')
+      if (ref.kind === 'jql') throw new Error('该链接是搜索查询，请使用「按范围导入」')
+      externalId = ref.kind === 'issueKey' ? ref.issueKey : ref.issueId
+    }
+
+    const draft = await this.connectorSync.buildDraftForExternalId(config, externalId)
+    const result = await importRemoteEntry(rootDir, draft, {
+      maxAttachmentBytes: kbCfg.maxAttachmentBytes,
+      entryTypes: kbCfg.entryTypes
+    })
+    if (result.action === 'conflict') {
+      throw new Error('该文档已收录且原文节被手动修改过，已跳过导入')
+    }
+    if (result.action === 'created' || result.action === 'updated') {
+      this.enqueueIndex(result.relativePath)
+      this.invalidateSourceStatusesCache()
+    }
+    return { jobId: randomUUID() }
+  }
+
+  public async syncConnectorNow(id: string): Promise<{ started: boolean }> {
+    await this.ensureConnectorsReady()
+    const config = this.requireConnectorConfig(id)
+    if (this.connectorSync.getStatus(config).status === 'syncing') return { started: false }
+    void this.connectorSync.syncConnector(id).catch((err) => {
+      console.warn('[KbService] 连接器同步失败:', err)
+    })
+    return { started: true }
+  }
+
+  public async getConnectorStatuses(id?: string): Promise<KbConnectorSyncState[]> {
+    await this.ensureConnectorsReady()
+    const states = await this.connectorSync.getStates()
+    return id ? states.filter((s) => s.connectorId === id) : states
+  }
+
+  public async fullReconcileConnector(id: string): Promise<{ started: boolean }> {
+    await this.ensureConnectorsReady()
+    const config = this.requireConnectorConfig(id)
+    if (this.connectorSync.getStatus(config).status === 'syncing') return { started: false }
+    void this.connectorSync.reconcile(id).catch((err) => {
+      console.warn('[KbService] 连接器全量核对失败:', err)
+    })
+    return { started: true }
+  }
+
+  public cancelConnectorSync(id: string): boolean {
+    return this.connectorSync.cancel(id)
   }
 
   public async openSourceFile(relativePath: string): Promise<void> {
@@ -1924,6 +2402,10 @@ export class KbService {
 
     await this.disposeWorkerClient()
     await this.startWorker()
+
+    this.connectorSync.stop()
+    await this.connectorSync.init().catch(() => {})
+    this.connectorSync.start()
   }
 
   public async selectDirectory(): Promise<KbDirectorySelectionResult> {
@@ -2124,6 +2606,7 @@ export class KbService {
     this.pendingIndexPaths.clear()
     this.activeIngestCount = 0
     this.abortAllRagRequests()
+    this.connectorSync.stop()
     this.unregisterShortcuts()
     this.argBatcher?.dispose()
     this.argBatcher = null
