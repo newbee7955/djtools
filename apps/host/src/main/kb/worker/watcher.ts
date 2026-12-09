@@ -475,6 +475,12 @@ export class KbIndexCoordinator {
   }
 
   private markTombstone(relPath: string): void {
+    if (this.tombstones.size > 2000) {
+      const cutoff = Date.now() - 60_000
+      for (const [key, at] of this.tombstones) {
+        if (at < cutoff) this.tombstones.delete(key)
+      }
+    }
     this.tombstones.set(relPath, Date.now())
   }
 

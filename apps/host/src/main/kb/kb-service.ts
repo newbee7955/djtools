@@ -467,8 +467,8 @@ export class KbService {
           params = {
             modelsBaseDir: this.modelsBaseDir,
             embeddingMode: 'none',
-            embeddingModel: BGE_MODEL_ID,
-            dims: BGE_DIMS
+            embeddingModel: params.embeddingModel,
+            dims: 0
           }
         }
       }
