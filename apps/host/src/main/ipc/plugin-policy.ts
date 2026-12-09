@@ -353,7 +353,7 @@ function validateKbConnectorInput(value: unknown): void {
   const scope = value.scope
   if (!isPlainRecord(scope)) throw Error('同步范围参数无效')
   for (const [key, list] of Object.entries(scope)) {
-    if (!['spaceKeys', 'projectKeys', 'labels'].includes(key)) {
+    if (!['spaceKeys', 'pageIds', 'projectKeys', 'labels'].includes(key)) {
       if (key !== 'extraCql' && key !== 'extraJql') throw Error('同步范围字段无效')
       if (typeof list !== 'string' || list.length > 2000 || KB_CONTROL_CHAR_RE.test(list.replace(/\n/g, ''))) {
         throw Error('附加过滤条件无效')

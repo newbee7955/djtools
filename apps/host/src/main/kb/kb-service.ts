@@ -1982,6 +1982,24 @@ export class KbService {
         }
         if (truncated) break
       }
+      if (!truncated && (config.scope.pageIds ?? []).length > 0) {
+        const subtree = await client.listSubtreeSummaries(config.scope.pageIds ?? [], LIMIT)
+        const seenPreview = new Set(items.map((i) => i.externalId))
+        for (const item of subtree) {
+          if (seenPreview.has(item.externalId)) continue
+          if (items.length >= LIMIT) {
+            truncated = true
+            break
+          }
+          items.push({
+            externalId: item.externalId,
+            title: item.title,
+            updatedAt: item.updatedAt,
+            version: item.version,
+            existingPath: localMap.get(item.externalId)
+          })
+        }
+      }
     } else {
       const client = new KbJiraClient(http, config.baseUrl)
       const jql = buildJiraJql({

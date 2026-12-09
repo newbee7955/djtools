@@ -37,7 +37,13 @@ const remote = {
       when: '2026-12-01T03:00:00.000Z',
       storage: '<p>正文二</p>'
     }
-  }
+  },
+  subtreePages: {
+    '100': { id: '100', title: '手册根页面', version: 1, when: '2026-12-01T02:00:00.000Z', storage: '<p>根页面正文</p>' },
+    '101': { id: '101', title: '子页面', version: 1, when: '2026-12-01T03:00:00.000Z', storage: '<p>子页面</p>' },
+    '102': { id: '102', title: '孙页面', version: 1, when: '2026-12-01T04:00:00.000Z', storage: '<p>孙页面</p>' }
+  },
+  subtreeChildren: { '100': ['101'], '101': ['102'], '102': [] }
 }
 
 function pageSummary(p) {
@@ -63,9 +69,16 @@ async function fakeFetch(url) {
     return jsonResponse(200, { results: [{ _links: { download: '/download/attachments/42/a.png' } }] })
   }
   if (path.startsWith('/download/attachments/')) return jsonResponse(200, 'fake-png-bytes')
+  const childMatch = path.match(/\/rest\/api\/content\/(\d+)\/child\/page$/)
+  if (childMatch) {
+    const kids = (remote.subtreeChildren[childMatch[1]] ?? [])
+      .map((id) => remote.subtreePages[id])
+      .filter(Boolean)
+    return jsonResponse(200, { results: kids.map(pageSummary), size: kids.length })
+  }
   const detail = path.match(/\/rest\/api\/content\/(\d+)$/)
   if (detail) {
-    const page = remote.pages[detail[1]]
+    const page = remote.pages[detail[1]] ?? remote.subtreePages[detail[1]]
     if (!page || (page.id === '43' && !remote.include43)) return jsonResponse(404, 'gone')
     return jsonResponse(200, {
       ...pageSummary(page),
@@ -140,6 +153,15 @@ async function setup() {
     target: { space: '工作', entryType: 'problem', privacy: 'private' },
     sync: { ...DEFAULT_KB_CONNECTOR_SYNC }
   })
+  const subtreeView = await store.save({
+    provider: 'confluence',
+    label: '手册子树',
+    baseUrl: 'http://confluence.internal',
+    auth: { mode: 'pat', secret: 'tok' },
+    scope: { pageIds: ['100'] },
+    target: { space: '工作', entryType: 'reference', privacy: 'private' },
+    sync: { ...DEFAULT_KB_CONNECTOR_SYNC }
+  })
   const updatedPaths = []
   const svc = new KbConnectorSyncService({
     store,
@@ -157,7 +179,7 @@ async function setup() {
       })
   })
   await svc.init()
-  return { dir, root, store, svc, confId: confView.id, jiraId: jiraView.id, updatedPaths }
+  return { dir, root, store, svc, confId: confView.id, jiraId: jiraView.id, subtreeId: subtreeView.id, updatedPaths }
 }
 
 test('confluence sync: first full import, incremental update, conflict guard, reconcile missing', async () => {
@@ -222,6 +244,35 @@ test('jira sync imports issue with comments and second sync is unchanged', async
     assert.equal(s2.unchanged, 1, JSON.stringify(s2))
     assert.equal(s2.created, 0)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('confluence page-subtree scope syncs only the root page and descendants', async () => {
+  const { dir, root, svc, subtreeId } = await setup()
+  try {
+    const s1 = await svc.syncConnector(subtreeId)
+    assert.equal(s1.created, 3, JSON.stringify(s1))
+    assert.equal(s1.failed, 0)
+    const entries = await scanRemoteEntries(root, subtreeId)
+    assert.deepEqual(
+      entries.map((e) => e.frontMatter.source.remote.externalId).sort(),
+      ['100', '101', '102']
+    )
+
+    remote.subtreePages['101'].version = 2
+    remote.subtreePages['101'].storage = '<p>子页面改</p>'
+    remote.subtreePages['101'].when = '2026-12-02T03:00:00.000Z'
+    const s2 = await svc.syncConnector(subtreeId)
+    assert.equal(s2.updated, 1, JSON.stringify(s2))
+    assert.equal(s2.unchanged, 2)
+    assert.equal(s2.created, 0)
+    const child = (await scanRemoteEntries(root, subtreeId)).find(
+      (e) => e.frontMatter.source.remote.externalId === '101'
+    )
+    assert.match(child.body, /子页面改/)
+  } finally {
+    remote.subtreePages['101'] = { id: '101', title: '子页面', version: 1, when: '2026-12-01T03:00:00.000Z', storage: '<p>子页面</p>' }
     rmSync(dir, { recursive: true, force: true })
   }
 })

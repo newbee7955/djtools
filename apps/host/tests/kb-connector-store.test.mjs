@@ -167,3 +167,21 @@ test('importFromBackup drops incoming secretCipher and preserves existing local 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('confluence connector can scope by pageIds only and drops non-numeric ids', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-conn-store6-'))
+  try {
+    const { store } = makeStore(dir)
+    await store.init()
+    const view = await store.save(
+      validInput({
+        scope: { pageIds: ['123456', 'abc', ' 789 ', '12a'] },
+        sync: { ...DEFAULT_KB_CONNECTOR_SYNC, enabled: true }
+      })
+    )
+    assert.deepEqual(view.scope.pageIds, ['123456', '789'])
+    assert.equal(view.scope.spaceKeys, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

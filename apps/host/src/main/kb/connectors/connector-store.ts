@@ -136,6 +136,7 @@ function validateInput(input: KbConnectorInput): Omit<KbConnectorConfig, 'id' | 
 
   const scopeRaw = (input.scope ?? {}) as KbConnectorInput['scope']
   const spaceKeys = sanitizeStringList(scopeRaw.spaceKeys, 50, 64).filter((k) => SCOPE_KEY_RE.test(k))
+  const pageIds = sanitizeStringList(scopeRaw.pageIds, 50, 32).filter((k) => /^\d+$/.test(k))
   const projectKeys = sanitizeStringList(scopeRaw.projectKeys, 50, 64).filter((k) => SCOPE_KEY_RE.test(k))
   const labels = sanitizeStringList(scopeRaw.labels, 20, 80)
   const extraCql = typeof scopeRaw.extraCql === 'string' ? scopeRaw.extraCql.trim() : ''
@@ -162,7 +163,9 @@ function validateInput(input: KbConnectorInput): Omit<KbConnectorConfig, 'id' | 
     throw new Error('同步间隔必须在 5–1440 分钟之间')
   }
   if (sync.enabled) {
-    if (input.provider === 'confluence' && spaceKeys.length === 0) throw new Error('启用自动同步前至少选择一个空间')
+    if (input.provider === 'confluence' && spaceKeys.length === 0 && pageIds.length === 0) {
+      throw new Error('启用自动同步前至少选择一个空间或指定页面 ID')
+    }
     if (input.provider === 'jira' && projectKeys.length === 0) throw new Error('启用自动同步前至少选择一个项目')
   }
 
@@ -173,6 +176,7 @@ function validateInput(input: KbConnectorInput): Omit<KbConnectorConfig, 'id' | 
     auth: authMode === 'basic' ? { mode: 'basic', username } : { mode: 'pat' },
     scope: {
       ...(spaceKeys.length ? { spaceKeys } : {}),
+      ...(pageIds.length ? { pageIds } : {}),
       ...(projectKeys.length ? { projectKeys } : {}),
       ...(labels.length ? { labels } : {}),
       ...(extraCql ? { extraCql } : {}),
@@ -283,6 +287,9 @@ export class KbConnectorStore {
       auth,
       scope: {
         ...(Array.isArray(scopeRaw.spaceKeys) ? { spaceKeys: sanitizeStringList(scopeRaw.spaceKeys, 50, 64) } : {}),
+        ...(Array.isArray(scopeRaw.pageIds)
+          ? { pageIds: sanitizeStringList(scopeRaw.pageIds, 50, 32).filter((k) => /^\d+$/.test(k)) }
+          : {}),
         ...(Array.isArray(scopeRaw.projectKeys)
           ? { projectKeys: sanitizeStringList(scopeRaw.projectKeys, 50, 64) }
           : {}),

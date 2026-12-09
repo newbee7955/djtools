@@ -483,7 +483,7 @@ export class KbConnectorSyncService {
     const candidates: Array<{ externalId: string; version?: string; updatedAt?: string }> = []
     const seenIds = new Set<string>()
     const spaceKeys = config.scope.spaceKeys ?? []
-    if (options.full) {
+    if (spaceKeys.length > 0 && options.full) {
       for (const spaceKey of spaceKeys) {
         let start = 0
         for (;;) {
@@ -498,7 +498,7 @@ export class KbConnectorSyncService {
         }
         if (candidates.length >= config.sync.maxItems) break
       }
-    } else {
+    } else if (spaceKeys.length > 0) {
       const since = state.cursor
         ? (() => {
             const t = Date.parse(state.cursor)
@@ -523,6 +523,19 @@ export class KbConnectorSyncService {
         start += PAGE_SIZE
       }
     }
+
+    // Page-subtree scope: roots + descendants, enumerated in both full and
+    // incremental mode (per-page versions still decide detail fetches below).
+    const pageIds = config.scope.pageIds ?? []
+    if (pageIds.length > 0 && candidates.length < config.sync.maxItems) {
+      const subtree = await client.listSubtreeSummaries(pageIds, config.sync.maxItems)
+      for (const item of subtree) {
+        if (seenIds.has(item.externalId)) continue
+        seenIds.add(item.externalId)
+        candidates.push(item)
+      }
+    }
+    if (candidates.length > config.sync.maxItems) candidates.splice(config.sync.maxItems)
 
     let cursorMax = state.cursor
     let processed = 0
@@ -848,6 +861,10 @@ export class KbConnectorSyncService {
             if (page.results.length < PAGE_SIZE || seen.size >= config.sync.maxItems) break
             start += PAGE_SIZE
           }
+        }
+        if ((config.scope.pageIds ?? []).length > 0 && seen.size < config.sync.maxItems) {
+          const subtree = await client.listSubtreeSummaries(config.scope.pageIds ?? [], config.sync.maxItems)
+          for (const item of subtree) seen.add(item.externalId)
         }
       } else {
         const client = new KbJiraClient(http, config.baseUrl)

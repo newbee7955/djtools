@@ -35,6 +35,7 @@ interface DraftState {
   hasSecret: boolean
   remoteItems: Array<{ key: string; name: string }>
   selectedScopes: string[]
+  pageIdsText: string
   extraFilter: string
   space: string
   category: string
@@ -66,6 +67,7 @@ function defaultDraft(provider: KbConnectorProvider, defaultSpace: string): Draf
     hasSecret: false,
     remoteItems: [],
     selectedScopes: [],
+    pageIdsText: '',
     extraFilter: '',
     space: defaultSpace,
     category: '',
@@ -168,6 +170,10 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
         d.provider === 'confluence'
           ? {
               spaceKeys: d.selectedScopes,
+              pageIds: d.pageIdsText
+                .split(',')
+                .map((s) => s.trim())
+                .filter((s) => /^\d+$/.test(s)),
               ...(d.extraFilter.trim() ? { extraCql: d.extraFilter.trim() } : {})
             }
           : {
@@ -213,6 +219,7 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
       hasSecret: view.auth.hasSecret,
       remoteItems: [],
       selectedScopes: [...(view.scope.spaceKeys ?? view.scope.projectKeys ?? [])],
+      pageIdsText: (view.scope.pageIds ?? []).join(', '),
       extraFilter: view.scope.extraCql ?? view.scope.extraJql ?? '',
       space: view.target.space,
       category: view.target.category ?? '',
@@ -843,6 +850,18 @@ export function ConnectorsTab({ status, active }: ConnectorsTabProps) {
               }
             />
           </label>
+          {draft.provider === 'confluence' && (
+            <label className="kb-field" style={{ marginTop: 8 }}>
+              <span>指定页面 ID（仅同步该页面及其子页面，可与空间范围同时使用）</span>
+              <input
+                className="kb-input w-full font-mono"
+                placeholder="123456, 789012（页面 URL 中 pageId= 后面的数字）"
+                value={draft.pageIdsText}
+                onChange={(e) => setDraft((prev) => (prev ? { ...prev, pageIdsText: e.target.value } : prev))}
+              />
+              <span className="kb-field-hint">范围较小时推荐用页面 ID：例如只同步某个手册页及其子页，不必整空间导入。</span>
+            </label>
+          )}
           <label className="kb-field" style={{ marginTop: 8 }}>
             <span>附加过滤（可选 {draft.provider === 'confluence' ? 'CQL' : 'JQL'} 片段，将以 AND 拼接）</span>
             <input

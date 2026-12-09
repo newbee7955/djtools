@@ -1825,6 +1825,7 @@ export interface KbIngestResult {
 
 export interface KbConnectorScope {
   spaceKeys?: string[];
+  pageIds?: string[];
   projectKeys?: string[];
   labels?: string[];
   extraCql?: string;

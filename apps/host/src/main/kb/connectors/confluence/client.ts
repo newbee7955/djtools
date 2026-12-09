@@ -1,4 +1,4 @@
-import type { KbConnectorHttpClient } from '../connector-http.ts'
+import { ConnectorNotFoundError, type KbConnectorHttpClient } from '../connector-http.ts'
 
 export interface ConfluenceSpaceData {
   key: string
@@ -129,6 +129,69 @@ export class KbConfluenceClient {
     const first = resultsOf(data)[0]
     if (!first?.id) return null
     return this.getPage(String(first.id))
+  }
+
+  /** List direct child pages of a page (used for page-subtree scopes). */
+  public async listChildPages(
+    pageId: string,
+    options: { start?: number; limit?: number } = {}
+  ): Promise<{ results: ConfluencePageSummary[]; size: number }> {
+    const start = options.start ?? 0
+    const limit = options.limit ?? 50
+    const path = `/rest/api/content/${encodeURIComponent(pageId)}/child/page?expand=version,space,ancestors&limit=${limit}&start=${start}`
+    const data = await this.http.getJson<JsonRecord>(path)
+    return {
+      results: resultsOf(data).map((raw) => this.mapSummary(raw)),
+      size: typeof data.size === 'number' ? data.size : resultsOf(data).length
+    }
+  }
+
+  /**
+   * Enumerate root pages plus all descendants (BFS over child-page listings).
+   * Roots are fetched via getPage for their summary; missing roots are skipped.
+   */
+  public async listSubtreeSummaries(rootIds: string[], maxItems = 5000): Promise<ConfluencePageSummary[]> {
+    const out: ConfluencePageSummary[] = []
+    const seen = new Set<string>()
+    const expandQueue: string[] = []
+    for (const rootIdRaw of rootIds) {
+      const rootId = String(rootIdRaw).trim()
+      if (!rootId || seen.has(rootId) || out.length >= maxItems) continue
+      seen.add(rootId)
+      try {
+        const page = await this.getPage(rootId)
+        out.push({
+          externalId: page.externalId,
+          title: page.title,
+          spaceKey: page.spaceKey,
+          ...(page.spaceName ? { spaceName: page.spaceName } : {}),
+          version: page.version,
+          updatedAt: page.updatedAt,
+          url: page.url
+        })
+        expandQueue.push(rootId)
+      } catch (err) {
+        if (err instanceof ConnectorNotFoundError) continue
+        throw err
+      }
+    }
+    while (expandQueue.length > 0 && out.length < maxItems) {
+      const parentId = expandQueue.shift()!
+      let start = 0
+      for (;;) {
+        const page = await this.listChildPages(parentId, { start, limit: 50 })
+        for (const child of page.results) {
+          if (seen.has(child.externalId)) continue
+          seen.add(child.externalId)
+          out.push(child)
+          expandQueue.push(child.externalId)
+          if (out.length >= maxItems) break
+        }
+        if (page.results.length < 50 || out.length >= maxItems) break
+        start += 50
+      }
+    }
+    return out
   }
 
   public async resolveAttachmentDownload(pageId: string, filename: string): Promise<string | null> {
