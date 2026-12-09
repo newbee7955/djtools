@@ -1,6 +1,9 @@
 import yauzl, { type Entry, type ZipFile } from 'yauzl'
 import { validateZipArchive, validateZipBuffer } from './zip-guard.ts'
 
+const MAX_XML_ENTRY_BYTES = 10 * 1024 * 1024
+const MAX_PPTX_SLIDES = 500
+
 function decodeXmlCodePoint(raw: string, radix: number, fallback: string): string {
   const code = Number.parseInt(raw, radix)
   return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : fallback
@@ -74,13 +77,27 @@ export async function parsePptxFile(filePath: string, preloadedBytes?: Buffer): 
         zipfile.readEntry()
         return
       }
+      const pageNo = Number(slideMatch?.[1] ?? noteMatch?.[1] ?? 0)
+      if (pageNo > MAX_PPTX_SLIDES) {
+        zipfile.readEntry()
+        return
+      }
       zipfile.openReadStream(entry, (streamErr, stream) => {
         if (streamErr || !stream) {
           fail(new Error('读取 PPTX 幻灯片失败'))
           return
         }
         const chunks: Buffer[] = []
-        stream.on('data', (c: Buffer) => chunks.push(c))
+        let bytes = 0
+        stream.on('data', (c: Buffer) => {
+          bytes += c.length
+          if (bytes > MAX_XML_ENTRY_BYTES) {
+            stream.destroy()
+            fail(new Error('PPTX 单页 XML 超过安全上限'))
+            return
+          }
+          chunks.push(c)
+        })
         stream.on('error', (e) => fail(e instanceof Error ? e : new Error(String(e))))
         stream.on('end', () => {
           const text = extractXmlTextRuns(Buffer.concat(chunks).toString('utf8'))

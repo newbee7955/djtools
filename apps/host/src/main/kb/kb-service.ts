@@ -3,10 +3,11 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { extname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
   MAX_DIRECTORY_INGEST_FILES,
+  MAX_INGEST_BATCH_FILES,
   type KbAskRequest,
   type KbAskResult,
   type KbCancelAskResult,
@@ -101,12 +102,18 @@ import { KbWorkerClient, type KbEmbeddingMode, type KbReloadModelParams } from '
 
 const execFileAsync = promisify(execFile)
 const MAX_DATA_URL_LENGTH = 48 * 1024 * 1024
+const MAX_CLIPBOARD_TEXT_BYTES = 2 * 1024 * 1024
 const CONSENT_DECLINE_COOLDOWN_MS = 10_000
+const EMBEDDING_CONSENT_DECLINE_COOLDOWN_MS = 5 * 60_000
 const BATCH_INGEST_CONCURRENCY = 3
 const MAX_ENTRY_PROBE_BYTES = 10 * 1024 * 1024
 const SEARCH_QUICK_HASH_MAX_BYTES = 2 * 1024 * 1024
 const APPROVED_INGEST_DIR_TTL_MS = 30 * 60 * 1000
 const MAX_APPROVED_INGEST_DIRS = 50
+const DANGEROUS_SOURCE_EXTENSIONS = new Set([
+  '.exe', '.bat', '.cmd', '.com', '.scr', '.msi', '.ps1', '.vbs', '.vbe', '.js', '.jse',
+  '.wsf', '.wsh', '.lnk', '.reg', '.hta', '.cpl', '.jar', '.pif'
+])
 
 function normalizeApprovedDirKey(realDir: string): string {
   const cleaned = realDir.replace(/[\\/]+$/, '')
@@ -322,11 +329,13 @@ export class KbService {
   private approvedIngestDirs = new Map<string, number>()
   private pendingDirectoryIngestDir: string | null = null
   private batchIngestInFlight = false
+  private activeIngestCount = 0
   private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
   private readonly activeRagRequests = new Map<string, AbortController>()
   private activeEmbeddingKey: string | null = null
   private workerEpoch = 0
   private workerStartPromise: Promise<void> | null = null
+  private readonly pendingIndexPaths = new Set<string>()
   private sourceStatusesCache: { at: number; rootDir: string; data: import('../../shared/kb.ts').KbSourceEntryStatus[] } | null = null
 
   private constructor() {
@@ -448,10 +457,25 @@ export class KbService {
       const epoch = this.workerEpoch
       const cfg = this.configStore.getConfig()
       const meta = await readKbMetaFile(cfg.rootDir)
-      const { key, params } = await this.resolveWorkerEmbeddingConfig()
+      const resolved = await this.resolveWorkerEmbeddingConfig()
+      let key = resolved.key
+      let params = resolved.params
+      if (params.embeddingMode === 'remote') {
+        const aiCoreForConsent = await AiService.ready()
+        if (!(await this.ensureRemoteEmbeddingConsent(aiCoreForConsent))) {
+          key = 'none:remote-embedding-consent'
+          params = {
+            modelsBaseDir: this.modelsBaseDir,
+            embeddingMode: 'none',
+            embeddingModel: BGE_MODEL_ID,
+            dims: BGE_DIMS
+          }
+        }
+      }
       if (this.disposed || epoch !== this.workerEpoch) return
 
       const client = new KbWorkerClient({
+        requestTimeoutMs: 90_000,
         remoteEmbed: async ({ texts }) => {
           const ai = await AiService.ready()
           const result = await ai.embed(texts)
@@ -478,6 +502,7 @@ export class KbService {
         this.workerClient = client
         this.unsubscribeWorkerProgress = unsubscribe
         this.activeEmbeddingKey = key
+        this.flushPendingIndexPaths(client)
       } catch (err) {
         unsubscribe()
         this.activeEmbeddingKey = null
@@ -502,10 +527,31 @@ export class KbService {
     }
     const { key, params } = await this.resolveWorkerEmbeddingConfig()
     if (!force && key === this.activeEmbeddingKey) return
+    if (params.embeddingMode === 'remote') {
+      const aiCoreForConsent = await AiService.ready()
+      if (!(await this.ensureRemoteEmbeddingConsent(aiCoreForConsent))) return
+    }
     const client = this.workerClient
     await client.reloadModel(params as KbReloadModelParams)
     if (this.workerClient === client && !this.disposed) {
       this.activeEmbeddingKey = key
+    }
+  }
+
+  private enqueueIndex(relativePath: string): void {
+    if (this.workerClient && !this.workerClient.isCircuitBroken()) {
+      void this.workerClient.enqueueFile(relativePath, 'ingest')
+    } else if (this.pendingIndexPaths.size < 5000) {
+      this.pendingIndexPaths.add(relativePath)
+    }
+  }
+
+  private flushPendingIndexPaths(client: KbWorkerClient): void {
+    if (this.pendingIndexPaths.size === 0) return
+    const pending = [...this.pendingIndexPaths]
+    this.pendingIndexPaths.clear()
+    for (const relPath of pending) {
+      void client.enqueueFile(relPath, 'ingest')
     }
   }
 
@@ -529,13 +575,11 @@ export class KbService {
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
       onEntryWritten: (relativePath) => {
         this.invalidateSourceStatusesCache()
-        void this.workerClient?.enqueueFile(relativePath, 'ingest')
+        this.enqueueIndex(relativePath)
       },
       onEntriesChanged: (paths) => {
         this.invalidateSourceStatusesCache()
-        for (const p of paths) {
-          void this.workerClient?.enqueueFile(p, 'ingest')
-        }
+        for (const p of paths) this.enqueueIndex(p)
       },
       onOpenEntry: async (relativePath, heading) => {
         try {
@@ -581,7 +625,7 @@ export class KbService {
       },
       resizeImage: resizeWithNativeImage,
       onEntryUpdated: (relativePath) => {
-        void this.workerClient?.enqueueFile(relativePath, 'ingest')
+        this.enqueueIndex(relativePath)
       }
     }
   }
@@ -777,6 +821,63 @@ export class KbService {
     }
   }
 
+  private async ensureRemoteEmbeddingConsent(aiCore: AiServiceCore): Promise<boolean> {
+    const provider = aiCore.resolveRemoteEmbeddingProvider()
+    if (!provider) return false
+    if (isLocalhostHost(provider.baseUrl)) return true
+
+    let origin: string
+    try {
+      origin = new URL(provider.baseUrl).origin
+    } catch {
+      return false
+    }
+    const modelKey = `embedding|${origin}|${provider.model}`
+    if (this.configStore.hasCloudConsent(modelKey)) return true
+
+    const runPrompt = async (): Promise<boolean> => {
+      if (this.configStore.hasCloudConsent(modelKey)) return true
+      const declinedAt = this.recentConsentDeclines.get(modelKey)
+      if (declinedAt !== undefined && Date.now() - declinedAt < EMBEDDING_CONSENT_DECLINE_COOLDOWN_MS) {
+        return false
+      }
+      const parentWin =
+        this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isVisible() ? this.mainWindow : undefined
+      const options: Electron.MessageBoxOptions = {
+        type: 'question',
+        title: '启用云端 Embedding',
+        message: '是否允许将知识库文本发送到云端 Embedding 服务建立向量索引？',
+        detail: [
+          `目标模型：${provider.name}（${provider.model}）`,
+          `接口地址：${origin}`,
+          '',
+          '• 私密条目不会发送到远程 Embedding，仅使用本地全文检索。',
+          '• 可随时在「设置 → AI 服务」切回本地 bge 模型。'
+        ].join('\n'),
+        buttons: ['暂不启用（仅全文检索）', '允许使用此模型'],
+        defaultId: 1,
+        cancelId: 0,
+        noLink: true
+      }
+      const res = parentWin ? await dialog.showMessageBox(parentWin, options) : await dialog.showMessageBox(options)
+      if (res.response === 1) {
+        this.recentConsentDeclines.delete(modelKey)
+        await this.configStore.recordCloudConsent(modelKey)
+        return true
+      }
+      this.recentConsentDeclines.set(modelKey, Date.now())
+      return false
+    }
+
+    const pending = (this.consentLock ?? Promise.resolve(false)).then(runPrompt, runPrompt)
+    this.consentLock = pending
+    try {
+      return await pending
+    } finally {
+      if (this.consentLock === pending) this.consentLock = null
+    }
+  }
+
   private pruneExpiredApprovedIngestDirs(now = Date.now()): void {
     for (const [key, expiresAt] of this.approvedIngestDirs.entries()) {
       if (expiresAt <= now) {
@@ -890,6 +991,31 @@ export class KbService {
     return this.argBatcher
   }
 
+  private async recoverInterruptedJobs(): Promise<void> {
+    if (!this.jobManager) return
+    const jobs = await this.jobManager.listResumableJobs()
+    for (const job of jobs) {
+      // A previous process died before a card decision / write completed.
+      // Do not silently revive an old card; cancel the stale job and keep its
+      // inbox payload for the retention window so the user can re-capture.
+      await this.jobManager
+        .updateJob(job.id, {
+          state: 'canceled',
+          error: '应用重启，未完成的收录任务已取消；请重新收录'
+        })
+        .catch(() => {})
+    }
+  }
+
+  private async withActiveIngest<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeIngestCount += 1
+    try {
+      return await fn()
+    } finally {
+      this.activeIngestCount = Math.max(0, this.activeIngestCount - 1)
+    }
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (this.initialized) return
     if (!this.initPromise) {
@@ -910,6 +1036,9 @@ export class KbService {
         } catch (err) {
           console.warn('[KbService] 启动索引进程失败（将继续支持收录与配置）:', err)
         }
+        await this.recoverInterruptedJobs().catch((err) => {
+          console.warn('[KbService] 恢复中断收录任务失败:', err)
+        })
         this.initialized = true
       })().finally(() => {
         this.initPromise = null
@@ -1027,38 +1156,45 @@ export class KbService {
 
   public async captureClipboard(): Promise<KbJobRecord[]> {
     await this.ensureInitialized()
-
-    const fileCandidates = await readClipboardFilePaths()
-    if (fileCandidates.length > 0) {
-      const validFiles = await filterRegularFiles(fileCandidates)
-      if (validFiles.length > 0) {
-        return this.ingestFiles(validFiles)
+    this.activeIngestCount += 1
+    try {
+      const fileCandidates = await readClipboardFilePaths()
+      if (fileCandidates.length > 0) {
+        const validFiles = (await filterRegularFiles(fileCandidates)).slice(0, MAX_INGEST_BATCH_FILES)
+        if (validFiles.length > 0) {
+          return await this.ingestFiles(validFiles)
+        }
       }
-    }
 
-    const img = await systemClipboard().readImage()
-    if (!img.isEmpty()) {
-      const png = img.toPNG()
-      if (png.byteLength > 0) {
-        const job = await this.pipeline!.ingestImage({
-          bytes: png,
-          sourceType: 'clipboard',
-          sourceName: 'clipboard.png'
+      const img = await systemClipboard().readImage()
+      if (!img.isEmpty()) {
+        const png = img.toPNG()
+        if (png.byteLength > 0) {
+          const job = await this.pipeline!.ingestImage({
+            bytes: png,
+            sourceType: 'clipboard',
+            sourceName: 'clipboard.png'
+          })
+          return [job]
+        }
+      }
+
+      const text = await systemClipboard().readText()
+      if (text && text.trim()) {
+        if (Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+          throw new Error('剪贴板文本超过 2MB 收录上限')
+        }
+        const job = await this.pipeline!.ingestText({
+          text,
+          sourceType: 'clipboard'
         })
         return [job]
       }
-    }
 
-    const text = await systemClipboard().readText()
-    if (text && text.trim()) {
-      const job = await this.pipeline!.ingestText({
-        text,
-        sourceType: 'clipboard'
-      })
-      return [job]
+      return []
+    } finally {
+      this.activeIngestCount = Math.max(0, this.activeIngestCount - 1)
     }
-
-    return []
   }
 
   public async captureScreenshot(): Promise<KbJobRecord | null> {
@@ -1080,54 +1216,56 @@ export class KbService {
 
   public async ingestFile(filePath: string, privacy?: KbPrivacy): Promise<KbJobRecord> {
     await this.ensureInitialized()
-    return this.pipeline!.ingestFile(filePath, privacy)
+    return this.withActiveIngest(() => this.pipeline!.ingestFile(filePath, privacy))
   }
 
   public async ingestFiles(filePaths: string[], privacy?: KbPrivacy): Promise<KbJobRecord[]> {
     await this.ensureInitialized()
     if (filePaths.length === 0) return []
-    const results: KbJobRecord[] = []
-    const failures: Array<{ path: string; error: string }> = []
-    let cursor = 0
-    const workerCount = Math.min(BATCH_INGEST_CONCURRENCY, filePaths.length)
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (cursor < filePaths.length) {
-        const idx = cursor
-        cursor += 1
-        const filePath = filePaths[idx]
+    return this.withActiveIngest(async () => {
+      const results: KbJobRecord[] = []
+      const failures: Array<{ path: string; error: string }> = []
+      let cursor = 0
+      const workerCount = Math.min(BATCH_INGEST_CONCURRENCY, filePaths.length)
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < filePaths.length) {
+          const idx = cursor
+          cursor += 1
+          const filePath = filePaths[idx]
+          try {
+            const job = await this.pipeline!.ingestFile(filePath, privacy)
+            results.push(job)
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            console.warn(`[KbService] 收录文件失败 (${filePath}):`, err)
+            failures.push({ path: filePath, error: msg })
+          }
+        }
+      })
+      await Promise.all(workers)
+      if (failures.length > 0 && !this.disposed) {
+        const shown = failures.slice(0, 5).map((f) => `• ${f.path}\n  原因：${f.error}`)
+        const more = failures.length > 5 ? `\n……等共 ${failures.length} 个文件` : ''
+        const detail = `${shown.join('\n')}${more}`
+        const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
+        const options: Electron.MessageBoxOptions = {
+          type: 'warning',
+          title: '部分文件收录失败',
+          message: `${failures.length} 个文件未能收录到知识库`,
+          detail: `${detail}\n\n常见原因：超过 100MB 解析上限、或为旧版 .ppt（仅支持 .pptx）等。可拆小文件或转为支持格式后重试。`,
+          buttons: ['确定'],
+          defaultId: 0,
+          noLink: true,
+        }
         try {
-          const job = await this.pipeline!.ingestFile(filePath, privacy)
-          results.push(job)
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          console.warn(`[KbService] 收录文件失败 (${filePath}):`, err)
-          failures.push({ path: filePath, error: msg })
+          if (parentWin) await dialog.showMessageBox(parentWin, options)
+          else await dialog.showMessageBox(options)
+        } catch {
+          // Dialog must never break ingestion of successful files
         }
       }
+      return results
     })
-    await Promise.all(workers)
-    if (failures.length > 0 && !this.disposed) {
-      const shown = failures.slice(0, 5).map((f) => `• ${f.path}\n  原因：${f.error}`)
-      const more = failures.length > 5 ? `\n……等共 ${failures.length} 个文件` : ''
-      const detail = `${shown.join('\n')}${more}`
-      const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
-      const options: Electron.MessageBoxOptions = {
-        type: 'warning',
-        title: '部分文件收录失败',
-        message: `${failures.length} 个文件未能收录到知识库`,
-        detail: `${detail}\n\n常见原因：超过 100MB 解析上限、或为旧版 .ppt（仅支持 .pptx）等。可拆小文件或转为支持格式后重试。`,
-        buttons: ['确定'],
-        defaultId: 0,
-        noLink: true,
-      }
-      try {
-        if (parentWin) await dialog.showMessageBox(parentWin, options)
-        else await dialog.showMessageBox(options)
-      } catch {
-        // Dialog must never break ingestion of successful files
-      }
-    }
-    return results
   }
 
   public async ingestText(input: {
@@ -1139,14 +1277,16 @@ export class KbService {
     preferredSpace?: string
   }): Promise<KbJobRecord> {
     await this.ensureInitialized()
-    return this.pipeline!.ingestText({
-      text: input.text,
-      sourceType: input.sourceType ?? 'clipboard',
-      sourceName: input.sourceName,
-      privacy: input.privacy,
-      preferredTitle: input.preferredTitle,
-      preferredSpace: input.preferredSpace
-    })
+    return this.withActiveIngest(() =>
+      this.pipeline!.ingestText({
+        text: input.text,
+        sourceType: input.sourceType ?? 'clipboard',
+        sourceName: input.sourceName,
+        privacy: input.privacy,
+        preferredTitle: input.preferredTitle,
+        preferredSpace: input.preferredSpace
+      })
+    )
   }
 
   public async ingestImageDataUrl(input: {
@@ -1157,12 +1297,14 @@ export class KbService {
   }): Promise<KbJobRecord> {
     await this.ensureInitialized()
     const bytes = decodeImageDataUrl(input.dataUrl)
-    return this.pipeline!.ingestImage({
-      bytes,
-      sourceType: input.sourceType ?? 'clipboard',
-      sourceName: input.sourceName,
-      privacy: input.privacy
-    })
+    return this.withActiveIngest(() =>
+      this.pipeline!.ingestImage({
+        bytes,
+        sourceType: input.sourceType ?? 'clipboard',
+        sourceName: input.sourceName,
+        privacy: input.privacy
+      })
+    )
   }
 
   public async openEntry(relativePath: string, heading?: string): Promise<void> {
@@ -1170,6 +1312,7 @@ export class KbService {
     const cleanPath = typeof relativePath === 'string' ? relativePath.replace(/\\/g, '/').replace(/^\/+/, '').trim() : ''
     if (!cleanPath) return
     const currentCfg = this.configStore.getConfig()
+    assertSafeKbEntryPath(currentCfg.rootDir, cleanPath)
     workspaceChild(currentCfg.rootDir, cleanPath, false)
 
     const win = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : null
@@ -1193,12 +1336,21 @@ export class KbService {
   public async search(request: KbSearchRequest): Promise<KbSearchResponse> {
     await this.ensureInitialized()
     await this.syncWorkerEmbeddingModel(false).catch(() => {})
-    const client = await this.ensureWorkerStarted()
-    const response = await client.search({
-      query: request.query,
-      filters: request.filters,
-      limit: request.limit
-    })
+    let response: KbSearchResponse
+    let client: KbWorkerClient | null = null
+    try {
+      client = await this.ensureWorkerStarted()
+      response = await client.search({
+        query: request.query,
+        filters: request.filters,
+        limit: request.limit
+      })
+    } catch (err) {
+      // A directory switch/worker restart can race a user search; degrade to
+      // an empty FTS-only response instead of throwing into the renderer.
+      console.warn('[KbService] 搜索失败，已降级为空结果:', err)
+      return { mode: 'fts-only', hits: [], tookMs: 0 }
+    }
     if (response.hits.length === 0) {
       return response
     }
@@ -1212,7 +1364,7 @@ export class KbService {
           response.hits.map((h) => h.supersededBy).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
         ),
       ].slice(0, 100)
-      const docs = await client.getDocumentsByPaths(targetPaths).catch(() => [])
+      const docs = client ? await client.getDocumentsByPaths(targetPaths).catch(() => []) : []
       docByPath = new Map(
         docs.map((doc) => [normalizeRelEntryPath(doc.path), { title: doc.title, privacy: doc.privacy }])
       )
@@ -1224,12 +1376,15 @@ export class KbService {
         let next: KbSearchHit = hit
         if (hit.supersededBy && docByPath) {
           const target = docByPath.get(normalizeRelEntryPath(hit.supersededBy))
-          if (excludePrivate && target?.privacy === 'private') {
+          if (excludePrivate && (!target || target.privacy === 'private')) {
             next = { ...next, supersededBy: null }
             delete next.supersededByTitle
           } else if (target) {
             next = { ...next, supersededByTitle: target.title }
           }
+        } else if (excludePrivate && hit.supersededBy) {
+          next = { ...next, supersededBy: null }
+          delete next.supersededByTitle
         }
         if (hit.sourceType === 'file') {
           const sourceInfo = await this.enrichFileHitSource(cfg.rootDir, hit)
@@ -1368,8 +1523,8 @@ export class KbService {
     await this.ensureInitialized()
     const cfg = this.configStore.getConfig()
     const res = await markEntrySuperseded(cfg.rootDir, oldPath, newPath)
-    void this.workerClient?.enqueueFile(res.oldPath, 'ingest')
-    void this.workerClient?.enqueueFile(res.newPath, 'ingest')
+    this.enqueueIndex(res.oldPath)
+    this.enqueueIndex(res.newPath)
     return res
   }
 
@@ -1402,7 +1557,7 @@ export class KbService {
             await this.workerClient.deletePaths(removedPaths)
           }
           if (addedOrUpdatedPaths.length > 0) {
-            await Promise.all(addedOrUpdatedPaths.map((p) => this.workerClient?.enqueueFile(p, 'ingest')))
+            for (const p of addedOrUpdatedPaths) this.enqueueIndex(p)
           }
         }
       })
@@ -1427,7 +1582,7 @@ export class KbService {
       return renameOrMergeTag(cfg.rootDir, req, {
         onEntriesChanged: async (updatedPaths) => {
           if (updatedPaths.length === 0 || !this.workerClient) return
-          await Promise.all(updatedPaths.map((p) => this.workerClient?.enqueueFile(p, 'ingest')))
+          for (const p of updatedPaths) this.enqueueIndex(p)
         }
       })
     })
@@ -1452,12 +1607,14 @@ export class KbService {
   public async syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult> {
     await this.ensureInitialized()
     const aiCore = this.aiCore ?? (await AiService.ready())
-    return syncSourceEntry(
+    const result = await syncSourceEntry(
       this.configStore.getConfig().rootDir,
       relativePath,
       this.buildSourceSyncDeps(aiCore),
       options
     )
+    this.invalidateSourceStatusesCache()
+    return result
   }
 
   public async syncSourceEntriesBatch(
@@ -1466,16 +1623,21 @@ export class KbService {
   ): Promise<KbSourceSyncResult[]> {
     await this.ensureInitialized()
     const aiCore = this.aiCore ?? (await AiService.ready())
-    return syncSourceEntriesBatch(
+    const results = await syncSourceEntriesBatch(
       this.configStore.getConfig().rootDir,
       relativePaths,
       this.buildSourceSyncDeps(aiCore),
       options
     )
+    this.invalidateSourceStatusesCache()
+    return results
   }
 
   public async openSourceFile(relativePath: string): Promise<void> {
     const sourcePath = await this.resolveVerifiedSourceFilePath(relativePath)
+    if (DANGEROUS_SOURCE_EXTENSIONS.has(extname(sourcePath).toLowerCase())) {
+      throw new Error('出于安全原因，不能直接打开可执行类源文件；请使用「定位」在资源管理器中查看')
+    }
     const errMsg = await shell.openPath(sourcePath)
     if (errMsg) {
       throw new Error(errMsg)
@@ -1511,11 +1673,13 @@ export class KbService {
   public async applySourceRemap(mappings: KbSourceRemapMapping[]): Promise<KbSourceRemapApplyResult> {
     await this.ensureInitialized()
     const cfg = this.configStore.getConfig()
-    return applySourceRemapCore(cfg.rootDir, mappings, {
+    const result = await applySourceRemapCore(cfg.rootDir, mappings, {
       onEntryUpdated: (relativePath) => {
-        void this.workerClient?.enqueueFile(relativePath, 'ingest')
+        this.enqueueIndex(relativePath)
       }
     })
+    this.invalidateSourceStatusesCache()
+    return result
   }
 
   public async selectDirectoryForIngest(): Promise<KbDirectorySelectScanResult> {
@@ -1659,6 +1823,9 @@ export class KbService {
     mode: 'merge' | 'overwrite'
   ): Promise<KbConfig> {
     return this.runDirectorySwitch(async () => {
+      if (this.batchIngestInFlight || this.activeIngestCount > 0) {
+        throw new Error('收录任务进行中，请等待完成后再导入配置')
+      }
       await this.configStore.init()
       const prevRootDir = this.configStore.getConfig().rootDir
       const updated = await this.configStore.importFromBackup(payload, mode)
@@ -1693,6 +1860,9 @@ export class KbService {
         if (updated.rootDir !== prevRootDir) {
           this.approvedIngestDirs.clear()
           this.abortAllRagRequests()
+          this.cardWindow.cancelAll()
+          this.sourceStatusesCache = null
+          this.pendingIndexPaths.clear()
           const aiCore = this.aiCore ?? (await AiService.ready())
           this.aiCore = aiCore
           this.pipeline = this.buildPipeline(aiCore)
@@ -1719,8 +1889,17 @@ export class KbService {
   }
 
   private async switchRootDirectory(rootDir: string, spacesOverride?: KbSpaceConfig[]): Promise<void> {
+    if (this.batchIngestInFlight) {
+      throw new Error('目录批量收录进行中，请等待完成后再切换知识库')
+    }
+    if (this.activeIngestCount > 0) {
+      throw new Error('仍有收录任务正在处理，请等待完成后再切换知识库')
+    }
     this.approvedIngestDirs.clear()
     this.abortAllRagRequests()
+    this.cardWindow.cancelAll()
+    this.sourceStatusesCache = null
+    this.pendingIndexPaths.clear()
     await this.configStore.setRootDirectory(rootDir, spacesOverride)
     WorkspaceService.getInstance().setScopeResolver('knowledge-base', () => this.configStore.getConfig().rootDir)
     const aiCore = this.aiCore ?? (await AiService.ready())
@@ -1834,9 +2013,9 @@ export class KbService {
 
   public async reprocessEntry(relativePath: string): Promise<KbReprocessResult> {
     await this.ensureInitialized()
-    const result = await this.pipeline!.reprocessPendingEntry(relativePath)
+    const result = await this.withActiveIngest(() => this.pipeline!.reprocessPendingEntry(relativePath))
     if (result.updated && result.previousPath !== result.relativePath) {
-      void this.workerClient?.enqueueFile(result.previousPath, 'ingest')
+      this.enqueueIndex(result.previousPath)
     }
     return result
   }
@@ -1845,7 +2024,7 @@ export class KbService {
     await this.ensureInitialized()
     const job = await this.pipeline!.undoJob(jobId)
     if (job.state === 'reverted' && job.writtenPath) {
-      void this.workerClient?.enqueueFile(job.writtenPath, 'ingest')
+      if (job.writtenPath) this.enqueueIndex(job.writtenPath)
     }
     return job
   }
@@ -1877,6 +2056,7 @@ export class KbService {
     await this.ensureInitialized()
     const client = await this.ensureWorkerStarted()
     await client.resume()
+    this.flushPendingIndexPaths(client)
   }
 
   public async downloadModel(): Promise<KbModelStatus> {
@@ -1925,6 +2105,8 @@ export class KbService {
     this.disposed = true
     this.workerEpoch += 1
     this.approvedIngestDirs.clear()
+    this.pendingIndexPaths.clear()
+    this.activeIngestCount = 0
     this.abortAllRagRequests()
     this.unregisterShortcuts()
     this.argBatcher?.dispose()

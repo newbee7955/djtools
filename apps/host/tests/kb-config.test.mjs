@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -167,7 +167,7 @@ test('KbConfigStore keeps safe defaults when config file is corrupt or has inval
     )
     const storeInvalidSpaces = new KbConfigStore({ configPath, defaultRootDir: defaultRoot })
     await storeInvalidSpaces.init()
-    assert.equal(storeInvalidSpaces.getConfig().rootDir, defaultRoot)
+    assert.equal(storeInvalidSpaces.getConfig().rootDir, join(dir, 'custom'))
     assert.deepEqual(
       storeInvalidSpaces.getConfig().spaces.map((s) => s.name),
       ['开发', '工作', '生活']
@@ -451,6 +451,37 @@ test('KbConfigStore.addEntryTypeIfRoom serializes concurrent additions and caps 
     assert.equal(overflow.added, false)
     assert.equal(overflow.entryTypes.length, 30)
     assert.equal(overflow.entryTypes.some((t) => t.id === 'cap_overflow'), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('KbConfigStore salvages valid fields when one space is corrupt and preserves rootDir', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-cfg-corrupt-'))
+  try {
+    const configPath = join(dir, 'kb-config.json')
+    const savedRoot = join(dir, 'saved-kb')
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        rootDir: savedRoot,
+        spaces: [{ name: '开发', defaultPrivacy: 'normal' }, { name: 'bad/name', defaultPrivacy: 'normal' }],
+        entryTypes: [{ id: 'knowledge', label: '知识笔记', fields: [{ key: 'keyPoints', label: '要点', kind: 'list' }] }],
+        aiEnabled: false
+      }),
+      'utf8'
+    )
+    const store = new KbConfigStore({ configPath, defaultRootDir: join(dir, 'default') })
+    await store.init()
+    assert.equal(store.getConfig().rootDir, savedRoot)
+    assert.equal(store.getConfig().spaces.some((s) => s.name === '开发'), true)
+    assert.equal(store.getConfig().spaces.some((s) => s.name === 'bad/name'), false)
+    const backups = readdirSync(dir).filter((name) => name.startsWith('kb-config.json.corrupt.'))
+    assert.equal(backups.length, 1)
+    await store.updateConfig({ aiEnabled: true })
+    const persisted = JSON.parse(readFileSync(configPath, 'utf8'))
+    assert.equal(persisted.rootDir, savedRoot)
+    assert.equal(persisted.aiEnabled, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

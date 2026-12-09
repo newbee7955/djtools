@@ -62,6 +62,8 @@ export default function App() {
   // RAG streaming event listeners forwarded from single api.onProgress subscription
   const ragListenersRef = useRef<Set<(ev: KbRagStreamEvent) => void>>(new Set())
   const taxonomyRefreshTimerRef = useRef<number | null>(null)
+  const indexStatusTimerRef = useRef<number | null>(null)
+  const pendingIndexStatusRef = useRef<KbStatusResponse['index'] | null>(null)
 
   const subscribeRagEvent = useCallback((listener: (ev: KbRagStreamEvent) => void) => {
     ragListenersRef.current.add(listener)
@@ -91,9 +93,9 @@ export default function App() {
     setTaxonomy(nextTaxonomy)
   }, [api])
 
-  const refreshSources = useCallback(async () => {
+  const refreshSources = useCallback(async (force = false) => {
     if (!api) return
-    const nextSources = await api.listSourceStatuses()
+    const nextSources = await api.listSourceStatuses(force)
     setSourceStatuses(nextSources)
   }, [api])
 
@@ -180,6 +182,7 @@ export default function App() {
       if (!api || activeBatchRef.current) return
       const token = ++batchTokenRef.current
       activeBatchRef.current = { dirPath: req.dirPath, token }
+      setBusy(true)
       setDirScanError(null)
       setDirIngestResult(null)
       setDirIngestProgress({
@@ -221,6 +224,7 @@ export default function App() {
       } finally {
         if (activeBatchRef.current?.token === token) {
           activeBatchRef.current = null
+          setBusy(false)
         }
       }
     },
@@ -244,15 +248,35 @@ export default function App() {
 
     const unsubProgress = api.onProgress((ev) => {
       if (ev.type === 'index') {
-        setStatus((prev) => (prev ? { ...prev, index: ev.status } : prev))
-        if (ev.status.state === 'idle') {
-          if (taxonomyRefreshTimerRef.current !== null) {
-            window.clearTimeout(taxonomyRefreshTimerRef.current)
+        const applyIndexStatus = (status: KbStatusResponse['index']) => {
+          setStatus((prev) => (prev ? { ...prev, index: status } : prev))
+          if (status.state === 'idle') {
+            if (taxonomyRefreshTimerRef.current !== null) {
+              window.clearTimeout(taxonomyRefreshTimerRef.current)
+            }
+            taxonomyRefreshTimerRef.current = window.setTimeout(() => {
+              taxonomyRefreshTimerRef.current = null
+              void refreshTaxonomy().catch(() => {})
+            }, 350)
           }
-          taxonomyRefreshTimerRef.current = window.setTimeout(() => {
-            taxonomyRefreshTimerRef.current = null
-            void refreshTaxonomy().catch(() => {})
-          }, 350)
+        }
+        if (ev.status.state === 'indexing' || ev.status.state === 'scanning') {
+          pendingIndexStatusRef.current = ev.status
+          if (indexStatusTimerRef.current === null) {
+            indexStatusTimerRef.current = window.setTimeout(() => {
+              indexStatusTimerRef.current = null
+              const pending = pendingIndexStatusRef.current
+              pendingIndexStatusRef.current = null
+              if (pending) applyIndexStatus(pending)
+            }, 200)
+          }
+        } else {
+          if (indexStatusTimerRef.current !== null) {
+            window.clearTimeout(indexStatusTimerRef.current)
+            indexStatusTimerRef.current = null
+          }
+          pendingIndexStatusRef.current = null
+          applyIndexStatus(ev.status)
         }
       } else if (ev.type === 'model') {
         setStatus((prev) => (prev ? { ...prev, model: ev.status } : prev))
@@ -292,6 +316,10 @@ export default function App() {
       if (taxonomyRefreshTimerRef.current !== null) {
         window.clearTimeout(taxonomyRefreshTimerRef.current)
         taxonomyRefreshTimerRef.current = null
+      }
+      if (indexStatusTimerRef.current !== null) {
+        window.clearTimeout(indexStatusTimerRef.current)
+        indexStatusTimerRef.current = null
       }
       unsubProgress()
       unsubShown?.()
@@ -349,7 +377,7 @@ export default function App() {
       setNoticeMsg(
         `分类整理完成：已将「${req.space}/${req.fromCategory}」下 ${res.movedCount} 篇条目移动至「${targetDesc}」${
           res.updatedRefCount > 0 ? `，同步更新 ${res.updatedRefCount} 处关联引用` : ''
-        }`
+        }${res.failedItems?.length ? `；${res.failedItems.length} 个文件移动失败，请稍后重试` : ''}`
       )
       return res
     },
@@ -728,7 +756,6 @@ export default function App() {
     })
   }
 
-  const recordsBadgeTotal = pendingEntries.length + sourceIssueCount
   const kbRootKey = status?.config.rootDir ?? 'default'
 
   return (
@@ -799,9 +826,6 @@ export default function App() {
             <span className="kb-tab-badge kb-tab-badge-warn" title="检测到已修改或已失效的引用源文件">
               {sourceIssueCount} 源文件
             </span>
-          )}
-          {recordsBadgeTotal > 0 && pendingEntries.length === 0 && sourceIssueCount === 0 && (
-            <span className="kb-tab-badge">{recordsBadgeTotal}</span>
           )}
         </button>
         <button className={`kb-tab ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
@@ -896,7 +920,7 @@ export default function App() {
         />
       )}
 
-      {tab === 'settings' && (
+      <div className={tab === 'settings' ? '' : 'hidden'}>
         <SettingsTab
           status={status}
           busy={busy}
@@ -911,7 +935,7 @@ export default function App() {
           onResumeIndex={handleResumeIndex}
           onRebuildIndex={handleRebuildIndex}
         />
-      )}
+      </div>
       <DirectoryIngestModal
         open={dirModalOpen}
         loading={dirScanLoading}

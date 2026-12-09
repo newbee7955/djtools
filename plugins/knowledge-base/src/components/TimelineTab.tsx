@@ -403,7 +403,7 @@ export function TimelineTab({
                   <button
                     type="button"
                     className="kb-btn"
-                    disabled={loadingMore}
+                    disabled={loadingMore || loadingTimeline}
                     onClick={() => void loadGlobalTimeline(true)}
                   >
                     {loadingMore ? '加载中…' : '加载更多'}

@@ -494,7 +494,7 @@ export class KbWorkerClientCore {
     while (this.pendingEnqueues.length > 0 && this.proc && !this.stopping && !this.circuitBroken) {
       const next = this.pendingEnqueues.shift()!
       try {
-        await this.callRpc('enqueue', next)
+        await this.callRpc('enqueue', { ...next, wait: false })
       } catch {
         // Best effort on queued background flush
       }

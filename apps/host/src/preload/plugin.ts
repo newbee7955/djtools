@@ -588,7 +588,7 @@ const sdk: DoujiaoSDK = {
     markSuperseded: (oldPath, newPath) => ipcRenderer.invoke('plugin:kb:mark-superseded', oldPath, newPath),
     getTimeline: (request) => ipcRenderer.invoke('plugin:kb:timeline', request),
     getTopicEvolution: (relativePath) => ipcRenderer.invoke('plugin:kb:topic-evolution', relativePath),
-    listSourceStatuses: () => ipcRenderer.invoke('plugin:kb:list-source-statuses'),
+    listSourceStatuses: (force?: boolean) => ipcRenderer.invoke('plugin:kb:list-source-statuses', force === true),
     syncSourceEntry: (relativePath, options) => ipcRenderer.invoke('plugin:kb:sync-source', relativePath, options),
     syncSourceEntriesBatch: (relativePaths, options) =>
       ipcRenderer.invoke('plugin:kb:sync-sources-batch', relativePaths, options),

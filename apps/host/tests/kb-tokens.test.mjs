@@ -17,3 +17,12 @@ test('truncateToTokenBudget respects budget', () => {
   assert.ok(estimateTokens(out) <= 10);
   assert.ok(out.length > 0);
 });
+
+test('truncateToTokenBudget never splits a surrogate pair', () => {
+  const text = '😀'.repeat(20);
+  for (let budget = 1; budget < 15; budget += 1) {
+    const out = truncateToTokenBudget(text, budget);
+    assert.equal(/[\uD800-\uDBFF]$/.test(out), false);
+    assert.equal(/^[\uDC00-\uDFFF]/.test(out), false);
+  }
+});

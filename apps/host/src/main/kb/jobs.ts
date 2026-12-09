@@ -1,14 +1,17 @@
-import { mkdir, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { KbJobRecord, KbPrivacy, KbSourceType } from '../../shared/kb.ts'
-import { workspaceChild } from '../services/workspace-path.ts'
 import { restoreRelationSnapshots } from './relations.ts'
+import { validateEditableEntryPath } from './entry-writer.ts'
 
 const TERMINAL_STATES = new Set(['written', 'indexed', 'failed', 'canceled', 'reverted'])
 const PRE_CONFIRM_UNDOABLE_STATES = new Set(['captured', 'extracted', 'classified', 'awaiting_confirm'])
 const RETRY_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000]
 const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000
+const JOB_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const JOB_PRUNE_INTERVAL_MS = 60 * 60 * 1000
 const JOB_ID_RE = /^[A-Za-z0-9_-]{4,64}$/
 
 type HashEntry = { path: string; title: string }
@@ -52,6 +55,8 @@ export class KbJobManager {
   private readonly deps: KbJobManagerDeps
   private hashQueue: Promise<unknown> = Promise.resolve()
   private readonly jobQueues = new Map<string, Promise<unknown>>()
+  private hashCache: { mtimeMs: number; size: number; map: Record<string, HashEntry> } | null = null
+  private lastPruneAt = 0
 
   constructor(rootDir: string, deps: KbJobManagerDeps) {
     this.rootDir = rootDir
@@ -127,6 +132,26 @@ export class KbJobManager {
     } catch {
       return {}
     }
+  }
+
+  private async readHashesMapCached(): Promise<Record<string, HashEntry>> {
+    const filePath = this.hashesPath()
+    try {
+      const info = await stat(filePath)
+      if (this.hashCache && this.hashCache.mtimeMs === info.mtimeMs && this.hashCache.size === info.size) {
+        return this.hashCache.map
+      }
+      const map = await this.readHashesMap()
+      this.hashCache = { mtimeMs: info.mtimeMs, size: info.size, map }
+      return map
+    } catch {
+      this.hashCache = null
+      return {}
+    }
+  }
+
+  private invalidateHashCache(): void {
+    this.hashCache = null
   }
 
   /** Create and persist a new ingest job in `captured` state, optionally storing its raw inbox payload. */
@@ -228,10 +253,76 @@ export class KbJobManager {
     return jobs.sort((a, b) => b.createdAt - a.createdAt)
   }
 
-  /** List persisted jobs sorted newest-first, ignoring corrupt job files. */
+  /** Remove terminal job records older than the retention window, plus their inbox payloads. */
+  public async pruneTerminalJobs(now = Date.now()): Promise<void> {
+    const dir = path.join(this.rootDir, '.kb', 'jobs')
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue
+      const jobId = ent.name.slice(0, -5)
+      if (!JOB_ID_RE.test(jobId)) continue
+      const filePath = path.join(dir, ent.name)
+      try {
+        const info = await stat(filePath)
+        if (now - info.mtimeMs < JOB_RETENTION_MS) continue
+        const job = JSON.parse(await readFile(filePath, 'utf8')) as KbJobRecord
+        if (!TERMINAL_STATES.has(job.state)) continue
+        await this.cleanupInboxPayload(jobId)
+        await unlink(filePath)
+      } catch {
+        // Ignore unreadable/locked records; they will be retried later.
+      }
+    }
+  }
+
+  /** List recent persisted jobs without parsing every historical job file. */
   public async listJobs(limit = 100): Promise<KbJobRecord[]> {
-    const jobs = await this.loadSortedJobs()
-    return jobs.slice(0, limit)
+    const safeLimit = Math.max(0, Math.min(1000, Math.trunc(limit)))
+    if (safeLimit === 0) return []
+    if (Date.now() - this.lastPruneAt > JOB_PRUNE_INTERVAL_MS) {
+      this.lastPruneAt = Date.now()
+      await this.pruneTerminalJobs().catch(() => {})
+    }
+
+    const dir = path.join(this.rootDir, '.kb', 'jobs')
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+
+    const candidates: Array<{ jobId: string; filePath: string; mtimeMs: number }> = []
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue
+      const jobId = ent.name.slice(0, -5)
+      if (!JOB_ID_RE.test(jobId)) continue
+      const filePath = path.join(dir, ent.name)
+      try {
+        const info = await stat(filePath)
+        candidates.push({ jobId, filePath, mtimeMs: info.mtimeMs })
+      } catch {
+        // Skip unreadable file
+      }
+    }
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.jobId.localeCompare(a.jobId))
+
+    const jobs: KbJobRecord[] = []
+    for (const candidate of candidates) {
+      if (jobs.length >= safeLimit) break
+      try {
+        const raw = JSON.parse(await readFile(candidate.filePath, 'utf8')) as KbJobRecord
+        jobs.push(raw)
+      } catch {
+        // Ignore corrupt job file
+      }
+    }
+    return jobs
   }
 
   /** Return all non-terminal jobs that should be inspected or resumed on startup. */
@@ -270,7 +361,7 @@ export class KbJobManager {
   /** Look up an existing entry by source content SHA-256 hash. */
   public async findDuplicateBySha256(sha256: string): Promise<HashEntry | null> {
     return this.serializeHash(async () => {
-      const map = await this.readHashesMap()
+      const map = await this.readHashesMapCached()
       return Object.hasOwn(map, sha256) ? map[sha256] : null
     })
   }
@@ -278,7 +369,7 @@ export class KbJobManager {
   /** Return a snapshot map of known source SHA-256 hashes (lowercased) to their KB-relative entry paths. */
   public async getKnownHashes(): Promise<Map<string, string>> {
     return this.serializeHash(async () => {
-      const map = await this.readHashesMap()
+      const map = await this.readHashesMapCached()
       const known = new Map<string, string>()
       for (const [sha256, entry] of Object.entries(map)) {
         const cleanSha = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : ''
@@ -297,6 +388,7 @@ export class KbJobManager {
       const map = await this.readHashesMap()
       map[sha256] = { path: relPath, title }
       await atomicWriteJson(this.hashesPath(), map)
+      this.invalidateHashCache()
     })
   }
 
@@ -308,6 +400,7 @@ export class KbJobManager {
       if (expectedPath !== undefined && map[sha256]?.path !== expectedPath) return
       delete map[sha256]
       await atomicWriteJson(this.hashesPath(), map)
+      this.invalidateHashCache()
     })
   }
 
@@ -340,6 +433,7 @@ export class KbJobManager {
       }
       if (changed) {
         await atomicWriteJson(this.hashesPath(), map)
+        this.invalidateHashCache()
       }
     })
 
@@ -422,8 +516,12 @@ export class KbJobManager {
           throw new Error('已超过 24 小时撤销窗口')
         }
         if (job.writtenPath && !job.mergedIntoPath) {
-          const abs = workspaceChild(this.rootDir, job.writtenPath, false)
-          await this.deps.trashItem(abs)
+          const abs = validateEditableEntryPath(this.rootDir, job.writtenPath).absPath
+          if (existsSync(abs)) {
+            await this.deps.trashItem(abs)
+          }
+          // If the user already deleted the entry manually, continue: the job
+          // still needs its hash/snapshot cleanup and terminal state.
         }
         if (job.relationSnapshots && job.relationSnapshots.length > 0) {
           const restored = await restoreRelationSnapshots(this.rootDir, job.relationSnapshots)

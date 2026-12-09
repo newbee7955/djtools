@@ -34,7 +34,7 @@ interface RecordsTabProps {
   sourceStatuses: KbSourceEntryStatus[]
   busy: boolean
   onRefresh: () => Promise<void>
-  onRefreshSources: () => Promise<void>
+  onRefreshSources: (force?: boolean) => Promise<void>
   onSyncSourceEntry: (relativePath: string, options?: KbSourceSyncOptions) => Promise<KbSourceSyncResult>
   onSyncSourcesBatch: (relativePaths: string[], options?: KbSourceSyncOptions) => Promise<KbSourceSyncResult[]>
   onPreviewSourceRemap: () => Promise<KbRemapRootSelectionResult>
@@ -234,7 +234,7 @@ export function RecordsTab({
     setCheckingSources(true)
     setSyncNotice(null)
     try {
-      await onRefreshSources()
+      await onRefreshSources(true)
     } catch (err) {
       setSyncNotice({
         type: 'error',

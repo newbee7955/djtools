@@ -451,6 +451,8 @@ export interface KbRelationUndoSnapshot {
   previousUpdatedAt: string
   previousBody?: string
   previousContentHash?: string
+  /** Content hash written by the mutation; used to detect later user edits during undo. */
+  nextContentHash?: string
 }
 
 export interface KbSupersedeResult {
@@ -874,6 +876,7 @@ export interface KbCategoryOrganizeResult {
   movedCount: number
   updatedRefCount: number
   items: Array<{ oldPath: string; newPath: string }>
+  failedItems?: Array<{ oldPath: string; error: string }>
 }
 
 export interface KbRenameTagRequest {

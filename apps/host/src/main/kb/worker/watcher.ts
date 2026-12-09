@@ -111,6 +111,15 @@ function isIgnoredRelPath(relPath: string): boolean {
   return false
 }
 
+function isIgnoredWatchPath(relPath: string): boolean {
+  if (!relPath) return true
+  const parts = relPath.split('/')
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) {
+    return true
+  }
+  return /^assets$/i.test(parts[0])
+}
+
 function computeEffectiveUpdatedAt(fmUpdatedAt: unknown, mtimeMs: number): string {
   const mtimeIso = new Date(mtimeMs).toISOString()
   if (typeof fmUpdatedAt === 'string' && fmUpdatedAt.trim()) {
@@ -129,7 +138,8 @@ function createEmptyVectorCache(dims: number): VectorMemoryCache {
     scales: new Float32Array(0),
     matrix: new Int8Array(0),
     dims,
-    count: 0
+    count: 0,
+    capacity: 0
   }
 }
 
@@ -170,11 +180,15 @@ export class KbIndexCoordinator {
   private queuePersistTimer: ReturnType<typeof setTimeout> | null = null
 
   private watcher: FSWatcher | null = null
+  private watcherRestartTimer: ReturnType<typeof setTimeout> | null = null
+  private directoryRescanTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly tombstones = new Map<string, number>()
   private pumpPromise: Promise<void> | null = null
   private scanPromise: Promise<void> | null = null
   private vectorCacheDirty = false
   private processedSinceCacheLoad = 0
   private hadNonFatalEmbedErrorInPump = false
+  private rebuildHadEmbedError = false
 
   constructor(options: KbIndexCoordinatorOptions) {
     this.rootDir = path.resolve(options.rootDir)
@@ -261,6 +275,14 @@ export class KbIndexCoordinator {
       clearTimeout(this.queuePersistTimer)
       this.queuePersistTimer = null
     }
+    if (this.watcherRestartTimer) {
+      clearTimeout(this.watcherRestartTimer)
+      this.watcherRestartTimer = null
+    }
+    if (this.directoryRescanTimer) {
+      clearTimeout(this.directoryRescanTimer)
+      this.directoryRescanTimer = null
+    }
 
     if (this.watcher) {
       try {
@@ -313,8 +335,13 @@ export class KbIndexCoordinator {
         this.dims = 0
       }
     } else {
-      this.embeddingModel = BGE_MODEL_ID
-      this.dims = BGE_DIMS
+      // Keep the last persisted model/dims while FTS-only; resetting to the
+      // bge defaults here causes a spurious full re-embed when the remote
+      // embedder is temporarily unavailable.
+      const meta = this.started ? this.store.getMeta() : {}
+      this.embeddingModel = meta.embeddingModel || BGE_MODEL_ID
+      const metaDims = Number(meta.dims)
+      this.dims = Number.isFinite(metaDims) && metaDims > 0 ? metaDims : BGE_DIMS
     }
 
     if (this.started && embedder) {
@@ -437,6 +464,20 @@ export class KbIndexCoordinator {
     this.kickPump()
   }
 
+  private isTombstoned(relPath: string): boolean {
+    const at = this.tombstones.get(relPath)
+    if (at === undefined) return false
+    if (Date.now() - at > 60_000) {
+      this.tombstones.delete(relPath)
+      return false
+    }
+    return true
+  }
+
+  private markTombstone(relPath: string): void {
+    this.tombstones.set(relPath, Date.now())
+  }
+
   /** Enqueue a KB-relative `.md` file with priority `ingest` (0), `edit` (1), or `rebuild` (2). */
   public enqueue(
     relPath: string,
@@ -448,6 +489,7 @@ export class KbIndexCoordinator {
     if (isIgnoredRelPath(normalized)) {
       return Promise.resolve()
     }
+    this.tombstones.delete(normalized)
 
     // Cancel any pending watch debounce for the same path since an explicit enqueue supersedes it
     const pendingDebounce = this.debounceTimers.get(normalized)
@@ -486,6 +528,7 @@ export class KbIndexCoordinator {
       if (typeof rawPath !== 'string') continue
       const normalized = normalizeRelPath(rawPath)
       if (!normalized || isIgnoredRelPath(normalized)) continue
+      this.markTombstone(normalized)
       const existing = this.store.getDocumentByPath(normalized)
       if (existing) docIdsToEvict.push(existing.id)
     }
@@ -531,6 +574,7 @@ export class KbIndexCoordinator {
   public async rebuildAll(): Promise<void> {
     if (this.stopped) return
     this.needsRebuildFlag = true
+    this.rebuildHadEmbedError = false
     const diskFiles = await this.scanMarkdownFiles()
 
     // Remove stale DB entries no longer present on disk
@@ -654,13 +698,14 @@ export class KbIndexCoordinator {
       if (this.queue.size > 0) {
         this.kickPump()
       } else {
-        if (this.needsRebuildFlag && this.started) {
+        if (this.needsRebuildFlag && this.started && !this.rebuildHadEmbedError) {
           this.store.markRebuilt({
             embeddingModel: this.embeddingModel,
             dims: this.dims,
             kbId: this.kbId
           })
           this.needsRebuildFlag = false
+          this.rebuildHadEmbedError = false
         }
         this.state = this.paused ? 'paused' : 'idle'
         this.emitProgress()
@@ -740,7 +785,15 @@ export class KbIndexCoordinator {
       const watcher = watch(this.rootDir, { recursive: true }, (_eventType, filename) => {
         if (this.stopped || !filename) return
         const relPath = normalizeRelPath(String(filename))
-        if (isIgnoredRelPath(relPath)) return
+        if (!relPath || isIgnoredWatchPath(relPath)) return
+
+        if (!relPath.toLowerCase().endsWith('.md')) {
+          // Windows reports directory moves as a single directory-name event.
+          // Schedule a debounced incremental scan so files inside the moved
+          // folder are discovered even when no child events are emitted.
+          this.scheduleDirectoryRescan()
+          return
+        }
 
         const prevTimer = this.debounceTimers.get(relPath)
         if (prevTimer) {
@@ -762,13 +815,44 @@ export class KbIndexCoordinator {
         if (this.stopped) return
         this.lastError = err instanceof Error ? err.message : String(err)
         this.emitProgress()
+        try {
+          watcher.close()
+        } catch {
+          // Ignore close errors
+        }
+        if (this.watcher === watcher) this.watcher = null
+        this.scheduleWatcherRestart()
       })
 
       this.watcher = watcher
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err)
       this.emitProgress()
+      this.scheduleWatcherRestart()
     }
+  }
+
+  private scheduleWatcherRestart(): void {
+    if (this.stopped || this.watcherRestartTimer) return
+    this.watcherRestartTimer = setTimeout(() => {
+      this.watcherRestartTimer = null
+      if (this.stopped || this.watcher) return
+      this.startWatcher()
+    }, 1000)
+    this.watcherRestartTimer.unref?.()
+  }
+
+  private scheduleDirectoryRescan(): void {
+    if (this.stopped || this.directoryRescanTimer) return
+    this.directoryRescanTimer = setTimeout(() => {
+      this.directoryRescanTimer = null
+      if (this.stopped) return
+      void this.scanAndSync({ wait: false }).catch((err) => {
+        this.lastError = err instanceof Error ? err.message : String(err)
+        this.emitProgress()
+      })
+    }, 1000)
+    this.directoryRescanTimer.unref?.()
   }
 
   private async scanMarkdownFiles(): Promise<Map<string, DiskMarkdownFile>> {
@@ -962,6 +1046,7 @@ export class KbIndexCoordinator {
         if (res.embedError) {
           this.lastError = res.embedError
           this.hadNonFatalEmbedErrorInPump = true
+          if (this.needsRebuildFlag) this.rebuildHadEmbedError = true
         } else if (res.embeddedOk) {
           this.lastError = undefined
           this.hadNonFatalEmbedErrorInPump = false
@@ -1025,13 +1110,14 @@ export class KbIndexCoordinator {
 
     if (this.stopped) return
 
-    if (this.queue.size === 0 && this.needsRebuildFlag && this.started) {
+    if (this.queue.size === 0 && this.needsRebuildFlag && this.started && !this.rebuildHadEmbedError) {
       this.store.markRebuilt({
         embeddingModel: this.embeddingModel,
         dims: this.dims,
         kbId: this.kbId
       })
       this.needsRebuildFlag = false
+      this.rebuildHadEmbedError = false
     }
 
     if (this.vectorCacheDirty && this.started) {
@@ -1040,9 +1126,10 @@ export class KbIndexCoordinator {
       this.processedSinceCacheLoad = 0
     }
 
-    // Queue drained: clean up persisted queue file
+    // Queue drained: clean up persisted queue file and compact FTS segments.
     if (this.queue.size === 0 && this.started) {
       void this.persistQueue().catch(() => {})
+      this.store.optimize()
     }
 
     this.state = this.paused ? 'paused' : 'idle'
@@ -1054,6 +1141,10 @@ export class KbIndexCoordinator {
     forceReembed: boolean
   ): Promise<{ embedError?: string; embeddedOk: boolean; vectorDirty: boolean; dimsChanged: boolean; docId?: number; deletedDocId?: number }> {
     if (this.stopped || isIgnoredRelPath(relPath)) {
+      return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+    }
+
+    if (this.isTombstoned(relPath)) {
       return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
     }
 
@@ -1078,6 +1169,9 @@ export class KbIndexCoordinator {
 
     const markdown = await readFile(absPath, 'utf8')
     if (this.stopped) return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+    if (this.isTombstoned(relPath)) {
+      return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+    }
 
     const contentHash = sha256Hex(markdown)
     const mtime = Math.round(st.mtimeMs)
@@ -1160,8 +1254,9 @@ export class KbIndexCoordinator {
     })
 
     const activeEmbedder = this.embedder
+    const skipRemotePrivateEmbedding = activeEmbedder?.isRemote === true && privacy === 'private'
     const reusableVectors =
-      activeEmbedder && !forceReembed
+      activeEmbedder && !forceReembed && !skipRemotePrivateEmbedding
         ? this.store.getReusableVectors(relPath)
         : new Map<string, QuantizedVector>()
 
@@ -1171,7 +1266,7 @@ export class KbIndexCoordinator {
     let dimsChanged = false
     let prevDimsOnChange = 0
 
-    if (activeEmbedder) {
+    if (activeEmbedder && !skipRemotePrivateEmbedding) {
       const targetDims = activeEmbedder.dims > 0 ? activeEmbedder.dims : this.dims
       const missingIndices: number[] = []
       const missingTexts: string[] = []
@@ -1234,6 +1329,9 @@ export class KbIndexCoordinator {
     }
 
     if (this.stopped) return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+    if (this.isTombstoned(relPath)) {
+      return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+    }
 
     const upsertChunks: UpsertChunkInput[] = chunks.map((c, idx) => ({
       ord: c.ord,
@@ -1267,13 +1365,21 @@ export class KbIndexCoordinator {
       chunks: upsertChunks
     })
 
+    if (skipRemotePrivateEmbedding) {
+      // Never send private content to a remote embedding provider. Clear any
+      // vectors created previously (e.g. by the local model) so a remote query
+      // vector can never be compared against stale local vectors.
+      this.store.clearVectorsForDocument(relPath)
+    }
+
     if (prevDimsOnChange > 0 && dimsChanged) {
       for (const pendingRel of this.store.listDocumentsMissingVectors()) {
         this.enqueueInternal(pendingRel, 'rebuild', false)
       }
     }
 
-    const vectorDirty = existedBefore || dimsChanged || chunkVectors.some((v) => v !== null)
+    const vectorDirty =
+      skipRemotePrivateEmbedding || existedBefore || dimsChanged || chunkVectors.some((v) => v !== null)
     return {
       ...(embedError ? { embedError } : {}),
       embeddedOk,

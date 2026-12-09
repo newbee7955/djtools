@@ -187,6 +187,42 @@ test('sanitizeCitations removes out-of-range [n] while keeping valid [n], consec
   assert.equal(cleaned.includes('[1](https://a.com)'), true)
 })
 
+test('sanitizeCitations preserves array subscripts and code blocks', () => {
+  const input = [
+    '正文引用 [1] 和越界 [99]。',
+    '',
+    '```ts',
+    'const first = arr[0];',
+    'const last = list[12];',
+    '```',
+    '',
+    '行内 `value[0]` 和 `list[12]` 也要保留。'
+  ].join('\n')
+  const cleaned = sanitizeCitations(input, 3)
+  assert.equal(cleaned.includes('正文引用 [1]'), true)
+  assert.equal(cleaned.includes('[99]'), false)
+  assert.equal(cleaned.includes('arr[0]'), true)
+  assert.equal(cleaned.includes('list[12]'), true)
+  assert.equal(cleaned.includes('`value[0]`'), true)
+  assert.equal(cleaned.includes('`list[12]`'), true)
+})
+
+test('stripConflictMarkers removes unclosed markers without collapsing code block blank lines', () => {
+  const input = [
+    '答案 [1]',
+    '<!--CONFLICT:1->2|未闭合',
+    '```ts',
+    'const a = 1;',
+    '',
+    '',
+    'const b = 2;',
+    '```'
+  ].join('\n')
+  const stripped = stripConflictMarkers(input)
+  assert.equal(stripped.includes('CONFLICT'), false)
+  assert.equal(stripped.includes('const a = 1;\n\n\nconst b = 2;'), true)
+})
+
 test('detectConflictHints parses both marker formats, orders older -> newer, and filters superseded/linked pairs', () => {
   const citations = [
     {

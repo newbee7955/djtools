@@ -134,13 +134,12 @@ export class CardWindowManager {
       if (this.win !== win) return
       this.win = null
       this.windowReady = false
-      const remaining = this.queue.splice(0)
-      for (const item of remaining) {
-        item.resolve({
-          jobId: item.payload.jobId,
-          action: resolveUnexpectedCloseAction(item.payload)
-        })
-      }
+      this.resolveRemaining('unexpected')
+    })
+    win.webContents.on('render-process-gone', () => {
+      if (this.win !== win) return
+      this.resolveRemaining('cancel')
+      this.closeWindow()
     })
     void win.loadFile(htmlPath).catch(() => {
       if (!win.isDestroyed()) {
@@ -168,11 +167,24 @@ export class CardWindowManager {
     }
   }
 
-  public dispose(): void {
+  private resolveRemaining(mode: 'cancel' | 'unexpected'): void {
     const remaining = this.queue.splice(0)
     for (const item of remaining) {
-      item.resolve({ jobId: item.payload.jobId, action: 'cancel' })
+      item.resolve({
+        jobId: item.payload.jobId,
+        action: mode === 'cancel' ? 'cancel' : resolveUnexpectedCloseAction(item.payload)
+      })
     }
+  }
+
+  /** Cancel every pending confirmation, e.g. when the knowledge-base root changes. */
+  public cancelAll(): void {
+    this.resolveRemaining('cancel')
+    this.closeWindow()
+  }
+
+  public dispose(): void {
+    this.cancelAll()
     if (this.ipcRegistered) {
       ipcMain.removeHandler('kb:card:ready')
       ipcMain.removeHandler('kb:card:decide')

@@ -597,70 +597,78 @@ export async function renameOrMergeCategory(
   }
 
   const items: Array<{ oldPath: string; newPath: string }> = []
+  const failedItems: Array<{ oldPath: string; error: string }> = []
   const movedMap = new Map<string, string>()
   const nowIso = new Date().toISOString()
 
   for (const file of files) {
-    const rawNewCategory =
-      toCategory && file.subCategory
-        ? `${toCategory}/${file.subCategory}`
-        : toCategory || file.subCategory
-    const newCategory = sanitizeCategoryPath(rawNewCategory)
-    const targetDirRel = newCategory ? `${space}/${newCategory}` : space
-    const targetDirAbs = workspaceChild(rootDir, targetDirRel, false)
-    await mkdir(targetDirAbs, { recursive: true })
+    try {
+      const rawNewCategory =
+        toCategory && file.subCategory
+          ? `${toCategory}/${file.subCategory}`
+          : toCategory || file.subCategory
+      const newCategory = sanitizeCategoryPath(rawNewCategory)
+      const targetDirRel = newCategory ? `${space}/${newCategory}` : space
+      const targetDirAbs = workspaceChild(rootDir, targetDirRel, false)
+      await mkdir(targetDirAbs, { recursive: true })
 
-    const currentFileAbs = isCaseOnlyRename
-      ? workspaceChild(
-          rootDir,
-          `${space}/${toCategory}${file.subCategory ? `/${file.subCategory}` : ''}/${file.fileName}`,
-          false
+      const currentFileAbs = isCaseOnlyRename
+        ? workspaceChild(
+            rootDir,
+            `${space}/${toCategory}${file.subCategory ? `/${file.subCategory}` : ''}/${file.fileName}`,
+            false
+          )
+        : file.absPath
+
+      const rawMarkdown = await readFile(currentFileAbs, 'utf8')
+      const { frontMatter: rawFm, body } = parseEntryMarkdown(rawMarkdown)
+      const fm = normalizeParsedFrontMatter(rawFm)
+
+      let nextBody = body
+      if (fm.attachment) {
+        const nextAttachment = rewriteAttachmentPath(
+          fm.attachment,
+          path.dirname(currentFileAbs),
+          targetDirAbs,
+          assetsRootAbs
         )
-      : file.absPath
-
-    const rawMarkdown = await readFile(currentFileAbs, 'utf8')
-    const { frontMatter: rawFm, body } = parseEntryMarkdown(rawMarkdown)
-    const fm = normalizeParsedFrontMatter(rawFm)
-
-    let nextBody = body
-    if (fm.attachment) {
-      const nextAttachment = rewriteAttachmentPath(
-        fm.attachment,
-        path.dirname(currentFileAbs),
-        targetDirAbs,
-        assetsRootAbs
-      )
-      if (nextAttachment && nextAttachment !== fm.attachment) {
-        nextBody = replaceInlineAttachmentInBody(nextBody, fm.attachment, nextAttachment)
-        fm.attachment = nextAttachment
+        if (nextAttachment && nextAttachment !== fm.attachment) {
+          nextBody = replaceInlineAttachmentInBody(nextBody, fm.attachment, nextAttachment)
+          fm.attachment = nextAttachment
+        }
       }
+
+      fm.space = space
+      fm.category = newCategory
+      fm.updatedAt = nowIso
+
+      const ext = path.extname(file.fileName)
+      const base = path.basename(file.fileName, ext)
+      let candidateName = file.fileName
+      let candidateRel = `${targetDirRel}/${candidateName}`
+      let candidateAbs = workspaceChild(rootDir, candidateRel, false)
+      let suffix = 2
+      while (existsSync(candidateAbs) && !isSameFilePath(currentFileAbs, candidateAbs)) {
+        candidateName = `${base}-${suffix}${ext}`
+        candidateRel = `${targetDirRel}/${candidateName}`
+        candidateAbs = workspaceChild(rootDir, candidateRel, false)
+        suffix += 1
+      }
+
+      const nextMarkdown = serializeEntryMarkdown(fm, nextBody)
+      await atomicWriteUtf8(candidateAbs, nextMarkdown)
+      if (!isSameFilePath(currentFileAbs, candidateAbs)) {
+        await unlink(currentFileAbs)
+      }
+
+      items.push({ oldPath: file.oldRelPath, newPath: candidateRel })
+      movedMap.set(file.oldRelPath, candidateRel)
+    } catch (err) {
+      failedItems.push({
+        oldPath: file.oldRelPath,
+        error: err instanceof Error ? err.message : String(err)
+      })
     }
-
-    fm.space = space
-    fm.category = newCategory
-    fm.updatedAt = nowIso
-
-    const ext = path.extname(file.fileName)
-    const base = path.basename(file.fileName, ext)
-    let candidateName = file.fileName
-    let candidateRel = `${targetDirRel}/${candidateName}`
-    let candidateAbs = workspaceChild(rootDir, candidateRel, false)
-    let suffix = 2
-    while (existsSync(candidateAbs) && !isSameFilePath(currentFileAbs, candidateAbs)) {
-      candidateName = `${base}-${suffix}${ext}`
-      candidateRel = `${targetDirRel}/${candidateName}`
-      candidateAbs = workspaceChild(rootDir, candidateRel, false)
-      suffix += 1
-    }
-
-    const nextMarkdown = serializeEntryMarkdown(fm, nextBody)
-    await atomicWriteUtf8(candidateAbs, nextMarkdown)
-    if (!isSameFilePath(currentFileAbs, candidateAbs)) {
-      await unlink(currentFileAbs)
-    }
-
-    items.push({ oldPath: file.oldRelPath, newPath: candidateRel })
-    movedMap.set(file.oldRelPath, candidateRel)
   }
 
   let updatedRefCount = 0
@@ -742,7 +750,8 @@ export async function renameOrMergeCategory(
   return {
     movedCount: items.length,
     updatedRefCount,
-    items
+    items,
+    ...(failedItems.length > 0 ? { failedItems } : {})
   }
 }
 

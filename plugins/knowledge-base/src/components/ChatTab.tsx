@@ -159,9 +159,24 @@ export function ChatTab({
     })
   }, [subscribeRagEvent])
 
+  useEffect(() => {
+    return () => {
+      const reqId = activeRequestIdRef.current
+      if (reqId) {
+        activeRequestIdRef.current = null
+        void onCancelAsk(reqId).catch(() => {})
+      }
+    }
+  }, [onCancelAsk])
+
   // Auto-scroll when messages or streaming text update
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null)
+  const followBottomRef = useRef(true)
+
   useEffect(() => {
     if (!active) return
+    const container = messagesContainerRef.current
+    if (!container || !followBottomRef.current) return
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [active, activeSession?.messages.length, pendingUserMessage, streamingText])
 
@@ -242,29 +257,31 @@ export function ChatTab({
       createdAt: new Date().toISOString()
     }
     setPendingUserMessage(optimisticUser)
+    followBottomRef.current = true
 
-    const scope: KbChatScope | undefined =
-      scopeSpace || scopeCategoryPrefix.trim()
-        ? {
-            ...(scopeSpace ? { space: scopeSpace } : {}),
-            ...(scopeCategoryPrefix.trim() ? { categoryPrefix: scopeCategoryPrefix.trim() } : {})
-          }
-        : undefined
+    const scope: KbChatScope = {
+      ...(scopeSpace ? { space: scopeSpace } : {}),
+      ...(scopeCategoryPrefix.trim() ? { categoryPrefix: scopeCategoryPrefix.trim() } : {})
+    }
 
     try {
       const res = await onAsk({
         requestId: reqId,
         ...(activeSession ? { sessionId: activeSession.id } : {}),
         question: trimmed,
-        ...(scope ? { scope } : {})
+        scope
       })
 
       if (activeRequestIdRef.current === reqId) {
         if (res.session) {
           setActiveSession(res.session)
+          setPendingUserMessage(null)
         } else if (res.sessionId) {
           const loaded = await onGetChat(res.sessionId)
-          if (loaded) setActiveSession(loaded)
+          if (activeRequestIdRef.current === reqId && loaded) {
+            setActiveSession(loaded)
+            setPendingUserMessage(null)
+          }
         }
         await loadSessionList()
       }
@@ -273,6 +290,7 @@ export function ChatTab({
         const msg = err instanceof Error ? err.message : String(err)
         if (!msg.includes('取消') && !msg.toLowerCase().includes('aborted')) {
           setChatError(msg)
+          setQuestion((current) => current || trimmed)
         }
       }
     } finally {
@@ -499,7 +517,14 @@ export function ChatTab({
         )}
 
         {/* Scrollable message list */}
-        <div className="kb-chat-messages">
+        <div
+          className="kb-chat-messages"
+          ref={messagesContainerRef}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            followBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          }}
+        >
           {loadingSession ? (
             <div className="kb-empty">正在加载对话内容…</div>
           ) : displayedMessages.length === 0 && !streaming ? (

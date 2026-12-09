@@ -43,6 +43,21 @@ function isValidSessionPayload(raw: unknown): raw is KbChatSession {
   return true
 }
 
+/** Strip transient base64 image previews before persisting chat history. */
+function stripCitationImagePreviews(messages: KbChatMessage[]): KbChatMessage[] {
+  return messages.map((message) => {
+    if (!message || !Array.isArray(message.citations) || message.citations.length === 0) return message
+    return {
+      ...message,
+      citations: message.citations.map((citation) => {
+        if (!citation || citation.imageDataUrl === undefined) return citation
+        const { imageDataUrl: _imageDataUrl, ...rest } = citation
+        return rest
+      })
+    }
+  })
+}
+
 async function atomicWriteJson(targetPath: string, data: unknown): Promise<void> {
   await mkdir(path.dirname(targetPath), { recursive: true })
   const tempPath = `${targetPath}.${randomUUID()}.tmp`
@@ -177,7 +192,10 @@ export class KbChatStore {
         updatedAt: typeof session.updatedAt === 'string' && session.updatedAt ? session.updatedAt : now,
         messages: Array.isArray(session.messages) ? session.messages : []
       }
-      await atomicWriteJson(this.sessionPath(normalized.id), normalized)
+      await atomicWriteJson(this.sessionPath(normalized.id), {
+        ...normalized,
+        messages: stripCitationImagePreviews(normalized.messages)
+      })
       return normalized
     })
   }
@@ -212,7 +230,10 @@ export class KbChatStore {
         updatedAt: new Date().toISOString(),
         messages: [...existing.messages, ...(Array.isArray(messages) ? messages : [])]
       }
-      await atomicWriteJson(filePath, next)
+      await atomicWriteJson(filePath, {
+        ...next,
+        messages: stripCitationImagePreviews(next.messages)
+      })
       return next
     })
   }

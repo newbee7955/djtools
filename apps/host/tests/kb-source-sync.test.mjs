@@ -631,3 +631,51 @@ test('scanSourceSyncStatuses and syncSourceEntry reject relative and UNC source 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('syncSourceEntry replaces archived image attachment and marks AI pending', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-kb-image-sync-'))
+  try {
+    const root = join(dir, 'kb')
+    await initKbDirectory(root, [{ name: '开发', defaultPrivacy: 'normal' }])
+    mkdirSync(join(root, 'assets', '2026', '12'), { recursive: true })
+    mkdirSync(join(root, '开发'), { recursive: true })
+    const oldImage = Buffer.from('old-image')
+    writeFileSync(join(root, 'assets', '2026', '12', 'old.png'), oldImage)
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    const sourcePath = join(dir, 'new.png')
+    writeFileSync(sourcePath, png)
+    const entryPath = join(root, '开发', 'image.md')
+    writeFileSync(entryPath, [
+      '---',
+      'title: 图片条目',
+      'space: 开发',
+      'category: ""',
+      'type: knowledge',
+      'tags: []',
+      'privacy: normal',
+      'status: active',
+      'source: { type: file, name: new.png, path: "' + sourcePath.replace(/\\/g, '\\\\') + '", size: 1, mtime: 1, mode: copy, sha256: oldsha }',
+      'attachment: ../../assets/2026/12/old.png',
+      'capturedAt: 2026-12-01T00:00:00.000Z',
+      'updatedAt: 2026-12-01T00:00:00.000Z',
+      'ai: { status: done }',
+      'contentHash: old',
+      '---',
+      '',
+      '## 原文',
+      '![图片条目](../../assets/2026/12/old.png)',
+      '旧转写'
+    ].join('\n'), 'utf8')
+
+    const res = await syncSourceEntry(root, '开发/image.md', {})
+    assert.equal(res.updated, true)
+    const { frontMatter, body } = parseEntryMarkdown(readFileSync(entryPath, 'utf8'))
+    assert.notEqual(frontMatter.attachment, '../../assets/2026/12/old.png')
+    assert.match(String(frontMatter.attachment), /^\.\.\/assets\/2026\/12\/[0-9a-f]{16}-new\.png$/)
+    assert.equal(existsSync(join(root, String(frontMatter.attachment).replace(/^\.\.\//, ''))), true)
+    assert.equal(body.includes('旧转写'), true)
+    assert.equal(frontMatter.ai.status, 'pending')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -19,7 +19,7 @@ test('detectSensitiveContent flags private keys and API tokens without leaking v
   const safe = detectSensitiveContent('React 18 useTransition 并发渲染笔记')
   assert.equal(safe.sensitive, false)
   assert.deepEqual(safe.reasons, [])
-  assert.deepEqual(detectSensitiveContent(''), { sensitive: false, reasons: [] })
+  assert.deepEqual(detectSensitiveContent(''), { sensitive: false, reasons: [], level: 'none' })
 
   const keyText = '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----'
   const r1 = detectSensitiveContent(keyText)
@@ -150,7 +150,7 @@ test('writeKbEntryAtomic renders all templates, roundtrips YAML front-matter, co
     })
 
     assert.equal(smallRes.relativePath, '开发/前端/React/2026-12-06-React 18 并发渲染.md')
-    assert.ok(smallRes.attachmentRelPath?.startsWith('assets/2026/12/a1b2c3d4-note.pdf'))
+    assert.ok(smallRes.attachmentRelPath?.startsWith('assets/2026/12/a1b2c3d4e5f60000-note.pdf'))
     assert.equal(existsSync(join(root, smallRes.attachmentRelPath)), true)
 
     const md = readFileSync(join(root, smallRes.relativePath), 'utf8')
@@ -203,10 +203,10 @@ test('writeKbEntryAtomic renders all templates, roundtrips YAML front-matter, co
       ai: { status: 'done' },
       capturedAt: '2026-12-06T19:05:00+08:00'
     })
-    assert.equal(shotRes.attachmentRelPath, 'assets/2026/12/11223344-shot.png')
+    assert.equal(shotRes.attachmentRelPath, 'assets/2026/12/1122334455667788-shot.png')
     assert.equal(existsSync(join(root, shotRes.attachmentRelPath)), true)
     const shotMd = readFileSync(join(root, shotRes.relativePath), 'utf8')
-    assert.match(shotMd, /!\[报错截图\]\(\.\.\/\.\.\/\.\.\/assets\/2026\/12\/11223344-shot\.png\)/)
+    assert.match(shotMd, /!\[报错截图\]\(\.\.\/\.\.\/\.\.\/assets\/2026\/12\/1122334455667788-shot\.png\)/)
 
     const spacedMd = renderEntryMarkdown(
       { ...shotRes.frontMatter, title: '带空格截图' },

@@ -1194,6 +1194,7 @@ export interface KbRelationUndoSnapshot {
   previousUpdatedAt: string;
   previousBody?: string;
   previousContentHash?: string;
+  nextContentHash?: string;
 }
 
 export interface KbSupersedeResult {
@@ -1755,6 +1756,7 @@ export interface KbCategoryOrganizeResult {
   movedCount: number;
   updatedRefCount: number;
   items: Array<{ oldPath: string; newPath: string }>;
+  failedItems?: Array<{ oldPath: string; error: string }>;
 }
 
 export interface KbRenameTagRequest {
@@ -1849,7 +1851,7 @@ export interface KbPluginApi {
   markSuperseded(oldPath: string, newPath: string): Promise<KbSupersedeResult>;
   getTimeline(request?: KbTimelineRequest): Promise<KbTimelineResponse>;
   getTopicEvolution(relativePath: string): Promise<KbTopicEvolutionResponse>;
-  listSourceStatuses(): Promise<KbSourceEntryStatus[]>;
+  listSourceStatuses(force?: boolean): Promise<KbSourceEntryStatus[]>;
   syncSourceEntry(relativePath: string, options?: KbSourceSyncOptions): Promise<KbSourceSyncResult>;
   syncSourceEntriesBatch(relativePaths: string[], options?: KbSourceSyncOptions): Promise<KbSourceSyncResult[]>;
   openSourceFile(relativePath: string): Promise<void>;

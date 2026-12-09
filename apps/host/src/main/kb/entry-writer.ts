@@ -316,7 +316,12 @@ export function validateEditableEntryPath(rootDir: string, relativePath: string)
     throw new Error('无效的工作区相对路径')
   }
   const absPath = workspaceChild(rootDir, normalizedRel, false)
-  if (/^(?:\.kb|assets)(?:\/|$)/i.test(normalizedRel)) {
+  const parts = normalizedRel.split('/').filter(Boolean)
+  if (
+    parts.length === 0 ||
+    parts.some((seg) => seg.startsWith('.')) ||
+    /^assets$/i.test(parts[0])
+  ) {
     throw new Error(`不允许修改受保护目录中的文件：${normalizedRel}`)
   }
   return { normalizedRel, absPath }
@@ -404,10 +409,10 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
     const ext = sanitizeExtension(params.attachmentName)
     const rawExt = path.extname(params.attachmentName)
     const base = sanitizePathSegment(path.basename(params.attachmentName, rawExt), 60) || 'file'
-    const sha8 = params.source.sha256.slice(0, 8)
+    const shaPrefix = params.source.sha256.slice(0, 16)
     const year = datePrefix.slice(0, 4)
     const month = datePrefix.slice(5, 7)
-    attachmentRelPath = `assets/${year}/${month}/${sha8}-${base}${ext}`
+    attachmentRelPath = `assets/${year}/${month}/${shaPrefix}-${base}${ext}`
     const attachmentAbsPath = workspaceChild(rootDir, attachmentRelPath, false)
     if (!existsSync(attachmentAbsPath)) {
       await atomicWriteFile(attachmentAbsPath, params.attachmentBytes)
