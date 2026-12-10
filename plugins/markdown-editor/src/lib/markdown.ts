@@ -72,13 +72,20 @@ export function renderMarkdown(markdown: string): string {
         codeBuffer = []
       } else {
         inCodeBlock = false
-        const escapedCode = escapeHtml(codeBuffer.join('\n'))
-        htmlParts.push(
-          `<div class="my-4 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 font-mono text-xs">
+        const rawCode = codeBuffer.join('\n')
+        const escapedCode = escapeHtml(rawCode)
+        if (codeLanguage.toLowerCase() === 'mermaid') {
+          htmlParts.push(
+            `<div class="md-mermaid-wrap my-4 flex justify-center overflow-x-auto"><pre class="mermaid md-mermaid" data-mermaid-src="${encodeURIComponent(rawCode)}">${escapedCode}</pre></div>`
+          )
+        } else {
+          htmlParts.push(
+            `<div class="my-4 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 font-mono text-xs">
             ${codeLanguage ? `<div class="px-4 py-1.5 bg-slate-900 border-b border-slate-800 text-[11px] text-slate-400 font-semibold uppercase tracking-wider flex justify-between"><span>${escapeHtml(codeLanguage)}</span><span class="text-slate-500">Code</span></div>` : ''}
             <pre class="p-4 overflow-x-auto text-emerald-300 leading-relaxed"><code>${escapedCode}</code></pre>
           </div>`
-        )
+          )
+        }
         codeBuffer = []
         codeLanguage = ''
       }
@@ -219,4 +226,52 @@ function parseInline(text: string): string {
   result = result.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60 font-mono text-pink-400 text-[11px]">$1</code>')
 
   return result
+}
+
+let mermaidPromise: Promise<any> | null = null
+
+function loadMermaid(): Promise<any> {
+  if (!mermaidPromise) {
+    mermaidPromise = new Promise((resolve, reject) => {
+      const win = window as any
+      if (win.mermaid) {
+        resolve(win.mermaid)
+        return
+      }
+      const script = document.createElement('script')
+      script.src = `${location.origin}/vditor/dist/js/mermaid/mermaid.min.js`
+      script.onload = () => resolve((window as any).mermaid)
+      script.onerror = () => reject(new Error('Mermaid 加载失败'))
+      document.head.appendChild(script)
+    })
+  }
+  return mermaidPromise
+}
+
+/** 把预览区内的 Mermaid 占位节点渲染为 SVG（本地脚本，离线可用）；失败时保留源码文本 */
+export async function renderMermaidBlocks(root: HTMLElement | null): Promise<void> {
+  if (!root) return
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>('.md-mermaid:not([data-mermaid-done])'))
+  if (nodes.length === 0) return
+  let mermaid: any
+  try {
+    mermaid = await loadMermaid()
+  } catch {
+    return
+  }
+  if (!mermaid) return
+  mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' })
+  for (const [index, node] of nodes.entries()) {
+    node.dataset.mermaidDone = '1'
+    let src = node.textContent || ''
+    try {
+      src = decodeURIComponent(node.dataset.mermaidSrc || src)
+    } catch {}
+    try {
+      const { svg } = await mermaid.render(`md-mermaid-${Date.now()}-${index}`, src)
+      node.innerHTML = svg
+    } catch {
+      // 语法错误时保留原始代码文本，用户可回编辑模式修正
+    }
+  }
 }

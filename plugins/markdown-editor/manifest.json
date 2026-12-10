@@ -3,8 +3,8 @@
   "id": "markdown-editor",
   "publisher": "doujiao-official",
   "name": "Markdown 编辑器",
-  "version": "1.5.1",
-  "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照",
+  "version": "1.5.2",
+  "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照，纯预览模式支持 Mermaid 图表渲染",
   "icon": "📝",
   "engines": {
     "doujiao": ">=0.2.0",
@@ -21,5 +21,5 @@
       "capability": "knowledge.base.ingest"
     }
   ],
-  "changelog": "【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动"
+  "changelog": "【v1.5.2】纯预览模式新增 Mermaid 图表渲染（流程图/时序图/思维导图等，本地离线渲染，语法错误自动保留源码）；【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动"
 }

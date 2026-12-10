@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { getSDK, WorkspaceFileItem, PluginIntent } from '@doujiao/plugin-sdk'
 import Vditor from 'vditor'
-import { renderMarkdown } from './lib/markdown'
+import { renderMarkdown, renderMermaidBlocks } from './lib/markdown'
 import { VersionHistoryDrawer } from './components/VersionHistoryDrawer'
 
 type WorkspaceScope = 'markdown-editor' | 'knowledge-base'
@@ -126,6 +126,13 @@ export default function App(): JSX.Element {
   const activeDoc = docs.find((d) => d.id === activeDocId) || docs[0]
   const activeDocRef = useRef(activeDoc)
   activeDocRef.current = activeDoc
+
+  // 纯预览模式渲染后把 Mermaid 占位节点替换为 SVG 图（本地脚本离线可用）
+  useEffect(() => {
+    if (viewMode === 'preview') {
+      void renderMermaidBlocks(previewContainerRef.current)
+    }
+  }, [viewMode, activeDoc?.content])
 
   const diskKey = (scope: WorkspaceScope, fileName: string) => `${scope}:${fileName}`
 
