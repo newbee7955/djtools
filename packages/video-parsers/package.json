@@ -1,0 +1,20 @@
+{
+  "name": "@doujiao/video-parsers",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "B站 / 抖音 视频链接解析共享库（downloader 与 video-analyzer 共用）",
+  "exports": {
+    "./bilibili": "./src/bilibili/index.ts",
+    "./douyin": "./src/douyin/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@doujiao/plugin-sdk": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}
