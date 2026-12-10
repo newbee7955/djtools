@@ -84,12 +84,12 @@
   },
   {
     "id": "markdown-editor",
-    "version": "1.5.1",
+    "version": "1.5.2",
     "publisher": "doujiao-official",
     "name": "Markdown 编辑器",
-    "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照",
+    "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照，纯预览模式支持 Mermaid 图表渲染",
     "icon": "📝",
-    "changelog": "【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动",
+    "changelog": "【v1.5.2】纯预览模式新增 Mermaid 图表渲染（流程图/时序图/思维导图等，本地离线渲染，语法错误自动保留源码）；【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动",
     "permissions": [
       {
         "capability": "workspace"
@@ -102,8 +102,8 @@
       "doujiao": ">=0.2.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 6132856,
-    "sha256": "820ba1c2324c30d0c52c3b052c806a35cf7647c0db7da831ff53cbda59f2137c"
+    "size": 6133325,
+    "sha256": "9189a9e15dcfaea0fc58b8def0364af3760ca4db0f8d9845fba93e9db09630bd"
   },
   {
     "id": "notepad",
@@ -243,6 +243,84 @@
     },
     "size": 803999,
     "sha256": "16a94f28099d00d053e7afd06b9b489d9b549027f922dbc5e6766ed4ab9e8bfc"
+  },
+  {
+    "id": "video-analyzer",
+    "version": "1.4.3",
+    "publisher": "doujiao-official",
+    "name": "AI 视频分析",
+    "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
+    "icon": "🎞️",
+    "changelog": "内置引擎的 ONNX 模型下载改走宿主代理感知网络栈（此前绕过系统代理，仅 34KB/s）；优先官方源，失败回退镜像；选中内置引擎时提示改回自动。",
+    "permissions": [
+      {
+        "capability": "media.convert"
+      },
+      {
+        "capability": "media.merge"
+      },
+      {
+        "capability": "media.frames"
+      },
+      {
+        "capability": "media.subtitle"
+      },
+      {
+        "capability": "media.transcribe"
+      },
+      {
+        "capability": "ai.proxy"
+      },
+      {
+        "capability": "vision.models"
+      },
+      {
+        "capability": "knowledge.base.ingest"
+      },
+      {
+        "capability": "download.enqueue",
+        "formats": [
+          "mp4",
+          "m4s",
+          "flv"
+        ]
+      },
+      {
+        "capability": "browser.login",
+        "domain": "douyin.com"
+      },
+      {
+        "capability": "workspace"
+      },
+      {
+        "capability": "network.request",
+        "hosts": [
+          "www.douyin.com",
+          "v.douyin.com",
+          "m.douyin.com",
+          "*.douyinvod.com",
+          "*.amemv.com",
+          "api.bilibili.com",
+          "www.bilibili.com",
+          "space.bilibili.com",
+          "b23.tv",
+          "*.bilivideo.com",
+          "*.bilivideo.cn",
+          "*.edge.mountaintoys.cn",
+          "*.hdslb.com"
+        ],
+        "methods": [
+          "GET",
+          "POST"
+        ]
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.6.0 <2.0.0",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 1718232,
+    "sha256": "f75d760034efbfc274cac36e7b65e16be295e82d87a2bd04c462b23e2ef0be2b"
   },
   {
     "id": "video-downloader",

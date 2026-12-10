@@ -1,11 +1,29 @@
 import { app, net } from 'electron'
 import { join, dirname } from 'path'
-import { existsSync, mkdirSync, copyFileSync, unlinkSync, createWriteStream, renameSync, statSync } from 'fs'
+import {
+  existsSync,
+  mkdirSync,
+  copyFileSync,
+  unlinkSync,
+  createWriteStream,
+  renameSync,
+  statSync,
+  readdirSync,
+  writeFileSync
+} from 'fs'
 import { exec, spawn, type ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import zlib from 'zlib'
 import { once } from 'events'
-import type { FFmpegConvertOptions, FFmpegConvertProgress, MediaProbeInfo } from '@doujiao/plugin-sdk'
+import type {
+  FFmpegConvertOptions,
+  FFmpegConvertProgress,
+  MediaProbeInfo,
+  SubtitleStreamInfo,
+  FrameExtractOptions,
+  ExtractedFrameInfo,
+  SubtitleExtractOptions
+} from '@doujiao/plugin-sdk'
 import { buildFFmpegExecutableCandidates } from './ffmpeg-paths'
 
 const execAsync = promisify(exec)
@@ -530,6 +548,22 @@ export class FFmpegManager {
           result.channels = 6
         }
 
+        // 解析字幕轨：Stream #0:2(eng): Subtitle: subrip
+        // index 为字幕轨序号（-map 0:s:<index> 使用），与全局流号区分。
+        const subtitleStreams: SubtitleStreamInfo[] = []
+        const subtitleRe = /Stream #\d+:\d+(?:\[[^\]]*\])?(?:\(([^)]*)\))?: Subtitle:\s*([A-Za-z0-9_-]+)/gi
+        let subtitleMatch: RegExpExecArray | null
+        while ((subtitleMatch = subtitleRe.exec(out)) !== null) {
+          subtitleStreams.push({
+            index: subtitleStreams.length,
+            language: subtitleMatch[1] || undefined,
+            codec: subtitleMatch[2].toLowerCase()
+          })
+        }
+        if (subtitleStreams.length > 0) {
+          result.subtitleStreams = subtitleStreams
+        }
+
         resolve(result)
       })
     })
@@ -734,5 +768,241 @@ export class FFmpegManager {
         reject(new Error(`启动 FFmpeg 进程失败: ${err.message}`))
       })
     })
+  }
+
+  private timecode(seconds: number): string {
+    const total = Math.max(0, Math.floor(seconds))
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const s = total % 60
+    return [h, m, s].map((v) => String(v).padStart(2, '0')).join('-')
+  }
+
+  private runFFmpeg(
+    binPath: string,
+    args: string[],
+    taskId: string,
+    totalDuration: number,
+    onProgress?: (progress: FFmpegConvertProgress) => void,
+    opts?: { allowFailure?: boolean }
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const proc = spawn(binPath, args, { windowsHide: true })
+      this.activeTasks.set(taskId, proc)
+      let stderr = ''
+      proc.stderr.on('data', (chunk) => {
+        const text = chunk.toString()
+        stderr += text
+        if (!onProgress) return
+        const timeMatch = text.match(/time=\s*(\d+):(\d+):(\d+\.?\d*)/)
+        if (!timeMatch) return
+        const current = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3])
+        const percent = totalDuration > 0 ? Math.min(99, Math.max(0, Math.round((current / totalDuration) * 100))) : 0
+        onProgress({
+          taskId,
+          percent,
+          timemark: `${timeMatch[1]}:${timeMatch[2]}:${timeMatch[3]}`,
+          status: 'running'
+        })
+      })
+      proc.on('close', (code) => {
+        this.activeTasks.delete(taskId)
+        if (code === 0) resolve(stderr)
+        else if (opts?.allowFailure) resolve(stderr)
+        else reject(new Error(`FFmpeg 执行失败 (退出码 ${code}): ${stderr.slice(-800)}`))
+      })
+      proc.on('error', (err) => {
+        this.activeTasks.delete(taskId)
+        reject(new Error(`启动 FFmpeg 进程失败: ${err.message}`))
+      })
+    })
+  }
+
+  /**
+   * 关键帧提取：场景切点候选池 / 均匀采样 / 定点时间戳三种模式。
+   * 输出统一命名 frame_<序号>_<hh-mm-ss>.jpg，并写 frames.json 候选清单。
+   */
+  public async extractFrames(
+    options: FrameExtractOptions,
+    onProgress?: (progress: FFmpegConvertProgress) => void
+  ): Promise<{ success: boolean; taskId: string; outDir: string; frames: ExtractedFrameInfo[] }> {
+    const status = await this.getStatus()
+    if (!status.installed || !status.path) {
+      throw new Error('未检测到 FFmpeg 独立组件，无法提取关键帧。请先在「应用设置」中配置 FFmpeg。')
+    }
+    const { inputPath, outDir } = options
+    if (!existsSync(inputPath)) throw new Error(`输入文件不存在: ${inputPath}`)
+    mkdirSync(outDir, { recursive: true })
+
+    const budget = Math.min(500, Math.max(1, Math.round(options.maxFrames ?? 24)))
+    const width = Math.min(1920, Math.max(320, Math.round(options.width ?? 960)))
+    const taskId = 'fx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)
+    const probe = await this.probeMedia(inputPath).catch(() => null)
+    const duration = probe?.duration ?? 0
+
+    for (const name of readdirSync(outDir)) {
+      if (name.startsWith('raw_')) {
+        try {
+          unlinkSync(join(outDir, name))
+        } catch {}
+      }
+    }
+
+    const timestamps: number[] = []
+    let stderr = ''
+    const start = Math.max(0, options.start ?? 0)
+    const end = options.end !== undefined && options.end > start ? options.end : duration || 0
+    const span = end > start ? end - start : duration || 0
+    let effectiveMode = options.mode
+    const binPath = status.path!
+
+    const runEvenSampling = async (): Promise<string> => {
+      const effectiveSpan = span > 0 ? span : 1
+      const fps = Math.min(2, Math.max(0.001, budget / effectiveSpan))
+      return this.runFFmpeg(
+        binPath,
+        [
+          '-y',
+          '-ss', String(start),
+          '-t', String(effectiveSpan),
+          '-i', inputPath,
+          '-vf', `fps=${fps.toFixed(6)},scale=${width}:-2`,
+          '-q:v', '3',
+          '-frames:v', String(budget),
+          join(outDir, 'raw_%04d.jpg')
+        ],
+        taskId,
+        effectiveSpan,
+        onProgress,
+        { allowFailure: true }
+      )
+    }
+
+    if (options.mode === 'timestamps') {
+      const list = (options.timestamps ?? []).filter((t) => Number.isFinite(t) && t >= 0).slice(0, 16)
+      if (list.length === 0) throw new Error('定点模式需要至少一个时间戳')
+      for (const [index, stamp] of list.entries()) {
+        const target = join(outDir, `raw_${String(index + 1).padStart(4, '0')}.jpg`)
+        try {
+          await this.runFFmpeg(
+            status.path,
+            ['-y', '-ss', String(stamp), '-i', inputPath, '-frames:v', '1', '-vf', `scale=${width}:-2`, '-q:v', '3', target],
+            taskId,
+            list.length,
+            onProgress
+          )
+        } catch {
+          continue
+        }
+        timestamps.push(stamp)
+        onProgress?.({ taskId, percent: Math.round(((index + 1) / list.length) * 100), status: 'running' })
+      }
+    } else if (options.mode === 'even') {
+      stderr = await runEvenSampling()
+    } else {
+      const threshold = Math.min(0.9, Math.max(0.1, options.sceneThreshold ?? 0.3))
+      const candidateCap = budget * 2
+      const args = ['-y']
+      if (start > 0) args.push('-ss', String(start))
+      if (span > 0 && end > start) args.push('-t', String(span))
+      args.push(
+        '-i', inputPath,
+        // setpts 重编号：select 挑出的帧时间戳可能非单调，image2 muxer 在部分构建上会因此 Conversion failed；
+        // showinfo 在重编号之前执行，记录的仍是源时间戳
+        '-vf', `select='gt(scene,${threshold})',showinfo,setpts=N/(30*TB),scale=${width}:-2`,
+        '-fps_mode', 'vfr',
+        '-q:v', '3',
+        '-frames:v', String(candidateCap),
+        join(outDir, 'raw_%04d.jpg')
+      )
+      // 允许部分失败：源文件个别帧损坏时已写出的帧仍可抢救（见 collect）
+      stderr = await this.runFFmpeg(status.path, args, taskId, span || duration, onProgress, { allowFailure: true })
+      const re = /pts_time:([0-9.]+)/g
+      let match: RegExpExecArray | null
+      // 输入端 -ss  seek 后时间戳从 0 附近重计，需加回起点才是源时间
+      while ((match = re.exec(stderr)) !== null) timestamps.push(start + Number(match[1]))
+    }
+
+    const collect = (offset = 0): ExtractedFrameInfo[] => {
+      const rawFiles = readdirSync(outDir)
+        .filter((name) => /^raw_\d+\.jpg$/.test(name))
+        .sort()
+      const collected: ExtractedFrameInfo[] = []
+      for (const [index, name] of rawFiles.entries()) {
+        const evenSpacing = effectiveMode === 'even' && span > 0 ? span / Math.max(1, budget) : 0
+        const stamp =
+          timestamps[index] ?? (effectiveMode === 'even' ? start + index * evenSpacing : start + index)
+        const finalName = `frame_${String(offset + collected.length + 1).padStart(6, '0')}_${this.timecode(stamp)}.jpg`
+        const finalPath = join(outDir, finalName)
+        try {
+          if (existsSync(finalPath)) unlinkSync(finalPath)
+          renameSync(join(outDir, name), finalPath)
+        } catch {
+          continue
+        }
+        const info = statSync(finalPath)
+        collected.push({ file: finalName, timestamp: Number(stamp.toFixed(3)), width, bytes: info.size })
+      }
+      return collected
+    }
+
+    const frames = collect()
+    if (effectiveMode === 'scene' && frames.length < Math.max(1, Math.floor(budget / 4))) {
+      // 场景检测零产出或仅抢救到少量帧（损坏帧/滤镜失败）时用均匀采样补足
+      timestamps.length = 0
+      effectiveMode = 'even'
+      await runEvenSampling().catch(() => {})
+      frames.push(...collect(frames.length))
+    }
+    if (frames.length === 0) {
+      throw new Error(`未能提取任何关键帧，源文件可能损坏或无法解码${stderr ? `：${stderr.slice(-300)}` : ''}`)
+    }
+    frames.sort((a, b) => a.timestamp - b.timestamp)
+
+    writeFileSync(
+      join(outDir, 'frames.json'),
+      JSON.stringify(
+        {
+          source: inputPath,
+          mode: effectiveMode,
+          generatedAt: new Date().toISOString(),
+          budget,
+          frames
+        },
+        null,
+        2
+      ),
+      'utf8'
+    )
+
+    onProgress?.({ taskId, percent: 100, status: 'completed', outputPath: outDir })
+    return { success: true, taskId, outDir, frames }
+  }
+
+  /** 提取内嵌字幕轨为 SRT */
+  public async extractSubtitle(options: SubtitleExtractOptions): Promise<{ success: boolean; outputPath: string }> {
+    const status = await this.getStatus()
+    if (!status.installed || !status.path) {
+      throw new Error('未检测到 FFmpeg 独立组件，无法提取字幕')
+    }
+    const { inputPath, outDir, streamIndex } = options
+    if (!existsSync(inputPath)) throw new Error(`输入文件不存在: ${inputPath}`)
+    if (!Number.isInteger(streamIndex) || streamIndex < 0 || streamIndex > 15) throw new Error('字幕轨序号无效')
+    mkdirSync(outDir, { recursive: true })
+    const outputPath = join(outDir, `subtitle_${streamIndex}.srt`)
+    if (existsSync(outputPath)) unlinkSync(outputPath)
+    const taskId = 'sub_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)
+    try {
+      await this.runFFmpeg(
+        status.path,
+        ['-y', '-i', inputPath, '-map', `0:s:${streamIndex}`, '-c:s', 'srt', outputPath],
+        taskId,
+        0
+      )
+    } catch (error) {
+      throw new Error(`该字幕轨无法提取（可能不存在或编码不支持）：${(error as Error).message.slice(0, 200)}`)
+    }
+    if (!existsSync(outputPath)) throw new Error('字幕轨提取未产出文件')
+    return { success: true, outputPath }
   }
 }

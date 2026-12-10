@@ -40,7 +40,16 @@ export function registerPluginProtocol(): void {
         if(resource)return resource
       }
       const pluginId = url.hostname
-      if (pluginId === 'time-album' && url.pathname.startsWith('/album-assets/')) {
+      if (url.pathname.startsWith('/album-assets/')) {
+        // 共享视觉模型池：time-album 自带，声明 vision.models 的插件可复用（含首次下载确认）
+        const allowed =
+          pluginId === 'time-album' ||
+          Boolean(
+            PluginManager.getInstance()
+              .getPlugin(pluginId)
+              ?.manifest?.permissions?.some((permission: { capability?: string }) => permission.capability === 'vision.models')
+          )
+        if (!allowed) return new Response(null, { status: 403 })
         const name = url.pathname.slice('/album-assets/'.length)
         if (request.method !== 'GET') return new Response(null, { status: 405 })
         const model = await albumModelResponse(name)

@@ -166,6 +166,18 @@ export class DownloadTaskManager {
     return true
   }
 
+  /**
+   * 认领本插件发起且已完成的下载任务，返回落盘绝对路径。
+   * 进度事件不含磁盘路径，路径仅在认领时显式交付。
+   */
+  public claim(taskId: string, pluginId: string): string {
+    const task = this.tasks.get(taskId)
+    if (!task || task.pluginId !== pluginId) throw new Error('下载任务未获授权')
+    if (task.status !== 'completed') throw new Error('下载任务尚未完成')
+    if (!task.savePath || !existsSync(task.savePath)) throw new Error('下载文件不存在')
+    return task.savePath
+  }
+
   public getAllTasks() {
     return Array.from(this.tasks.values()).sort((a, b) => b.createdAt - a.createdAt).map(({url,audioUrl,abortController,...summary})=>summary)
   }

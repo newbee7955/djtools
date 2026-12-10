@@ -1,4 +1,5 @@
 import { KB_ENTRY_TYPE_ID_RE } from '../../shared/kb.ts'
+import { TRANSCRIBE_MODEL_IDS, WHISPER_LANGUAGES, WHISPER_MODELS } from '../media/whisper-model.ts'
 
 interface Frame {
   url: string
@@ -23,14 +24,19 @@ const capabilities = new Map<string, string[]>()
 function register(family: string, actions: string, ...requirements: string[]): void {
   for (const action of actions.split(' ')) capabilities.set(`plugin:${family}:${action}`, requirements)
 }
-register('files', 'grant-drop', 'media.convert', 'drop.shelf', 'lan.transfer', 'object.storage', 'knowledge.base')
+register('files', 'grant-drop', 'media.convert', 'media.frames', 'media.subtitle', 'media.transcribe', 'drop.shelf', 'lan.transfer', 'object.storage', 'knowledge.base')
 register('lifecycle', 'set-album-analysis-active', 'workspace')
 register('network', 'request', 'network.request')
 register('auth', 'request-login get-status', 'browser.login')
-register('download', 'enqueue open-dir', 'download.enqueue')
+register('download', 'enqueue open-dir claim', 'download.enqueue')
 register('media', 'check-ffmpeg', 'media.merge', 'media.convert')
 register('media', 'merge', 'media.merge')
 register('media', 'convert probe cancel show-in-folder open-path', 'media.convert')
+register('media', 'extract-frames read-frame cancel-frames save-sheet', 'media.frames')
+register('media', 'extract-subtitle', 'media.subtitle')
+register('media', 'transcribe transcribe-status download-model cancel-transcribe install-whisper import-whisper whisper-exclusion open-vcredist', 'media.transcribe')
+register('ai', 'chat-stream', 'ai.proxy')
+register('vision', 'models-status', 'vision.models')
 register(
   'clipboard',
   'get-history write-text write-image delete clear toggle-pin subscribe list-previews get-image get-settings set-settings pause',
@@ -130,6 +136,8 @@ export function permitsPluginFrame(
     (channel === 'plugin:lifecycle:set-album-analysis-active' && plugin.id !== 'time-album') ||
     (channel.startsWith('plugin:disk-cleaner:') &&
       (plugin.id !== 'disk-cleaner' || plugin.manifest.publisher !== 'doujiao-official')) ||
+    (channel.startsWith('plugin:ai:') &&
+      (plugin.id !== 'video-analyzer' || plugin.manifest.publisher !== 'doujiao-official')) ||
     plugin.id !== plugin.manifest.id ||
     !registered ||
     event.sender !== registered ||
@@ -173,8 +181,26 @@ shape('files', { 'grant-drop': 's' })
 shape('lifecycle', { 'set-album-analysis-active': 'b' })
 shape('network', { request: 'o' })
 shape('auth', { 'request-login get-status': 's' })
-shape('download', { enqueue: 'o', 'open-dir': '' })
-shape('media', { 'check-ffmpeg': '', 'merge convert': 'o', 'probe cancel show-in-folder open-path': 's' })
+shape('download', { enqueue: 'o', 'open-dir': '', claim: 's' })
+shape('media', {
+  'check-ffmpeg': '',
+  'merge convert': 'o',
+  'probe cancel show-in-folder open-path': 's',
+  'extract-frames': 'o',
+  'read-frame': 's',
+  'cancel-frames': 's',
+  'save-sheet': 'o',
+  'extract-subtitle': 'o',
+  transcribe: 'o',
+  'transcribe-status': '',
+  'download-model': 's',
+  'cancel-transcribe': 's',
+  'install-whisper import-whisper': '',
+  'whisper-exclusion': '',
+  'open-vcredist': '',
+})
+shape('ai', { 'chat-stream': 'o' })
+shape('vision', { 'models-status': '' })
 shape('clipboard', {
   'get-history clear subscribe get-settings list-previews': '',
   'delete toggle-pin get-image write-text write-image': 's',
@@ -646,6 +672,148 @@ function validateDiskCleanerArguments(channel: string, args: unknown[]): void {
   }
 }
 
+const FRAME_MODES = ['scene', 'even', 'timestamps']
+const MAX_FRAME_DATAURL_BYTES = 16 * 1024 * 1024
+
+function assertPlainObject(value: unknown, message: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || ArrayBuffer.isView(value)) {
+    throw Error(message)
+  }
+  return value as Record<string, unknown>
+}
+
+function assertKeys(req: Record<string, unknown>, allowed: string[], message: string): void {
+  for (const key of Object.keys(req)) {
+    if (!allowed.includes(key)) throw Error(message)
+  }
+}
+
+function assertPositiveNumber(value: unknown, min: number, max: number, message: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw Error(message)
+}
+
+function assertInteger(value: unknown, min: number, max: number, message: string): void {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) throw Error(message)
+}
+
+function assertLocalPath(value: unknown, message: string): void {
+  if (typeof value !== 'string' || !value.trim() || value.length > 4096 || value.includes('\0')) throw Error(message)
+}
+
+function validateMediaAnalyzerArguments(channel: string, args: unknown[]): void {
+  if (channel === 'plugin:media:extract-frames') {
+    const req = assertPlainObject(args[0], '关键帧参数无效')
+    assertKeys(
+      req,
+      ['inputPath', 'outDir', 'mode', 'maxFrames', 'width', 'sceneThreshold', 'timestamps', 'start', 'end'],
+      '关键帧参数字段无效'
+    )
+    assertLocalPath(req.inputPath, '输入文件无效')
+    assertLocalPath(req.outDir, '输出目录无效')
+    if (typeof req.mode !== 'string' || !FRAME_MODES.includes(req.mode)) throw Error('取帧模式无效')
+    if (req.maxFrames !== undefined) assertInteger(req.maxFrames, 1, 500, '帧数上限无效')
+    if (req.width !== undefined) assertInteger(req.width, 320, 1920, '帧宽度无效')
+    if (req.sceneThreshold !== undefined) assertPositiveNumber(req.sceneThreshold, 0.1, 0.9, '场景阈值无效')
+    if (req.timestamps !== undefined) {
+      if (!Array.isArray(req.timestamps) || req.timestamps.length === 0 || req.timestamps.length > 16) {
+        throw Error('时间戳列表无效')
+      }
+      for (const stamp of req.timestamps) assertPositiveNumber(stamp, 0, 86400, '时间戳无效')
+    }
+    if (req.start !== undefined) assertPositiveNumber(req.start, 0, 86400, '起始时间无效')
+    if (req.end !== undefined) assertPositiveNumber(req.end, 0, 86400, '结束时间无效')
+    if (typeof req.start === 'number' && typeof req.end === 'number' && req.end <= req.start) {
+      throw Error('结束时间必须大于起始时间')
+    }
+    return
+  }
+  if (channel === 'plugin:media:extract-subtitle') {
+    const req = assertPlainObject(args[0], '字幕提取参数无效')
+    assertKeys(req, ['inputPath', 'outDir', 'streamIndex'], '字幕提取参数字段无效')
+    assertLocalPath(req.inputPath, '输入文件无效')
+    assertLocalPath(req.outDir, '输出目录无效')
+    assertInteger(req.streamIndex, 0, 15, '字幕轨序号无效')
+    return
+  }
+  if (channel === 'plugin:media:save-sheet') {
+    const req = assertPlainObject(args[0], '拼图保存参数无效')
+    assertKeys(req, ['inputPath', 'outPath', 'dataUrl'], '拼图保存参数字段无效')
+    assertLocalPath(req.inputPath, '输入文件无效')
+    assertLocalPath(req.outPath, '输出文件无效')
+    const base = (req.outPath as string).split(/[\\/]/).pop() ?? ''
+    if (!/^sheet_\d+\.jpg$/i.test(base)) throw Error('拼图文件名无效')
+    if (
+      typeof req.dataUrl !== 'string' ||
+      !req.dataUrl.startsWith('data:image/jpeg;base64,') ||
+      req.dataUrl.length > 24 * 1024 * 1024
+    ) {
+      throw Error('仅支持 JPEG 图片数据')
+    }
+    return
+  }
+  if (channel === 'plugin:media:transcribe') {
+    const req = assertPlainObject(args[0], '转写参数无效')
+    assertKeys(req, ['inputPath', 'outDir', 'modelId', 'language', 'engine'], '转写参数字段无效')
+    assertLocalPath(req.inputPath, '输入文件无效')
+    assertLocalPath(req.outDir, '输出目录无效')
+    if (typeof req.modelId !== 'string' || !(TRANSCRIBE_MODEL_IDS as readonly string[]).includes(req.modelId)) {
+      throw Error('转写模型无效')
+    }
+    if (req.language !== undefined && (typeof req.language !== 'string' || !(WHISPER_LANGUAGES as readonly string[]).includes(req.language))) {
+      throw Error('转写语言无效')
+    }
+    if (req.engine !== undefined && req.engine !== 'auto' && req.engine !== 'builtin') {
+      throw Error('转写引擎无效')
+    }
+    return
+  }
+  if (channel === 'plugin:media:download-model') {
+    if (typeof args[0] !== 'string' || !WHISPER_MODELS.some((model) => model.id === args[0])) {
+      throw Error('模型标识无效')
+    }
+    return
+  }
+  if (channel === 'plugin:ai:chat-stream') {
+    const req = assertPlainObject(args[0], 'AI 请求参数无效')
+    assertKeys(req, ['requestId', 'messages'], 'AI 请求参数字段无效')
+    if (typeof req.requestId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(req.requestId)) {
+      throw Error('AI 请求 ID 无效')
+    }
+    if (!Array.isArray(req.messages) || req.messages.length === 0 || req.messages.length > 16) {
+      throw Error('AI 消息列表无效')
+    }
+    let imageBytes = 0
+    for (const message of req.messages) {
+      const item = assertPlainObject(message, 'AI 消息项无效')
+      assertKeys(item, ['role', 'content'], 'AI 消息字段无效')
+      if (item.role !== 'system' && item.role !== 'user' && item.role !== 'assistant') throw Error('AI 消息角色无效')
+      if (typeof item.content === 'string') {
+        if (item.content.length > 200_000) throw Error('AI 消息内容过长')
+        continue
+      }
+      if (!Array.isArray(item.content) || item.content.length === 0 || item.content.length > 12) {
+        throw Error('AI 消息内容无效')
+      }
+      for (const part of item.content) {
+        const piece = assertPlainObject(part, 'AI 消息片段无效')
+        assertKeys(piece, ['type', 'text', 'image_url'], 'AI 消息片段字段无效')
+        if (piece.type === 'text') {
+          if (typeof piece.text !== 'string' || piece.text.length > 200_000) throw Error('AI 文本片段无效')
+          continue
+        }
+        if (piece.type !== 'image_url') throw Error('AI 片段类型无效')
+        const image = assertPlainObject(piece.image_url, 'AI 图片片段无效')
+        assertKeys(image, ['url'], 'AI 图片片段字段无效')
+        if (typeof image.url !== 'string' || !image.url.startsWith('data:image/jpeg;base64,')) {
+          throw Error('仅支持 JPEG 图片数据')
+        }
+        imageBytes += image.url.length
+        if (imageBytes > MAX_FRAME_DATAURL_BYTES) throw Error('单次请求图片总量超出上限')
+      }
+    }
+  }
+}
+
 export function validatePluginArguments(channel: string, args: unknown[]) {
   const signature = shapes.get(channel)
   if (signature === undefined) throw Error('未知插件操作')
@@ -682,6 +850,7 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     throw Error('暂停时长无效')
   // disk-cleaner 深层校验：只接受 ID/枚举/盘符等结构化字段，绝不把畸形嵌套对象透传到 service
   if (channel.startsWith('plugin:disk-cleaner:')) validateDiskCleanerArguments(channel, args)
+  if (channel.startsWith('plugin:media:') || channel.startsWith('plugin:ai:')) validateMediaAnalyzerArguments(channel, args)
   if (channel === 'plugin:clipboard:set-settings') {
     const values = args[0] as Record<string, unknown>
     for (const [key, value] of Object.entries(values)) {

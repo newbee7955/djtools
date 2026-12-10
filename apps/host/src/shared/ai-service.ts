@@ -13,6 +13,7 @@ export type AiUsagePurpose =
   | 'rewrite'
   | 'ask'
   | 'embedding'
+  | 'video-analyzer'
 
 export interface AiProviderProfile {
   id: string
@@ -22,6 +23,8 @@ export interface AiProviderProfile {
   apiKey: string
   supportsVision: boolean
   timeoutMs: number
+  presetId?: string
+  sessionId?: string
   createdAt: number
   updatedAt: number
 }
@@ -39,6 +42,8 @@ export interface AiProviderInput {
   apiKey?: string
   supportsVision: boolean
   timeoutMs?: number
+  presetId?: string
+  sessionId?: string
 }
 
 export interface AiRoleAssignments {
@@ -112,6 +117,14 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
     supportsVision: true
   },
   {
+    id: 'opencode-go',
+    label: 'OpenCode Go 订阅（模型列表自动发现）',
+    name: 'OpenCode Go',
+    baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+    model: '',
+    supportsVision: true
+  },
+  {
     id: 'openai-gpt4o-mini',
     label: 'OpenAI GPT-4o mini（对话 + 视觉）',
     name: 'OpenAI GPT-4o mini',
@@ -129,6 +142,13 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
   }
 ]
 
+export interface AiDiscoveredModel {
+  id: string
+  name: string
+  vision: boolean
+  contextLimit?: number
+}
+
 export interface AiServiceHostAPI {
   aiServiceStatus: () => Promise<AiServiceStatus>
   aiServiceSaveProvider: (input: AiProviderInput) => Promise<AiServiceStatus>
@@ -137,6 +157,7 @@ export interface AiServiceHostAPI {
   aiServiceTestConnection: (providerId: string) => Promise<AiTestResult>
   aiServiceTestVision: (providerId: string) => Promise<AiTestResult>
   aiServiceClearUsage: () => Promise<AiServiceStatus>
+  aiServiceListModels: (input: { providerId?: string; draft?: AiProviderInput }) => Promise<AiDiscoveredModel[]>
 }
 
 export function isLocalhostUrl(url: URL): boolean {
@@ -207,6 +228,8 @@ export function normalizeProviderInput(
   apiKey: string
   supportsVision: boolean
   timeoutMs: number
+  presetId?: string
+  sessionId?: string
 } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('模型配置无效')
@@ -235,6 +258,17 @@ export function normalizeProviderInput(
     ? Math.min(MAX_AI_TIMEOUT_MS, Math.max(MIN_AI_TIMEOUT_MS, Math.round(rawTimeout)))
     : DEFAULT_AI_TIMEOUT_MS
 
+  const presetId =
+    typeof input.presetId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(input.presetId)
+      ? input.presetId
+      : existing?.presetId
+  const sessionId =
+    existing?.sessionId ||
+    (typeof input.sessionId === 'string' && /^[A-Za-z0-9_-]{4,80}$/.test(input.sessionId) ? input.sessionId : undefined) ||
+    (presetId === 'opencode-go'
+      ? `djtools-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      : undefined)
+
   return {
     id,
     name,
@@ -242,6 +276,8 @@ export function normalizeProviderInput(
     model,
     apiKey,
     supportsVision: Boolean(input.supportsVision),
-    timeoutMs
+    timeoutMs,
+    presetId,
+    sessionId
   }
 }

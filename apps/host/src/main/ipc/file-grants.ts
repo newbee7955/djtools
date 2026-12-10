@@ -51,3 +51,31 @@ export function mediaDestination(source: string, target: string): string {
   if (lstatSync(source).isDirectory()) throw Error('请选择文件')
   return target
 }
+
+const FRAME_ARTIFACT_EXTENSIONS = new Set(['.jpg', '.json', '.srt'])
+
+/**
+ * 帧/转写产物输出目录校验。
+ * 与 mediaDestination（同目录 + 媒体扩展名）不同，帧类产物允许写入插件工作区，
+ * 但必须落在 allowedRoots（插件工作区根）或源文件所在目录之内。
+ */
+export function framesDestination(source: string, outDir: string, allowedRoots: string[]): string {
+  if (typeof outDir !== 'string' || !path.isAbsolute(outDir)) throw Error('无效的输出目录')
+  if (!existsSync(outDir) || !lstatSync(outDir).isDirectory()) throw Error('输出目录不存在')
+  const realOut = realpathSync(outDir)
+  const roots = allowedRoots
+    .filter((root) => typeof root === 'string' && root && existsSync(root))
+    .map((root) => realpathSync(root))
+  const sourceDir = realpathSync(path.dirname(source))
+  const insideRoot = roots.some((root) => {
+    const rel = path.relative(root, realOut)
+    return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel))
+  })
+  if (!insideRoot && realOut !== sourceDir) throw Error('输出目录不在插件工作区内')
+  return realOut
+}
+
+/** 校验帧产物文件名的扩展名是否在允许集合内 */
+export function isFrameArtifact(file: string): boolean {
+  return FRAME_ARTIFACT_EXTENSIONS.has(path.extname(file).toLowerCase())
+}

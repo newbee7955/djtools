@@ -9,7 +9,7 @@ function hostMatches(host: string, pattern: string): boolean {
 }
 export function requiresEndpointApproval(url: URL, permissions: Permission[]): boolean {
   const allowed = permissions.filter((p) => p.capability === 'network.request').flatMap((p) => p.hosts ?? [])
-  return allowed.includes('*') && !allowed.some((host) => host !== '*' && hostMatches(url.host, host))
+  return allowed.includes('*') && !allowed.some((host) => host !== '*' && hostMatches(url.hostname, host))
 }
 export function authorizeUrl(
   raw: string,
@@ -26,13 +26,19 @@ export function authorizeUrl(
     !methods.has(method) ||
     ((url.port || requiresEndpointApproval(url, permissions)) &&
       !approved &&
-      !permissions.some((p) => p.capability === 'network.request' && p.hosts?.includes(url.host))) ||
+      // 非标准端口放行条件：域名命中插件在 manifest 中声明的网络权限模式（如 *.bilivideo.cn），
+      // 不再要求逐个精确主机名（CDN 节点为动态子域名，精确匹配实际不可行）
+      !permissions.some(
+        (p) =>
+          p.capability === 'network.request' &&
+          p.hosts?.some((h) => typeof h === 'string' && hostMatches(url.hostname, h))
+      )) ||
     (url.protocol !== 'https:' && !(approved && url.protocol === 'http:')) ||
     !permissions.some(
       (p) =>
         p.capability === 'network.request' &&
         Array.isArray(p.hosts) &&
-        p.hosts.some((h) => typeof h === 'string' && hostMatches(url.host, h)) &&
+        p.hosts.some((h) => typeof h === 'string' && hostMatches(url.hostname, h)) &&
         (p.methods ?? ['GET', 'HEAD']).includes(method),
     )
   )

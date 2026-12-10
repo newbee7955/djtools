@@ -142,6 +142,9 @@ const sdk: DoujiaoSDK = {
     enqueue: (task: DownloadTaskRequest) => {
       return ipcRenderer.invoke('plugin:download:enqueue', task)
     },
+    claim: (taskId: string) => {
+      return ipcRenderer.invoke('plugin:download:claim', taskId)
+    },
     onProgress: (callback: (info: DownloadProgressInfo) => void) => {
       const handler = (_: any, info: DownloadProgressInfo) => {
         try {
@@ -204,6 +207,70 @@ const sdk: DoujiaoSDK = {
       return () => {
         ipcRenderer.removeListener('plugin:media:progress', handler)
       }
+    },
+    extractFrames: (options: any) => {
+      return ipcRenderer.invoke('plugin:media:extract-frames', options)
+    },
+    cancelExtractFrames: (taskId: string) => {
+      return ipcRenderer.invoke('plugin:media:cancel-frames', taskId)
+    },
+    readFrame: (framePath: string) => {
+      return ipcRenderer.invoke('plugin:media:read-frame', framePath)
+    },
+    extractSubtitle: (options: any) => {
+      return ipcRenderer.invoke('plugin:media:extract-subtitle', options)
+    },
+    saveSheet: (options: any) => {
+      return ipcRenderer.invoke('plugin:media:save-sheet', options)
+    }
+  },
+
+  ai: {
+    transcribe: (options: any) => {
+      return ipcRenderer.invoke('plugin:media:transcribe', options)
+    },
+    cancelTranscribe: (taskId: string) => {
+      return ipcRenderer.invoke('plugin:media:cancel-transcribe', taskId)
+    },
+    transcribeStatus: () => {
+      return ipcRenderer.invoke('plugin:media:transcribe-status')
+    },
+    downloadModel: (modelId: string) => {
+      return ipcRenderer.invoke('plugin:media:download-model', modelId)
+    },
+    installTranscribe: () => {
+      return ipcRenderer.invoke('plugin:media:install-whisper')
+    },
+    importTranscribe: () => {
+      return ipcRenderer.invoke('plugin:media:import-whisper')
+    },
+    whisperExclusion: () => {
+      return ipcRenderer.invoke('plugin:media:whisper-exclusion')
+    },
+    openVcRedist: () => {
+      return ipcRenderer.invoke('plugin:media:open-vcredist')
+    },
+    chatStream: (request: any) => {
+      return ipcRenderer.invoke('plugin:ai:chat-stream', request)
+    },
+    onAiProgress: (callback: (event: any) => void) => {
+      const handler = (_: any, event: any) => {
+        try {
+          callback(event)
+        } catch (err) {
+          console.error('[DoujiaoSDK] AI 进度监听异常:', err)
+        }
+      }
+      ipcRenderer.on('plugin:ai:progress', handler)
+      return () => {
+        ipcRenderer.removeListener('plugin:ai:progress', handler)
+      }
+    }
+  },
+
+  vision: {
+    modelsStatus: () => {
+      return ipcRenderer.invoke('plugin:vision:models-status')
     }
   },
 

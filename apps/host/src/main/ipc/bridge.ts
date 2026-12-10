@@ -3,7 +3,9 @@ import { isValidDeviceCode, normalizePermission } from '../services/remote-assis
 import { normalizeSignalingUrl } from '../services/remote-assist/signaling-client.ts'
 import { ipcMain, shell, session, dialog, type IpcMainInvokeEvent } from 'electron'
 import { pluginHandler, authorizePlugin, canDeliver } from './plugin-sender'
-import { grantFile, requireFile, mediaDestination } from './file-grants'
+import { grantFile, requireFile, mediaDestination, framesDestination, isFrameArtifact } from './file-grants'
+import { join, dirname, basename } from 'node:path'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { requestWithPolicy, downloadPolicy, authorizeUrl, requestHeaders, requiresEndpointApproval } from '../network/plugin-request.ts'
 import { storageOwner } from '../services/object-profile-vault.ts'
 import { DirectorySelections, ownWorkspace } from '../services/workspace-path.ts'
@@ -245,6 +247,326 @@ export function registerPluginIpcBridge(): void {
     if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
     await shell.openPath(requireFile(event.sender,localPath))
     return true
+  })
+
+  const framesOutDir = async (event: IpcMainInvokeEvent, pluginId: string, inputPath: string, outDir: string) => {
+    const { WorkspaceService } = await import('../services/workspace-service')
+    const root = WorkspaceService.getInstance().getDirectory(pluginId)
+    const target = framesDestination(inputPath, outDir, [root, join(root, 'runs')])
+    mkdirSync(target, { recursive: true })
+    return target
+  }
+
+  const confirmDialog = async (event: IpcMainInvokeEvent, options: Electron.MessageBoxOptions) => {
+    const { BrowserWindow, dialog } = await import('electron')
+    const win = BrowserWindow.fromWebContents(event.sender)
+    return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
+  }
+
+  const mediaProgressSink = (event: IpcMainInvokeEvent, channel: string) => {
+    const sender = event.sender
+    const frame = event.senderFrame!
+    return (progress: any) => {
+      if (progress?.taskId) {
+        mediaTasks.set(progress.taskId, frame)
+        if (progress.status === 'completed' || progress.status === 'failed' || progress.status === 'canceled') {
+          mediaTasks.delete(progress.taskId)
+        }
+      }
+      if (!sender.isDestroyed() && sender.mainFrame === frame && canDeliver(sender, channel)) {
+        sender.send('plugin:media:progress', progress)
+      }
+    }
+  }
+
+  // 6.6 关键帧提取（media.frames）
+  handle('plugin:media:extract-frames', async (event, options: any) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const inputPath = requireFile(event.sender, options.inputPath)
+    const outDir = await framesOutDir(event, pluginId, inputPath, options.outDir)
+    const { FFmpegManager } = await import('../media/ffmpeg-manager')
+    const frame = event.senderFrame!
+    const result = await FFmpegManager.getInstance().extractFrames(
+      { ...options, inputPath, outDir },
+      mediaProgressSink(event, 'plugin:media:extract-frames')
+    )
+    if (!event.sender.isDestroyed() && event.sender.mainFrame === frame) {
+      for (const item of result.frames) grantFile(event.sender, join(outDir, item.file))
+      const manifest = join(outDir, 'frames.json')
+      if (existsSync(manifest)) grantFile(event.sender, manifest)
+    }
+    return result
+  })
+
+  // 6.7 取消取帧任务（仅限发起 frame 取消自己的任务）
+  handle('plugin:media:cancel-frames', async (event, taskId: string) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    if (mediaTasks.get(taskId) !== event.senderFrame) throw Error('取帧任务未获授权')
+    const { FFmpegManager } = await import('../media/ffmpeg-manager')
+    return FFmpegManager.getInstance().cancelConvertTask(taskId)
+  })
+
+  // 6.8 读取单帧图片为 dataURL
+  handle('plugin:media:read-frame', async (event, framePath: string) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const real = requireFile(event.sender, framePath)
+    if (!real.toLowerCase().endsWith('.jpg') || !isFrameArtifact(real)) throw new Error('仅支持读取关键帧图片')
+    const fs = await import('node:fs')
+    const stat = fs.statSync(real)
+    if (stat.size > 8 * 1024 * 1024) throw new Error('帧文件超过 8MB，请降低帧宽度')
+    return { dataUrl: `data:image/jpeg;base64,${fs.readFileSync(real).toString('base64')}` }
+  })
+
+  // 6.8.1 保存分镜拼图图片到工作区（media.frames）：发送给 AI 前先落盘供用户核对
+  handle('plugin:media:save-sheet', async (event, options: any) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const inputPath = requireFile(event.sender, options.inputPath)
+    const name = basename(options.outPath)
+    if (!/^sheet_\d+\.jpg$/i.test(name)) throw new Error('拼图文件名无效')
+    const { WorkspaceService } = await import('../services/workspace-service')
+    const root = WorkspaceService.getInstance().getDirectory(pluginId)
+    const dir = framesDestination(inputPath, dirname(options.outPath), [root, join(root, 'runs')])
+    const buffer = Buffer.from(String(options.dataUrl).slice('data:image/jpeg;base64,'.length), 'base64')
+    if (buffer.length === 0 || buffer.length > 16 * 1024 * 1024) throw new Error('拼图图片大小无效')
+    const outPath = join(dir, name)
+    writeFileSync(outPath, buffer)
+    grantFile(event.sender, outPath)
+    return { outputPath: outPath }
+  })
+
+  // 6.9 内嵌字幕轨提取（media.subtitle）
+  handle('plugin:media:extract-subtitle', async (event, options: any) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const inputPath = requireFile(event.sender, options.inputPath)
+    const outDir = await framesOutDir(event, pluginId, inputPath, options.outDir)
+    const { FFmpegManager } = await import('../media/ffmpeg-manager')
+    const result = await FFmpegManager.getInstance().extractSubtitle({
+      inputPath,
+      outDir,
+      streamIndex: options.streamIndex
+    })
+    const frame = event.senderFrame!
+    if (!event.sender.isDestroyed() && event.sender.mainFrame === frame && existsSync(result.outputPath)) {
+      grantFile(event.sender, result.outputPath)
+    }
+    return result
+  })
+
+  // 6.10 本地转写（media.transcribe）
+  handle('plugin:media:transcribe', async (event, options: any) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const inputPath = requireFile(event.sender, options.inputPath)
+    const outDir = await framesOutDir(event, pluginId, inputPath, options.outDir)
+    const { WhisperManager } = await import('../media/whisper-manager')
+    const frame = event.senderFrame!
+    const result = await WhisperManager.getInstance().transcribe(
+      { ...options, inputPath, outDir },
+      mediaProgressSink(event, 'plugin:media:transcribe')
+    )
+    if (!event.sender.isDestroyed() && event.sender.mainFrame === frame) {
+      for (const file of [result.transcriptPath, result.srtPath]) {
+        if (file && existsSync(file)) grantFile(event.sender, file)
+      }
+    }
+    return result
+  })
+
+  // 6.11 转写组件与模型状态
+  handle('plugin:media:transcribe-status', async (event) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { WhisperManager } = await import('../media/whisper-manager')
+    const manager = WhisperManager.getInstance()
+    const status = manager.getStatus()
+    const missingRuntime = status.installed ? manager.checkRuntimeDependencies() : []
+    const blocked = status.installed ? await manager.checkBlocked().catch(() => false) : false
+    const avThirdParty = blocked && missingRuntime.length === 0 ? await manager.detectThirdPartyAv().catch(() => null) : null
+    return {
+      binaryInstalled: status.installed,
+      models: status.models,
+      busy: status.busy,
+      blocked,
+      binaryDir: status.binaryDir,
+      baseDir: manager.getBaseDir(),
+      avThirdParty: avThirdParty ?? undefined,
+      missingRuntime
+    }
+  })
+
+  // 6.12 下载转写模型（显式确认，不静默拉大文件）
+  handle('plugin:media:download-model', async (event, modelId: string) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { WHISPER_MODELS } = await import('../media/whisper-model')
+    const spec = WHISPER_MODELS.find((item) => item.id === modelId)
+    if (!spec) throw new Error('模型标识无效')
+    const sizeMb = Math.round(spec.bytes / 1024 / 1024)
+    const choice = await confirmDialog(event, {
+      type: 'question',
+      title: 'AI 视频分析',
+      message: `下载本地转写模型「${spec.label}」？`,
+      detail: `约 ${sizeMb} MB，只需下载一次。转写在本机完成，音频不会上传。`,
+      noLink: true,
+      buttons: ['下载', '取消'],
+      defaultId: 0,
+      cancelId: 1
+    })
+    if (choice.response !== 0) throw new Error('已取消下载')
+    const { WhisperManager } = await import('../media/whisper-manager')
+    const result = await WhisperManager.getInstance().downloadModel(
+      modelId,
+      mediaProgressSink(event, 'plugin:media:download-model')
+    )
+    return result
+  })
+
+  // 6.13 取消转写任务（仅限发起 frame 取消自己的任务）
+  handle('plugin:media:cancel-transcribe', async (event, taskId: string) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    if (mediaTasks.get(taskId) !== event.senderFrame) throw Error('转写任务未获授权')
+    const { WhisperManager } = await import('../media/whisper-manager')
+    return WhisperManager.getInstance().cancel(taskId)
+  })
+
+  // 6.13.1 安装本地转写组件（显式确认，不允许静默拉取）
+  handle('plugin:media:install-whisper', async (event) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { WhisperManager } = await import('../media/whisper-manager')
+    const manager = WhisperManager.getInstance()
+    if (manager.getStatus().installed) return { installed: true }
+    const choice = await confirmDialog(event, {
+      type: 'question',
+      title: 'AI 视频分析',
+      message: '安装本地语音转写组件？',
+      detail: '约 8 MB，只需安装一次。转写在本机完成，音频不会上传。网络受限时可改用「手动导入」。',
+      noLink: true,
+      buttons: ['安装', '取消'],
+      defaultId: 0,
+      cancelId: 1
+    })
+    if (choice.response !== 0) throw new Error('已取消安装')
+    const status = await manager.installBinary(mediaProgressSink(event, 'plugin:media:install-whisper'))
+    return { installed: status.installed }
+  })
+
+  // 6.13.2 手动导入 whisper-cli（网络受限环境的兜底）
+  handle('plugin:media:import-whisper', async (event) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { BrowserWindow, dialog } = await import('electron')
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const picked = win
+      ? await dialog.showOpenDialog(win, {
+          title: '选择 whisper-cli 可执行文件',
+          properties: ['openFile'],
+          filters: [{ name: '可执行文件', extensions: ['exe'] }]
+        })
+      : await dialog.showOpenDialog({
+          title: '选择 whisper-cli 可执行文件',
+          properties: ['openFile'],
+          filters: [{ name: '可执行文件', extensions: ['exe'] }]
+        })
+    if (picked.canceled || !picked.filePaths[0]) throw new Error('已取消导入')
+    const { WhisperManager } = await import('../media/whisper-manager')
+    const status = WhisperManager.getInstance().importCustomBinary(picked.filePaths[0])
+    return { installed: status.installed }
+  })
+
+  // 6.13.3 修复转写组件被 Defender 拦截：经用户确认后以管理员权限把组件目录加入排除项
+  handle('plugin:media:whisper-exclusion', async (event) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { WhisperManager } = await import('../media/whisper-manager')
+    const manager = WhisperManager.getInstance()
+    const choice = await confirmDialog(event, {
+      type: 'warning',
+      title: 'AI 视频分析',
+      message: '把转写组件目录加入 Windows Defender 排除项？',
+      detail:
+        '转写组件的一个 DLL 被 Defender 按信誉误拦（0xC0000022）。下一步将弹出管理员确认窗口，仅给下面这个目录添加排除项，系统其余防护不变：\n' +
+        manager.getBaseDir(),
+      noLink: true,
+      buttons: ['添加排除项', '取消'],
+      defaultId: 0,
+      cancelId: 1
+    })
+    if (choice.response !== 0) throw new Error('已取消')
+    const result = await manager.addDefenderExclusion()
+    return result
+  })
+
+  // 6.13.4 打开微软官方 VC++ 运行库下载页（固定 URL，不接受插件传参）
+  handle('plugin:media:open-vcredist', async (event) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    await shell.openExternal('https://aka.ms/vs/17/release/vc_redist.x64.exe')
+    return true
+  })
+
+  // 6.14 AI 官方代发（ai.proxy，仅官方 video-analyzer）
+  handle('plugin:ai:chat-stream', async (event, request: any) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { AiService } = await import('../ai/ai-service')
+    const aiCore = await AiService.ready()
+    if (!aiCore.resolveVisionProvider()) {
+      throw new Error('请先在「应用设置 → AI 服务」配置支持图片输入的视觉模型')
+    }
+    const sender = event.sender
+    const frame = event.senderFrame!
+    const send = (payload: any) => {
+      if (!sender.isDestroyed() && sender.mainFrame === frame && canDeliver(sender, 'plugin:ai:chat-stream')) {
+        sender.send('plugin:ai:progress', payload)
+      }
+    }
+    send({ requestId: request.requestId, kind: 'start' })
+    try {
+      // 视频报告是长生成任务（长转写+拼图+推理模型），默认 60 秒供应商超时会被掐断，单次放宽到 10 分钟
+      const result = await aiCore.chatStream(
+        'video-analyzer',
+        { messages: request.messages },
+        (delta: string) => {
+          send({ requestId: request.requestId, kind: 'delta', delta })
+        },
+        { timeoutMsOverride: 600_000 }
+      )
+      send({ requestId: request.requestId, kind: 'done' })
+      return { accepted: true, content: result.content, usage: result.usage }
+    } catch (error) {
+      send({ requestId: request.requestId, kind: 'error', error: (error as Error).message })
+      throw error
+    }
+  })
+
+  // 6.15 共享视觉模型池状态（vision.models）
+  handle('plugin:vision:models-status', async (event) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const { albumModels } = await import('../services/album-model-host')
+    const list = await albumModels().status()
+    const vision = list.find((item: { id: string }) => item.id === 'vision')
+    const ocr = list.find((item: { id: string }) => item.id === 'ocr')
+    return {
+      embedding: { installed: Boolean(vision?.ready), bytes: vision?.bytes },
+      ocrLanguages: ocr?.ready ? ['chi_sim', 'eng'] : [],
+      assetsUrl: `doujiao-plugin://${pluginId}/album-assets/`
+    }
+  })
+
+  // 6.16 认领已完成的下载任务落盘路径
+  handle('plugin:download:claim', async (event, taskId: string) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const savePath = taskManager.claim(taskId, pluginId)
+    return { savePath: grantFile(event.sender, savePath) }
   })
 
   // 7. 监听下载进度（向当前沙箱转发本插件相关的任务进度）

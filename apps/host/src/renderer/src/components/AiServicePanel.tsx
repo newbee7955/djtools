@@ -6,6 +6,7 @@ import {
   MAX_AI_TIMEOUT_MS,
   MIN_AI_TIMEOUT_MS,
   type AiProviderInput,
+  type AiDiscoveredModel,
   type AiServiceStatus,
   type AiTestResult,
   type PublicAiProviderProfile
@@ -37,6 +38,8 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [testResults, setTestResults] = useState<Record<string, AiTestResult>>({})
+  const [models, setModels] = useState<AiDiscoveredModel[]>([])
+  const [modelHint, setModelHint] = useState('')
   const mounted = useRef(true)
 
   const refresh = async (): Promise<void> => {
@@ -63,19 +66,24 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
     const preset = AI_PROVIDER_PRESETS.find((p) => p.id === presetId)
     setError('')
     setNotice('')
+    setModels([])
+    setModelHint('')
     setEditing({
       name: preset?.name ?? '',
       baseUrl: preset?.baseUrl ?? 'https://api.deepseek.com/v1',
       model: preset?.model ?? 'deepseek-flash',
       apiKey: '',
       supportsVision: preset?.supportsVision ?? true,
-      timeoutMs: DEFAULT_AI_TIMEOUT_MS
+      timeoutMs: DEFAULT_AI_TIMEOUT_MS,
+      presetId: preset?.id
     })
   }
 
   const startEdit = (provider: PublicAiProviderProfile): void => {
     setError('')
     setNotice('')
+    setModels([])
+    setModelHint('')
     setEditing({
       id: provider.id,
       name: provider.name,
@@ -83,7 +91,9 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
       model: provider.model,
       apiKey: '',
       supportsVision: provider.supportsVision,
-      timeoutMs: provider.timeoutMs
+      timeoutMs: provider.timeoutMs,
+      presetId: provider.presetId,
+      sessionId: provider.sessionId
     })
   }
 
@@ -167,6 +177,24 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
     }
   }
 
+  const handleListModels = async (): Promise<void> => {
+    if (!editing || !api?.aiServiceListModels) return
+    setBusy('models')
+    setError('')
+    setNotice('')
+    setModelHint('')
+    try {
+      const list = await api.aiServiceListModels({ providerId: editing.id, draft: editing })
+      if (!mounted.current) return
+      setModels(list)
+      setModelHint(list.length === 0 ? '该服务未返回可用的对话模型' : `已获取 ${list.length} 个可用模型`)
+    } catch (err: unknown) {
+      if (mounted.current) setError(formatError(err, '获取模型列表失败'))
+    } finally {
+      if (mounted.current) setBusy('')
+    }
+  }
+
   const handleClearUsage = async (): Promise<void> => {
     if (!api?.aiServiceClearUsage) return
     setBusy('clear-usage')
@@ -245,7 +273,9 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setModels([])
+                      setModelHint('')
                       setEditing((prev) =>
                         prev
                           ? {
@@ -253,11 +283,12 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
                               name: preset.name,
                               baseUrl: preset.baseUrl,
                               model: preset.model,
-                              supportsVision: preset.supportsVision
+                              supportsVision: preset.supportsVision,
+                              presetId: preset.id
                             }
                           : prev
                       )
-                    }
+                    }}
                     className={`text-[11px] px-2 py-0.5 rounded border ${theme.border} ${theme.textSecondary} hover:text-emerald-500`}
                   >
                     {preset.label}
@@ -279,13 +310,53 @@ export default function AiServicePanel({ theme, embedded = false }: { theme: The
             </label>
             <label className="space-y-1">
               <span className={`text-xs ${theme.textSecondary}`}>模型 ID</span>
-              <input
-                value={editing.model}
-                onChange={(e) => setEditing({ ...editing, model: e.target.value })}
-                placeholder="deepseek-flash"
-                className={`${inputClass} font-mono`}
-              />
+              <div className="flex gap-1.5">
+                <input
+                  value={editing.model}
+                  onChange={(e) => setEditing({ ...editing, model: e.target.value })}
+                  placeholder="deepseek-flash"
+                  className={`${inputClass} font-mono`}
+                />
+                <button
+                  type="button"
+                  disabled={!api?.aiServiceListModels || busy === 'models'}
+                  onClick={() => void handleListModels()}
+                  className={`shrink-0 px-2 text-[11px] rounded border ${theme.border} ${theme.textSecondary} hover:text-emerald-500 disabled:opacity-50`}
+                >
+                  {busy === 'models' ? '获取中…' : '获取列表'}
+                </button>
+              </div>
             </label>
+            {models.length > 0 && (
+              <label className="sm:col-span-2 space-y-1">
+                <span className={`text-xs ${theme.textSecondary}`}>选择模型（共 {models.length} 个）</span>
+                <select
+                  value={models.some((m) => m.id === editing.model) ? editing.model : ''}
+                  onChange={(e) => {
+                    const picked = models.find((m) => m.id === e.target.value)
+                    if (!picked) return
+                    setEditing({
+                      ...editing,
+                      model: picked.id,
+                      supportsVision: picked.vision
+                    })
+                  }}
+                  className={selectClass}
+                >
+                  <option value="" className={optionClass}>
+                    请选择…
+                  </option>
+                  {models.map((model) => (
+                    <option key={model.id} value={model.id} className={optionClass}>
+                      {model.name}
+                      {model.vision ? ' · 视觉' : ''}
+                      {model.contextLimit ? ` · ${Math.round(model.contextLimit / 1000)}k` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {modelHint && <p className={`sm:col-span-2 text-[11px] ${theme.textSecondary}`}>{modelHint}</p>}
             <label className="sm:col-span-2 space-y-1">
               <span className={`text-xs ${theme.textSecondary}`}>Base URL（须 HTTPS，仅 localhost 允许 HTTP）</span>
               <input

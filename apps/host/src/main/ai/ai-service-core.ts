@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto'
 import {
   normalizeProviderInput,
   toPublicProvider,
+  isLocalhostUrl,
+  validateAiBaseUrl,
+  type AiDiscoveredModel,
   type AiProviderInput,
   type AiProviderProfile,
   type AiRoleAssignments,
@@ -18,6 +21,7 @@ import {
   chatComplete,
   chatStream,
   createEmbeddings,
+  listRemoteModels,
   testChatConnection,
   testVisionConnection,
   type AiChatRequest,
@@ -34,6 +38,8 @@ interface PersistedProvider {
   encryptedApiKey: string
   supportsVision: boolean
   timeoutMs: number
+  presetId?: string
+  sessionId?: string
   createdAt: number
   updatedAt: number
 }
@@ -61,6 +67,10 @@ const DEFAULT_ROLES: AiRoleAssignments = {
 }
 
 const MAX_RECENT_USAGE = 200
+
+function clampTimeoutOverride(ms: number): number {
+  return Math.min(900_000, Math.max(5_000, Math.round(ms)))
+}
 
 export class AiServiceCore {
   private readonly deps: AiServiceDeps
@@ -110,7 +120,9 @@ export class AiServiceCore {
             model: item.model,
             apiKey,
             supportsVision: Boolean(item.supportsVision),
-            timeoutMs: item.timeoutMs
+            timeoutMs: item.timeoutMs,
+            presetId: item.presetId,
+            sessionId: item.sessionId
           })
           loaded.push({
             ...normalized,
@@ -196,6 +208,8 @@ export class AiServiceCore {
         encryptedApiKey: p.apiKey ? this.deps.encrypt(p.apiKey) : '',
         supportsVision: p.supportsVision,
         timeoutMs: p.timeoutMs,
+        presetId: p.presetId,
+        sessionId: p.sessionId,
         createdAt: p.createdAt,
         updatedAt: p.updatedAt
       })),
@@ -367,6 +381,38 @@ export class AiServiceCore {
     })
   }
 
+  /**
+   * 拉取模型清单：支持已保存 provider 或编辑中的 draft（Key 仅用于本次请求，不落盘）。
+   */
+  public async listModels(input: { providerId?: string; draft?: AiProviderInput }): Promise<AiDiscoveredModel[]> {
+    let baseUrl: string
+    let apiKey: string
+    let presetId: string | undefined
+    let sessionId: string | undefined
+
+    const draft = input?.draft
+    if (draft && typeof draft === 'object') {
+      baseUrl = validateAiBaseUrl(String(draft.baseUrl ?? ''))
+      const stored = input?.providerId ? this.providers.find((p) => p.id === input.providerId) : undefined
+      apiKey = typeof draft.apiKey === 'string' && draft.apiKey.trim() ? draft.apiKey.trim() : (stored?.apiKey ?? '')
+      presetId = draft.presetId ?? stored?.presetId
+      sessionId = draft.sessionId ?? stored?.sessionId
+    } else {
+      const provider = this.providers.find((p) => p.id === input?.providerId)
+      if (!provider) throw new AiClientError('bad_request', '未找到该模型配置', { retryable: false })
+      baseUrl = provider.baseUrl
+      apiKey = provider.apiKey
+      presetId = provider.presetId
+      sessionId = provider.sessionId
+    }
+    if (!apiKey && !isLocalhostUrl(new URL(baseUrl))) throw new Error('请填写 API Key')
+
+    return listRemoteModels(
+      { baseUrl, apiKey, model: '', timeoutMs: 20000, presetId, sessionId },
+      { fetchImpl: this.deps.fetchImpl }
+    )
+  }
+
   private getProviderOrThrow(providerId?: string, purpose?: AiUsagePurpose): AiProviderProfile {
     const provider = providerId
       ? this.providers.find((p) => p.id === providerId) ?? null
@@ -422,13 +468,17 @@ export class AiServiceCore {
   public async chat(
     purpose: AiUsagePurpose,
     request: AiChatRequest,
-    options?: { providerId?: string; signal?: AbortSignal }
+    options?: { providerId?: string; signal?: AbortSignal; timeoutMsOverride?: number }
   ): Promise<AiChatResult> {
     return this.runChatWithUsage(purpose, options, (provider) =>
-      chatComplete(provider, request, {
-        signal: options?.signal,
-        fetchImpl: this.deps.fetchImpl
-      })
+      chatComplete(
+        options?.timeoutMsOverride ? { ...provider, timeoutMs: clampTimeoutOverride(options.timeoutMsOverride) } : provider,
+        request,
+        {
+          signal: options?.signal,
+          fetchImpl: this.deps.fetchImpl
+        }
+      )
     )
   }
 
@@ -436,13 +486,18 @@ export class AiServiceCore {
     purpose: AiUsagePurpose,
     request: AiChatRequest,
     onDelta: (delta: string) => void,
-    options?: { providerId?: string; signal?: AbortSignal }
+    options?: { providerId?: string; signal?: AbortSignal; timeoutMsOverride?: number }
   ): Promise<AiChatResult> {
     return this.runChatWithUsage(purpose, options, (provider) =>
-      chatStream(provider, request, onDelta, {
-        signal: options?.signal,
-        fetchImpl: this.deps.fetchImpl
-      })
+      chatStream(
+        options?.timeoutMsOverride ? { ...provider, timeoutMs: clampTimeoutOverride(options.timeoutMsOverride) } : provider,
+        request,
+        onDelta,
+        {
+          signal: options?.signal,
+          fetchImpl: this.deps.fetchImpl
+        }
+      )
     )
   }
 

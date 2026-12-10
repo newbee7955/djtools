@@ -414,6 +414,105 @@ export interface FFmpegConvertProgress {
   outputPath?: string;
 }
 
+export interface SubtitleStreamInfo {
+  index: number;
+  language?: string;
+  codec: string;
+}
+
+export interface FrameExtractOptions {
+  inputPath: string;
+  outDir: string;
+  mode: 'scene' | 'even' | 'timestamps';
+  maxFrames?: number;
+  width?: number;
+  sceneThreshold?: number;
+  timestamps?: number[];
+  start?: number;
+  end?: number;
+}
+
+export interface ExtractedFrameInfo {
+  file: string;
+  timestamp: number;
+  width?: number;
+  bytes?: number;
+  blur?: number;
+  selected?: boolean;
+  score?: number;
+  signals?: { ocrNovel?: boolean; dupOf?: string | null };
+}
+
+export interface FrameExtractResult {
+  success: boolean;
+  taskId: string;
+  outDir: string;
+  frames: ExtractedFrameInfo[];
+}
+
+export interface SubtitleExtractOptions {
+  inputPath: string;
+  outDir: string;
+  streamIndex: number;
+}
+
+export interface TranscribeOptions {
+  inputPath: string;
+  outDir: string;
+  modelId: 'tiny-q5_1' | 'base-q5_1' | 'large-v3-turbo-q5_0';
+  language?: 'auto' | 'zh' | 'en' | 'ja' | 'ko';
+  /** auto：优先原生 whisper-cli；builtin：直接用内置 ONNX 引擎（原生被安全软件拦截时用） */
+  engine?: 'auto' | 'builtin';
+}
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TranscribeResult {
+  success: boolean;
+  taskId: string;
+  outDir: string;
+  transcriptPath: string;
+  srtPath: string;
+  segments: TranscriptSegment[];
+  language: string;
+  modelId: string;
+}
+
+export interface TranscribeModelStatus {
+  modelId: string;
+  installed: boolean;
+  bytes?: number;
+  progress?: number;
+}
+
+export interface VisionModelsStatus {
+  embedding: { installed: boolean; bytes?: number; progress?: number };
+  ocrLanguages: string[];
+  assetsUrl: string;
+}
+
+export interface AiChatMessageContentPart {
+  type: 'text' | 'image_url';
+  text?: string;
+  image_url?: { url: string };
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | AiChatMessageContentPart[];
+}
+
+export interface AiProgressEvent {
+  requestId: string;
+  kind: 'start' | 'delta' | 'done' | 'error';
+  delta?: string;
+  error?: string;
+}
+
 export interface MediaProbeInfo {
   format?: string;
   duration?: number;
@@ -426,6 +525,7 @@ export interface MediaProbeInfo {
   audioCodec?: string;
   sampleRate?: number;
   channels?: number;
+  subtitleStreams?: SubtitleStreamInfo[];
 }
 
 /**
@@ -486,6 +586,7 @@ export interface DoujiaoSDK {
   /** 下载任务引擎（宿主持有生命周期） */
   download: {
     enqueue(task: DownloadTaskRequest): Promise<{ taskId: string }>;
+    claim?(taskId: string): Promise<{ savePath: string }>;
     onProgress(callback: (info: DownloadProgressInfo) => void): () => void; // 返回取消订阅函数
     openSaveDirectory(): Promise<void>;
   };
@@ -522,6 +623,30 @@ export interface DoujiaoSDK {
     showItemInFolder?(localPath: string): Promise<boolean>;
     openPath?(localPath: string): Promise<boolean>;
     onProgress?(callback: (progress: FFmpegConvertProgress) => void): () => void;
+    extractFrames?(options: FrameExtractOptions): Promise<FrameExtractResult>;
+    cancelExtractFrames?(taskId: string): Promise<boolean>;
+    readFrame?(framePath: string): Promise<{ dataUrl: string }>;
+    extractSubtitle?(options: SubtitleExtractOptions): Promise<{ success: boolean; outputPath: string }>;
+    saveSheet?(options: { inputPath: string; outPath: string; dataUrl: string }): Promise<{ outputPath: string }>;
+  };
+
+  /** AI 转写与官方代发（video-analyzer 官方专属 ai.proxy） */
+  ai?: {
+    transcribe?(options: TranscribeOptions): Promise<TranscribeResult>;
+    cancelTranscribe?(taskId: string): Promise<boolean>;
+    transcribeStatus?(): Promise<{ binaryInstalled: boolean; models: TranscribeModelStatus[]; busy: boolean; blocked?: boolean; binaryDir?: string; baseDir?: string; avThirdParty?: string; missingRuntime?: string[] }>;
+    downloadModel?(modelId: string): Promise<boolean>;
+    installTranscribe?(): Promise<{ installed: boolean }>;
+    importTranscribe?(): Promise<{ installed: boolean }>;
+    whisperExclusion?(): Promise<{ excluded: boolean; detail?: string }>;
+    openVcRedist?(): Promise<boolean>;
+    chatStream?(request: { requestId: string; messages: AiChatMessage[] }): Promise<{ accepted: boolean }>;
+    onAiProgress?(callback: (event: AiProgressEvent) => void): () => void;
+  };
+
+  /** 共享视觉模型池状态（litertlm / traineddata） */
+  vision?: {
+    modelsStatus(): Promise<VisionModelsStatus>;
   };
 
   /** Samba 文件系统管理能力 */

@@ -28,6 +28,10 @@ export interface AiEndpointConfig {
   apiKey: string
   model: string
   timeoutMs: number
+  /** 预设标识（如 opencode-go），用于按 provider 注入额外请求头 */
+  presetId?: string
+  /** 稳定会话 ID（opencode-go 要求每个会话一个稳定值） */
+  sessionId?: string
 }
 
 export type AiMessageContentPart =
@@ -135,14 +139,77 @@ function buildChatPayload(config: AiEndpointConfig, request: AiChatRequest, stre
   return payload
 }
 
-function buildHeaders(apiKey: string): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
+function isOpenCodeGo(config: AiEndpointConfig): boolean {
+  if (config.presetId === 'opencode-go') return true
+  try {
+    return new URL(config.baseUrl).hostname === 'opencode.ai'
+  } catch {
+    return false
   }
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`
+}
+
+function buildHeaders(config: AiEndpointConfig): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': `DJTools/${process.env.npm_package_version ?? '1.6.0'}`
+  }
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`
+  }
+  if (isOpenCodeGo(config)) {
+    // OpenCode Go 要求稳定的会话 ID，缺失会被网关直接拒绝
+    headers['x-opencode-session'] = config.sessionId || 'djtools-video-analyzer'
   }
   return headers
+}
+
+export interface DiscoveredModel {
+  id: string
+  name: string
+  vision: boolean
+  contextLimit?: number
+}
+
+/**
+ * 拉取 OpenAI 兼容服务的模型清单并归一化。
+ * OpenCode Go 的目录混有多种协议，只有声明 chat-completions 的模型可用本客户端调用。
+ */
+export async function listRemoteModels(
+  config: AiEndpointConfig,
+  options?: AiRequestOptions
+): Promise<DiscoveredModel[]> {
+  const baseUrl = validateAiBaseUrl(config.baseUrl)
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch
+  const { signal, cleanup, isTimeout } = combineSignals(Math.min(config.timeoutMs, 30000), options?.signal)
+  try {
+    const res = await fetchFn(`${baseUrl}/models`, { method: 'GET', headers: buildHeaders(config), signal })
+    if (!res.ok) throw await mapHttpError(res, config.apiKey, signal)
+    const json = await readJsonBody(res, signal, '模型列表无法解析')
+    const items: any[] = Array.isArray(json?.data) ? json.data : []
+    const models: DiscoveredModel[] = []
+    for (const item of items) {
+      if (!item || typeof item.id !== 'string' || !item.id) continue
+      const api = item.api
+      if (api && typeof api === 'object' && !Array.isArray(api) && !api['chat-completions']) continue
+      const modalities = item?.modalities?.input
+      const vision =
+        (Array.isArray(modalities) &&
+          modalities.some((m: unknown) => typeof m === 'string' && (m === 'image' || m.startsWith('image/')))) ||
+        item?.capabilities?.vision === true
+      const contextLimit = Number(item?.limit?.context ?? item?.limit?.input) || undefined
+      models.push({
+        id: item.id,
+        name: typeof item.name === 'string' && item.name ? item.name : item.id,
+        vision,
+        contextLimit
+      })
+    }
+    return models
+  } catch (err: unknown) {
+    throw mapTransportError(err, config, isTimeout, options?.signal)
+  } finally {
+    cleanup()
+  }
 }
 
 function parseUsage(raw: unknown): AiTokenUsage {
@@ -313,7 +380,7 @@ async function executeRequest<T>(
   try {
     const res = await fetchFn(`${baseUrl}${path}`, {
       method: 'POST',
-      headers: buildHeaders(config.apiKey),
+      headers: buildHeaders(config),
       body: JSON.stringify(body),
       signal
     })
