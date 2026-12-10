@@ -1,0 +1,203 @@
+import { FilesetResolver, UniversalEmbedder } from '@mediapipe/tasks-retrieval'
+import {
+  hammingDistance,
+  mmrSelect,
+  normalize,
+  textSimilarity,
+  type FrameCandidate
+} from './scoring'
+
+interface IncomingFrame {
+  file: string
+  timestamp: number
+  dataUrl: string
+  scene: number
+}
+
+interface Request {
+  frames: IncomingFrame[]
+  budget: number
+  assetsUrl: string
+  lambda: number
+}
+
+const scope = self as unknown as {
+  postMessage: (message: unknown) => void
+  onmessage: ((event: MessageEvent<Request>) => void) | null
+}
+
+async function toGray(dataUrl: string, width: number, height: number): Promise<Float32Array | null> {
+  try {
+    const blob = await (await fetch(dataUrl)).blob()
+    const bitmap = await createImageBitmap(blob)
+    const canvas = new OffscreenCanvas(width, height)
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    context.drawImage(bitmap, 0, 0, width, height)
+    bitmap.close?.()
+    const { data } = context.getImageData(0, 0, width, height)
+    const gray = new Float32Array(width * height)
+    for (let i = 0; i < width * height; i++) {
+      gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]
+    }
+    return gray
+  } catch {
+    return null
+  }
+}
+
+function dHash(gray: Float32Array, width = 9, height = 8): bigint {
+  let hash = 0n
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width - 1; x++) {
+      hash <<= 1n
+      if (gray[y * width + x] > gray[y * width + x + 1]) hash |= 1n
+    }
+  }
+  return hash
+}
+
+function laplacianVariance(gray: Float32Array, width: number, height: number): number {
+  let sum = 0
+  let sumSq = 0
+  let count = 0
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x
+      const value = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - width] - gray[i + width]
+      sum += value
+      sumSq += value * value
+      count++
+    }
+  }
+  if (count === 0) return 0
+  const mean = sum / count
+  return Math.max(0, sumSq / count - mean * mean)
+}
+
+let ocrEngine: any | undefined
+async function recognize(assetsUrl: string, dataUrl: string): Promise<string> {
+  try {
+    if (!ocrEngine) {
+      const { createWorker } = await import('tesseract.js')
+      // 语言包与引擎由宿主共享池分发，首次访问会触发既有下载确认
+      const probe = await fetch(assetsUrl + 'chi_sim.traineddata.gz')
+      if (!probe.ok) throw new Error('ocr-not-ready')
+      await probe.body?.cancel()
+      ocrEngine = await createWorker('chi_sim+eng', 1, {
+        workerPath: assetsUrl + 'ocr-worker.js',
+        workerBlobURL: false,
+        corePath: assetsUrl + 'tesseract-core-simd-lstm.wasm.js',
+        langPath: assetsUrl.replace(/\/$/, ''),
+        cacheMethod: 'none'
+      })
+    }
+    const result = await ocrEngine.recognize(dataUrl)
+    return String(result?.data?.text ?? '')
+  } catch {
+    ocrEngine = undefined
+    return ''
+  }
+}
+
+let embedder: Promise<UniversalEmbedder | undefined> | undefined
+async function embed(assetsUrl: string, dataUrl: string): Promise<Float32Array | undefined> {
+  try {
+    embedder ??= (async () => {
+      const root = assetsUrl.replace(/\/$/, '')
+      const wasm = await FilesetResolver.forRetrievalTasks(root)
+      const response = await fetch(root + '/visual.litertlm')
+      if (!response.ok) return undefined
+      const modelAssetBuffer = new Uint8Array(await response.arrayBuffer())
+      return UniversalEmbedder.createFromOptions(wasm, {
+        baseOptions: { modelAssetBuffer, delegate: 'CPU' },
+        l2Normalize: true
+      })
+    })()
+    const engine = await embedder
+    if (!engine) {
+      embedder = undefined
+      return undefined
+    }
+    const response = await fetch(dataUrl)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    const output = await engine.embedImage(bytes)
+    const vector = output.embeddings[0]?.floatEmbedding
+    if (!vector?.length) return undefined
+    return new Float32Array(vector)
+  } catch {
+    embedder = undefined
+    return undefined
+  }
+}
+
+async function run(request: Request): Promise<void> {
+  const { frames, budget, assetsUrl, lambda } = request
+  const total = frames.length
+  const hashes: (bigint | undefined)[] = []
+  const sharpness: number[] = []
+  const ocrText: string[] = []
+  const embeddings: (Float32Array | undefined)[] = []
+
+  for (let index = 0; index < total; index++) {
+    const frame = frames[index]
+    const small = await toGray(frame.dataUrl, 9, 8)
+    hashes[index] = small ? dHash(small) : undefined
+    const large = await toGray(frame.dataUrl, 128, 72)
+    sharpness[index] = large ? laplacianVariance(large, 128, 72) : 0
+    ocrText[index] = await recognize(assetsUrl, frame.dataUrl)
+    embeddings[index] = await embed(assetsUrl, frame.dataUrl)
+    scope.postMessage({ type: 'progress', done: index + 1, total })
+  }
+
+  const sharpNorm = normalize(sharpness)
+  const candidates: FrameCandidate[] = frames.map((frame, index) => {
+    const previousText = index > 0 ? ocrText[index - 1] : ''
+    const ocrNovel = index === 0 ? 1 : 1 - textSimilarity(previousText, ocrText[index])
+    const previousHash = index > 0 ? hashes[index - 1] : undefined
+    const perceptualDiff =
+      previousHash !== undefined && hashes[index] !== undefined
+        ? hammingDistance(previousHash, hashes[index]!) / 64
+        : index === 0
+          ? 1
+          : 0.5
+    return {
+      file: frame.file,
+      timestamp: frame.timestamp,
+      hash: hashes[index],
+      embedding: embeddings[index],
+      signals: {
+        scene: Math.max(0, Math.min(1, frame.scene)),
+        ocrNovel: Math.max(0, Math.min(1, ocrNovel)),
+        sharpness: sharpNorm[index] ?? 0.5,
+        perceptualDiff: Math.max(0, Math.min(1, perceptualDiff))
+      }
+    }
+  })
+
+  const selected = mmrSelect(candidates, budget, lambda)
+  const selectedSet = new Set(selected.map((item) => item.file))
+  scope.postMessage({
+    type: 'done',
+    selected,
+    scores: candidates.map((candidate) => ({
+      file: candidate.file,
+      timestamp: candidate.timestamp,
+      score: Number((candidate.signals.scene * 0.35 + candidate.signals.ocrNovel * 0.25 + candidate.signals.sharpness * 0.25 + candidate.signals.perceptualDiff * 0.15).toFixed(4)),
+      selected: selectedSet.has(candidate.file),
+      signals: {
+        ocrNovel: candidate.signals.ocrNovel > 0.35,
+        dupOf: null
+      }
+    })),
+    capabilities: {
+      ocr: ocrText.some((text) => text.length > 0),
+      embedding: embeddings.some((vector) => Boolean(vector))
+    }
+  })
+}
+
+scope.onmessage = (event: MessageEvent<Request>) => {
+  if (!event.data || !Array.isArray(event.data.frames)) return
+  void run(event.data)
+}

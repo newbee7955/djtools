@@ -1,0 +1,52 @@
+{
+  "$schema": "https://doujiao.app/schemas/plugin-manifest.v2.json",
+  "id": "video-analyzer",
+  "publisher": "doujiao-official",
+  "name": "AI 视频分析",
+  "version": "1.4.3",
+  "changelog": "内置引擎的 ONNX 模型下载改走宿主代理感知网络栈（此前绕过系统代理，仅 34KB/s）；优先官方源，失败回退镜像；选中内置引擎时提示改回自动。",
+  "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
+  "icon": "🎞️",
+  "engines": {
+    "doujiao": ">=1.6.0 <2.0.0",
+    "pluginApi": "^1.0.0"
+  },
+  "entrypoints": {
+    "ui": "dist/index.html"
+  },
+  "permissions": [
+    { "capability": "media.convert" },
+    { "capability": "media.merge" },
+    { "capability": "media.frames" },
+    { "capability": "media.subtitle" },
+    { "capability": "media.transcribe" },
+    { "capability": "ai.proxy" },
+    { "capability": "vision.models" },
+    { "capability": "knowledge.base.ingest" },
+    { "capability": "download.enqueue", "formats": ["mp4", "m4s", "flv"] },
+    { "capability": "browser.login", "domain": "douyin.com" },
+    { "capability": "workspace" },
+    {
+      "capability": "network.request",
+      "hosts": [
+        "www.douyin.com",
+        "v.douyin.com",
+        "m.douyin.com",
+        "*.douyinvod.com",
+        "*.amemv.com",
+        "api.bilibili.com",
+        "www.bilibili.com",
+        "space.bilibili.com",
+        "b23.tv",
+        "*.bilivideo.com",
+        "*.bilivideo.cn",
+        "*.edge.mountaintoys.cn",
+        "*.hdslb.com"
+      ],
+      "methods": ["GET", "POST"]
+    }
+  ],
+  "requires": {
+    "host.media.ffmpeg": ">=6 <8"
+  }
+}
