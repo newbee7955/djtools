@@ -25,7 +25,7 @@
 
 应用设置新增本地 MCP 服务与工具权限面板，提供截图（区域/全屏）、图片导入、离线 OCR、Markdown 读写、系统剪贴板历史与写入、随手记便签管理等 13 个标准 MCP 工具，供支持 Streamable HTTP 和 Bearer 请求头的 AI 客户端安全调用。服务默认关闭，仅监听本机 127.0.0.1；也可在应用内直接完成图片/截图 → 识别 → 编辑 → 保存文档。详见 [使用说明与工具契约](docs/AI_MCP.md)。
 
-## 🧩 17 款官方插件
+## 🧩 18 款官方插件
 
 插件市场提供多媒体处理、文件管理、开发及协作工具。本版安装包附带其中 7 个插件的离线升级包。
 
@@ -151,6 +151,15 @@
 - **滤镜与色彩调优**：实时调节亮度、对比度与色彩饱和度；
 - **Canvas 高清导出**：保留图片原始分辨率，支持 PNG / JPEG 无损导出。
 
+### 18. 🎞️ AI 视频分析 `video-analyzer`
+把视频在本机拆成 AI 可读的素材，再交给你的模型写带时间戳的解读报告。
+- **在线与本地来源**：拖入本地视频，或粘贴 B站（BV/av/b23/**合集**）与抖音链接；下载与 DASH 混流复用宿主下载引擎
+- **字幕优先链**：优先直提内嵌字幕轨；无字幕时用 whisper.cpp 本地转写（模型三档，显式确认下载，音频不出本机）
+- **智能关键帧**：ffmpeg 场景切点产出候选池，再用 pHash 粗筛 + 画面文字新颖度（Tesseract）+ 帧向量相似度（MediaPipe）做四信号 MMR 选择，只把选中的帧拼宫格发给模型
+- **AI 报告**：经宿主 AiService 流式生成 Markdown 报告，支持 OpenCode Go 订阅模型；报告可一键用 Markdown 编辑器打开或收录进知识库
+
+> 隐私边界：抽帧、抽音轨、转写全部在本机完成；发送给 AI 的只有转写文字与分镜拼图。
+
 ---
 
 ## 🏗️ 架构与安全模型
@@ -192,8 +201,9 @@ djtools/
 │       ├── src/preload/         # Preload 桥接脚本（宿主 Shell + 插件沙箱 SDK）
 │       └── src/renderer/        # 宿主主界面（插件市场、侧边栏、更新检测）
 ├── packages/
-│   └── plugin-sdk/              # 官方插件开发 SDK 与 TypeScript 类型定义
-├── plugins/                     # 17 款官方插件
+│   ├── plugin-sdk/              # 官方插件开发 SDK 与 TypeScript 类型定义
+│   └── video-parsers/           # B站/抖音链接解析共享库（下载器与视频分析共用）
+├── plugins/                     # 18 款官方插件
 │   ├── time-album/              # 时光相册
 │   ├── remote-assist/           # 远程协助
 │   ├── notepad/                 # 轻便记事本
@@ -210,7 +220,8 @@ djtools/
 │   ├── drop-shelf/              # 桌面文件暂存架
 │   ├── media-converter/         # 音视频媒体转换
 │   ├── ocr-recognizer/          # OCR 文字识别
-│   └── image-editor/            # 图片编辑器
+│   ├── image-editor/            # 图片编辑器
+│   └── video-analyzer/          # AI 视频分析
 ├── services/
 │   └── remote-assist-signal/    # 远程协助公网信令与动态 TURN 凭据分发服务
 ├── registry/
