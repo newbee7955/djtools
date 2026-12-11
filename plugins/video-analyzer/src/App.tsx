@@ -141,6 +141,13 @@ export default function App(): JSX.Element {
     } catch {}
     return 'auto'
   })
+  type ScoringMode = 'full' | 'fast'
+  const [scoringMode, setScoringMode] = useState<ScoringMode>(() => {
+    try {
+      return localStorage.getItem('va-scoring-mode') === 'fast' ? 'fast' : 'full'
+    } catch {}
+    return 'full'
+  })
   const [frameBudget, setFrameBudget] = useState<FrameBudget>(() => loadFrameBudget())
   const [engine, setEngine] = useState<{ binaryInstalled: boolean; models: any[]; busy: boolean; blocked?: boolean; binaryDir?: string; baseDir?: string; avThirdParty?: string; missingRuntime?: string[] } | null>(null)
   const [transcribeReady, setTranscribeReady] = useState(false)
@@ -580,18 +587,23 @@ export default function App(): JSX.Element {
     key: string,
     dataUrls: { file: string; dataUrl: string; timestamp: number }[],
     assetsUrl: string,
-    budget: number
+    budget: number,
+    mode: 'full' | 'fast'
   ): Promise<{ selected: string[]; scores: any[] }> => {
     return await new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./lib/scoring.worker.ts', import.meta.url), { type: 'module' })
       const timer = window.setTimeout(() => {
         worker.terminate()
         reject(new Error('帧打分超时'))
-      }, 15 * 60 * 1000)
+      }, 40 * 60 * 1000)
       worker.onmessage = (event: MessageEvent<any>) => {
         const data = event.data
         if (data?.type === 'progress') {
-          patch(key, { detail: `打分中 ${data.done}/${data.total}` })
+          const eta = typeof data.etaSeconds === 'number' && data.etaSeconds > 0
+            ? ` · 剩余约 ${Math.floor(data.etaSeconds / 60)}:${String(data.etaSeconds % 60).padStart(2, '0')}`
+            : ''
+          const skipped = data.skipped ? ` · 跳过重复 ${data.skipped}` : ''
+          patch(key, { detail: `打分中 ${data.done}/${data.total}${eta}${skipped}` })
           return
         }
         if (data?.type === 'done') {
@@ -617,7 +629,8 @@ export default function App(): JSX.Element {
         })),
         budget,
         assetsUrl,
-        lambda: 0.7
+        lambda: 0.7,
+        mode
       })
     })
   }
@@ -726,7 +739,7 @@ export default function App(): JSX.Element {
       const models = await sdk.vision?.modelsStatus()
       const scored =
         loaded.length > 0
-          ? await scoreFrames(item.key, loaded, models?.assetsUrl ?? `doujiao-plugin://video-analyzer/album-assets/`, frameBudget)
+          ? await scoreFrames(item.key, loaded, models?.assetsUrl ?? `doujiao-plugin://video-analyzer/album-assets/`, frameBudget, scoringMode)
           : { selected: [] as string[], scores: [] as any[] }
 
       const selectedSet = new Set(scored.selected.length > 0 ? scored.selected : loaded.map((f) => f.file))
@@ -1208,6 +1221,23 @@ export default function App(): JSX.Element {
               <option value={24}>均衡 24 帧</option>
               <option value={96}>精细 96 帧</option>
               <option value={500}>不限制（最多 500 帧）</option>
+            </select>
+            <span className="text-slate-400">打分</span>
+            <select
+              value={scoringMode}
+              disabled={busy}
+              onChange={(event) => {
+                const value = event.target.value as ScoringMode
+                setScoringMode(value)
+                try {
+                  localStorage.setItem('va-scoring-mode', value)
+                } catch {}
+              }}
+              className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[11px] disabled:opacity-50"
+              title="完整：OCR 文字新颖度 + 语义向量去重（慢）；快速：仅感知哈希 + 清晰度（快，静态画面略差）"
+            >
+              <option value="full">完整</option>
+              <option value="fast">快速</option>
             </select>
             <span className="text-slate-400">引擎</span>
             <select

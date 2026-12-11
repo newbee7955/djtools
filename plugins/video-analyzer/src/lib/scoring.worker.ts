@@ -3,6 +3,7 @@ import {
   hammingDistance,
   mmrSelect,
   normalize,
+  relevance,
   textSimilarity,
   type FrameCandidate
 } from './scoring'
@@ -19,6 +20,8 @@ interface Request {
   budget: number
   assetsUrl: string
   lambda: number
+  /** full：OCR + 语义向量；fast：仅感知哈希 + 清晰度 */
+  mode?: 'full' | 'fast'
 }
 
 const scope = self as unknown as {
@@ -133,11 +136,19 @@ async function embed(assetsUrl: string, dataUrl: string): Promise<Float32Array |
 
 async function run(request: Request): Promise<void> {
   const { frames, budget, assetsUrl, lambda } = request
+  const mode: 'full' | 'fast' = request.mode === 'fast' ? 'fast' : 'full'
+  // 快速模式没有 OCR 信号，权重转移到场景/清晰度/哈希上，避免分数被固定 0.25 的 OCR 项拉低
+  const weights =
+    mode === 'fast'
+      ? { scene: 0.45, ocr: 0, sharpness: 0.35, perceptualDiff: 0.2 }
+      : { scene: 0.35, ocr: 0.25, sharpness: 0.25, perceptualDiff: 0.15 }
   const total = frames.length
   const hashes: (bigint | undefined)[] = []
   const sharpness: number[] = []
   const ocrText: string[] = []
   const embeddings: (Float32Array | undefined)[] = []
+  const startedAt = Date.now()
+  let skipped = 0
 
   for (let index = 0; index < total; index++) {
     const frame = frames[index]
@@ -145,9 +156,29 @@ async function run(request: Request): Promise<void> {
     hashes[index] = small ? dHash(small) : undefined
     const large = await toGray(frame.dataUrl, 128, 72)
     sharpness[index] = large ? laplacianVariance(large, 128, 72) : 0
-    ocrText[index] = await recognize(assetsUrl, frame.dataUrl)
-    embeddings[index] = await embed(assetsUrl, frame.dataUrl)
-    scope.postMessage({ type: 'progress', done: index + 1, total })
+
+    if (mode === 'fast') {
+      // 快速模式：只算 pHash 与清晰度，跳过 OCR 与向量（省 90% 以上耗时）
+      ocrText[index] = ''
+      embeddings[index] = undefined
+    } else {
+      // 近重复帧（与上一帧哈希几乎相同）直接复用上一帧的 OCR/向量，跳过最贵的两次推理
+      const previousHash = index > 0 ? hashes[index - 1] : undefined
+      const nearDuplicate =
+        previousHash !== undefined && hashes[index] !== undefined && hammingDistance(previousHash, hashes[index]!) <= 2
+      if (nearDuplicate) {
+        skipped++
+        ocrText[index] = ocrText[index - 1] ?? ''
+        embeddings[index] = embeddings[index - 1]
+      } else {
+        ocrText[index] = await recognize(assetsUrl, frame.dataUrl)
+        embeddings[index] = await embed(assetsUrl, frame.dataUrl)
+      }
+    }
+
+    const elapsed = Date.now() - startedAt
+    const etaSeconds = index > 0 ? Math.round((elapsed / (index + 1)) * (total - index - 1) / 1000) : 0
+    scope.postMessage({ type: 'progress', done: index + 1, total, etaSeconds, skipped })
   }
 
   const sharpNorm = normalize(sharpness)
@@ -175,7 +206,7 @@ async function run(request: Request): Promise<void> {
     }
   })
 
-  const selected = mmrSelect(candidates, budget, lambda)
+  const selected = mmrSelect(candidates, budget, lambda, weights)
   const selectedSet = new Set(selected.map((item) => item.file))
   scope.postMessage({
     type: 'done',
@@ -183,7 +214,7 @@ async function run(request: Request): Promise<void> {
     scores: candidates.map((candidate) => ({
       file: candidate.file,
       timestamp: candidate.timestamp,
-      score: Number((candidate.signals.scene * 0.35 + candidate.signals.ocrNovel * 0.25 + candidate.signals.sharpness * 0.25 + candidate.signals.perceptualDiff * 0.15).toFixed(4)),
+      score: Number(relevance(candidate, weights).toFixed(4)),
       selected: selectedSet.has(candidate.file),
       signals: {
         ocrNovel: candidate.signals.ocrNovel > 0.35,
