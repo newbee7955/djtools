@@ -791,7 +791,7 @@ function validateMediaAnalyzerArguments(channel: string, args: unknown[]): void 
         if (item.content.length > 200_000) throw Error('AI 消息内容过长')
         continue
       }
-      if (!Array.isArray(item.content) || item.content.length === 0 || item.content.length > 12) {
+      if (!Array.isArray(item.content) || item.content.length === 0 || item.content.length > 64) {
         throw Error('AI 消息内容无效')
       }
       for (const part of item.content) {

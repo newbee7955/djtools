@@ -73,7 +73,8 @@ function loadFrameBudget(): FrameBudget {
 }
 
 function safeName(input: string): string {
-  return (input || 'video').replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, '').slice(0, 60) || 'video'
+  // % 会被 ffmpeg 当作 image2 序列占位符解析（标题里的「100%」曾导致抽帧直接失败）
+  return (input || 'video').replace(/[\\/:*?"<>|%]/g, '_').replace(/[. ]+$/, '').slice(0, 60) || 'video'
 }
 
 function stamp(): string {
@@ -776,6 +777,17 @@ export default function App(): JSX.Element {
         })
       }
       const perSheet = framesForAi.length > 48 ? 12 : 24
+      // 宿主单条消息最多接受 64 个片段（含每张拼图的说明文字），这里把拼图数量限制在 16 张，
+      // 超出时按固定间隔均匀抽稀，磁盘仍保留全部帧
+      const MAX_SHEETS = 16
+      if (Math.ceil(framesForAi.length / perSheet) > MAX_SHEETS) {
+        const step = Math.ceil(framesForAi.length / (MAX_SHEETS * perSheet))
+        const before = framesForAi.length
+        framesForAi = framesForAi.filter((_, index) => index % step === 0)
+        patch(item.key, {
+          detail: `拼图超过 ${MAX_SHEETS} 张，按每 ${step} 帧取 1 帧发送（磁盘保留全部 ${selectedFrames.length} 帧，本次发送 ${framesForAi.length} 帧）`
+        })
+      }
       const sheets = await buildSheets(framesForAi.map((frame) => frame.dataUrl), perSheet)
 
       // 拼图先落盘，用户在发送前确认页能看到真实文件再决定是否发给 AI
@@ -880,7 +892,29 @@ export default function App(): JSX.Element {
         }
       })
       try {
-        await sdk.ai!.chatStream!({ requestId, messages })
+        try {
+          await sdk.ai!.chatStream!({ requestId, messages })
+        } catch (err) {
+          // 兼容旧宿主：1.6.1 及以前单条消息最多 12 个片段，16 张拼图（33 个片段）会被直接拒绝。
+          // 自动退回 5 张均匀抽稀的拼图重试，避免用户必须升级宿主才能生成报告。
+          if (sheets.length > 5 && /AI 消息内容无效/.test((err as Error).message)) {
+            const step = Math.ceil(sheets.length / 5)
+            const retrySheets = sheets.filter((_, index) => index % step === 0).slice(0, 5)
+            const retryUser = prompts.user.replace(
+              /分镜拼图数量：\d+ 张/,
+              `分镜拼图数量：${retrySheets.length} 张`
+            )
+            reportRef.current = ''
+            setReport('')
+            patch(item.key, { detail: `宿主限制，改用 ${retrySheets.length} 张拼图重试` })
+            await sdk.ai!.chatStream!({
+              requestId,
+              messages: buildMessages(prompts.system, retryUser, retrySheets)
+            })
+          } else {
+            throw err
+          }
+        }
       } catch (err) {
         if (/配置|视觉模型|AI 服务|大模型/.test((err as Error).message)) setAiGuide(true)
         throw err

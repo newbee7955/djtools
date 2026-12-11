@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.6.1/djtools-Setup-1.6.1.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.6.2/djtools-Setup-1.6.2.exe"
   ],
   "productName": "豆角工具箱",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "releaseDate": "2026-12-11",
-  "changelog": "1. Markdown 编辑器纯预览改用 Vditor 渲染管线：支持表格内 HTML 标签、LaTeX 公式、Mermaid、代码高亮，修复亮色主题下加粗文字和标题发白不可见的问题。\n2. 知识库 Confluence 连接器兼容旧条目：缺少 source.remote 的历史文档按 pageId 与版本匹配，同步计划不再把所有文档误判为新增；同步时原地更新并回填元数据，避免重复收录。\n3. AI 视频分析插件升级至 1.4.4：新增快速帧打分模式，完整模式复用近重复帧结果，进度显示预计剩余时间与跳过帧数。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.6.1/djtools-Setup-1.6.1.exe",
-  "size": 208800460,
-  "sha256": "b7cb988855435ae2a3a837b8ffe50a21c0ef545faddd2586b84b00eb8ba3d04d",
-  "signature": "rZm9xffFd+QLkP2tU3sRCeF1vMS1Tn09TW+p93p7MQeFpuMmBQ6Ux4ssJ+dIQ6JV4PvBExvFaBbaqiAZYxzIAw=="
+  "changelog": "1. 修复更新、权限、导入导出等宿主弹窗被插件视图遮挡的问题：弹窗打开时自动收起插件视图，关闭后恢复，侧边栏与弹窗按钮不再被全屏遮罩拦住。\n2. 修复视频标题含「%」时 ffmpeg 抽帧失败（目录名被当成图片序列占位符）；修复 AI 视频分析帧数较多时生成报告报「AI 消息内容无效」。\n3. AI 视频分析插件升级至 1.4.7：拼图超过 16 张时等间隔抽稀发送，磁盘保留全部帧；旧版宿主自动降级为 5 张拼图重试；单条消息片段上限放宽到 64。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.6.2/djtools-Setup-1.6.2.exe",
+  "size": 208800873,
+  "sha256": "b8b4dd99bc5ec774780397b40d797e7a6f48bd1394efc02051e846bbab415a74",
+  "signature": "WI3txjQ457XA8YS16V+2MyLze/mSAw4Gpb6vmObyK9S2R77OhnXH6jCYugvNTnN+4/12cK0skYdD3TBT3suVDQ=="
 }

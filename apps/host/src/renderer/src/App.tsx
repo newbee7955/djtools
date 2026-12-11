@@ -686,14 +686,34 @@ export default function App(): JSX.Element {
     }
   }, [])
 
+  // 宿主弹窗（更新/权限/导入导出）渲染在渲染进程里，而插件的 WebContentsView 是原生子视图，
+  // 永远盖在渲染进程之上：不收起插件视图的话，弹窗卡片会被插件挡住，只剩全屏遮罩拦截侧边栏点击。
+  const hostModalOpen = Boolean(permissionModal || showUpdateModal || showExportModal || showImportModal)
+  const hostModalOpenRef = useRef(hostModalOpen)
+  hostModalOpenRef.current = hostModalOpen
+  const modalSuspendedPluginRef = useRef(false)
+
   // 监听 Tab 切换挂载/隐藏沙箱插件
   useEffect(() => {
     if (activeTab !== 'market' && activeTab !== 'settings') {
-      window.hostAPI?.showPlugin(activeTab)
+      // 弹窗期间保持收起，等弹窗关闭后由下方 effect 统一恢复
+      if (!hostModalOpenRef.current) window.hostAPI?.showPlugin(activeTab)
     } else {
       window.hostAPI?.hidePlugin()
     }
   }, [activeTab])
+
+  // 弹窗打开时临时收起插件视图，关闭后恢复（插件 webContents 保留，状态不丢）
+  useEffect(() => {
+    const isPluginTab = activeTab !== 'market' && activeTab !== 'settings'
+    if (hostModalOpen && isPluginTab) {
+      modalSuspendedPluginRef.current = true
+      window.hostAPI?.hidePlugin()
+    } else if (!hostModalOpen && modalSuspendedPluginRef.current) {
+      modalSuspendedPluginRef.current = false
+      if (isPluginTab) window.hostAPI?.showPlugin(activeTab)
+    }
+  }, [hostModalOpen, activeTab])
 
   // 监听来自主进程的外壳导航指令 (例如全局截图后自动激活图片编辑插件)
   useEffect(() => {

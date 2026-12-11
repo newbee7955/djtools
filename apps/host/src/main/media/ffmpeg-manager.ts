@@ -28,6 +28,15 @@ import { buildFFmpegExecutableCandidates } from './ffmpeg-paths'
 
 const execAsync = promisify(exec)
 
+/**
+ * ffmpeg 的 image2 序列会把输出路径里所有 % 当占位符解析，
+ * 目录名带「100%」时 pattern 解析失败，会退化成写同一个文件并报
+ * "Cannot write more than one file with the same name"。目录部分需要转义成 %%。
+ */
+function escapePatternDir(dir: string): string {
+  return dir.replace(/%/g, '%%')
+}
+
 export interface FFmpegStatus {
   installed: boolean
   version?: string
@@ -869,7 +878,7 @@ export class FFmpegManager {
           '-vf', `fps=${fps.toFixed(6)},scale=${width}:-2`,
           '-q:v', '3',
           '-frames:v', String(budget),
-          join(outDir, 'raw_%04d.jpg')
+          join(escapePatternDir(outDir), 'raw_%04d.jpg')
         ],
         taskId,
         effectiveSpan,
@@ -913,7 +922,7 @@ export class FFmpegManager {
         '-fps_mode', 'vfr',
         '-q:v', '3',
         '-frames:v', String(candidateCap),
-        join(outDir, 'raw_%04d.jpg')
+        join(escapePatternDir(outDir), 'raw_%04d.jpg')
       )
       // 允许部分失败：源文件个别帧损坏时已写出的帧仍可抢救（见 collect）
       stderr = await this.runFFmpeg(status.path, args, taskId, span || duration, onProgress, { allowFailure: true })
