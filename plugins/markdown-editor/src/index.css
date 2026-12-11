@@ -158,10 +158,21 @@ button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]) *,
    亮色模式：body 的 color:!important 会级联覆盖所有
    text-* 类，需要单独声明保留有色文字（按钮、标签等）。
    ───────────────────────────────────────────────────── */
-/* 深色背景按钮上的白色文字 */
+/* 深色背景按钮/提示条上的白色文字 */
 [data-theme="light"] button.text-white,
-[data-theme="light"] .text-white:not(input) {
+[data-theme="light"] button .text-white,
+[data-theme="light"] .bg-indigo-600.text-white,
+[data-theme="light"] .bg-indigo-600 .text-white {
   color: #ffffff !important;
+}
+/* 亮色背景上的标题/正文不应被 text-white 染成白色 */
+[data-theme="light"] h1.text-white,
+[data-theme="light"] h2.text-white,
+[data-theme="light"] h3.text-white,
+[data-theme="light"] h4.text-white,
+[data-theme="light"] h5.text-white,
+[data-theme="light"] h6.text-white {
+  color: #0f172a !important;
 }
 /* 各种强调色标签 */
 [data-theme="light"] .text-emerald-400,
@@ -381,4 +392,36 @@ button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]) *,
 
 [data-theme="light"] .context-menu-box .context-menu-divider {
   border-color: #e2e8f0 !important;
+}
+
+/* ==========================================================================
+   纯预览模式（Vditor.preview 渲染）排版微调
+   ========================================================================== */
+.md-preview-content.vditor-reset {
+  padding: 0 !important;
+  max-width: none !important;
+  background-color: transparent !important;
+  font-size: 14px;
+}
+
+.md-preview-content.vditor-reset table {
+  width: 100% !important;
+  font-size: 13px;
+}
+
+.md-preview-content.vditor-reset table td,
+.md-preview-content.vditor-reset table th {
+  white-space: normal;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.md-preview-content.vditor-reset .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}
+
+.md-preview-content.vditor-reset img {
+  max-width: 100%;
 }

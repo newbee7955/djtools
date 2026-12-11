@@ -1,10 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { getSDK, WorkspaceFileItem, PluginIntent } from '@doujiao/plugin-sdk'
 import Vditor from 'vditor'
-import { renderMarkdown, renderMermaidBlocks } from './lib/markdown'
 import { VersionHistoryDrawer } from './components/VersionHistoryDrawer'
 
 type WorkspaceScope = 'markdown-editor' | 'knowledge-base'
+
+function checkIsLight(): boolean {
+  return (
+    document.documentElement.getAttribute('data-theme') === 'light' ||
+    document.body.getAttribute('data-theme') === 'light' ||
+    (!document.documentElement.getAttribute('data-theme') && window.matchMedia('(prefers-color-scheme: light)').matches)
+  )
+}
 
 interface MarkdownDoc {
   id: string
@@ -75,6 +82,7 @@ export default function App(): JSX.Element {
     } catch {}
     return 'ir'
   })
+  const [contentTheme, setContentTheme] = useState<'light' | 'dark'>(() => (checkIsLight() ? 'light' : 'dark'))
   const [isVditorReady, setIsVditorReady] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [toast, setToast] = useState<string | null>(null)
@@ -112,6 +120,9 @@ export default function App(): JSX.Element {
 
   const vditorContainerRef = useRef<HTMLDivElement>(null)
   const previewContainerRef = useRef<HTMLDivElement>(null)
+  const previewContentRef = useRef<HTMLDivElement>(null)
+  const previewRenderSeqRef = useRef(0)
+  const previewQueueRef = useRef<Promise<void>>(Promise.resolve())
   const vditorRef = useRef<Vditor | null>(null)
   const isVditorReadyRef = useRef<boolean>(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -127,12 +138,49 @@ export default function App(): JSX.Element {
   const activeDocRef = useRef(activeDoc)
   activeDocRef.current = activeDoc
 
-  // 纯预览模式渲染后把 Mermaid 占位节点替换为 SVG 图（本地脚本离线可用）
+  // 纯预览：复用 Vditor 官方渲染管线（Lute + KaTeX + hljs），与编辑器保持一致。
+  // 支持表格单元格内的 HTML 标签（如 <br>）、数学公式、Mermaid、脚注等完整语法。
   useEffect(() => {
-    if (viewMode === 'preview') {
-      void renderMermaidBlocks(previewContainerRef.current)
+    if (viewMode !== 'preview') return
+    const el = previewContentRef.current
+    if (!el) return
+    const seq = ++previewRenderSeqRef.current
+    const content = activeDoc?.content ?? ''
+
+    const run = async () => {
+      // 内容已在排队期间被更新，直接跳过，避免旧结果覆盖新内容
+      if (seq !== previewRenderSeqRef.current) return
+      try {
+        await Vditor.preview(el, content, {
+          cdn: './vditor',
+          mode: contentTheme,
+          theme: { current: contentTheme },
+          hljs: { style: contentTheme === 'light' ? 'github' : 'atom-one-dark' },
+          math: { engine: 'KaTeX', inlineDigit: true },
+          markdown: {
+            sanitize: true,
+            footnotes: true,
+            mathBlockPreview: true,
+            // 开启 mark 语法后，含多个等号的加粗文本（如 TP=2×DP=2）也能被正确解析
+            mark: true
+          },
+          anchor: 0
+        })
+        if (seq === previewRenderSeqRef.current) {
+          flushPendingHeading()
+        }
+      } catch (err) {
+        console.warn('[MarkdownEditor] 纯预览渲染失败:', err)
+      }
     }
-  }, [viewMode, activeDoc?.content])
+
+    previewQueueRef.current = previewQueueRef.current.then(run, run)
+    return () => {
+      if (previewRenderSeqRef.current === seq) {
+        previewRenderSeqRef.current += 1
+      }
+    }
+  }, [viewMode, activeDoc?.content, contentTheme])
 
   const diskKey = (scope: WorkspaceScope, fileName: string) => `${scope}:${fileName}`
 
@@ -684,14 +732,6 @@ export default function App(): JSX.Element {
     )
   }
 
-  const checkIsLight = () => {
-    return (
-      document.documentElement.getAttribute('data-theme') === 'light' ||
-      document.body.getAttribute('data-theme') === 'light' ||
-      (!document.documentElement.getAttribute('data-theme') && window.matchMedia('(prefers-color-scheme: light)').matches)
-    )
-  }
-
   // 初始化与模式切换时构建 Vditor 实例
   useEffect(() => {
     if (!vditorContainerRef.current) return
@@ -718,7 +758,12 @@ export default function App(): JSX.Element {
           style: isLight ? 'github' : 'atom-one-dark'
         },
         math: {
-          engine: 'KaTeX'
+          engine: 'KaTeX',
+          inlineDigit: true
+        },
+        markdown: {
+          // 与纯预览保持一致；同时修复含多个等号的加粗文本解析
+          mark: true
         }
       },
       counter: {
@@ -805,10 +850,11 @@ export default function App(): JSX.Element {
     }
   }, [activeDocId, activeScope, viewMode])
 
-  // 监听系统主题变化实时同步 Vditor 主题
+  // 监听系统主题变化实时同步 Vditor 主题与纯预览主题
   useEffect(() => {
     const syncTheme = () => {
       const isLight = checkIsLight()
+      setContentTheme(isLight ? 'light' : 'dark')
       if (vditorRef.current) {
         vditorRef.current.setTheme(
           isLight ? 'classic' : 'dark',
@@ -1807,10 +1853,10 @@ export default function App(): JSX.Element {
               {/* 纯预览模式 */}
               {viewMode === 'preview' && (
                 <div ref={previewContainerRef} className="w-full h-full overflow-y-auto p-8 bg-slate-900/40 select-text">
-                  <div
-                    className="w-full max-w-none prose prose-invert"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(activeDoc.content) }}
-                  />
+                  {!activeDoc.content.trim() && (
+                    <p className="text-xs italic text-slate-500">空文档，请切换到编辑模式开始输入...</p>
+                  )}
+                  <div ref={previewContentRef} className="md-preview-content w-full max-w-none" />
                 </div>
               )}
             </div>
