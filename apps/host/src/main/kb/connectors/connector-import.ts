@@ -61,6 +61,8 @@ export interface RemoteImportDeps {
   now?: () => string
   forceOverwriteRaw?: boolean
   entryTypes?: KbEntryTypeConfig[]
+  /** Pre-resolved local entry (used for legacy connector entries that lack source.remote). */
+  existing?: ExistingRemoteEntry
 }
 
 export type RemoteImportAction = 'created' | 'updated' | 'unchanged' | 'conflict'
@@ -152,6 +154,93 @@ export async function scanRemoteEntries(rootDir: string, connectorId?: string): 
     const entry = await readEntryAt(rootDir, absFile, relPath)
     if (!entry?.frontMatter.source.remote) return
     if (connectorId && entry.frontMatter.source.remote.connectorId !== connectorId) return
+    results.push(entry)
+  })
+  return results
+}
+
+export interface LegacyRemoteScanOptions {
+  connectorId: string
+  provider: KbConnectorProvider
+  baseUrl: string
+}
+
+function parseHttpUrl(value: string | undefined): URL | null {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+  } catch {
+    return null
+  }
+}
+
+/** Extract the remote external id/key from a legacy source URL (Confluence pageId / Jira issue key). */
+function remoteRefFromUrl(
+  provider: KbConnectorProvider,
+  rawUrl: string | undefined
+): { externalId: string; externalKey?: string } | null {
+  const url = parseHttpUrl(rawUrl)
+  if (!url) return null
+  if (provider === 'confluence') {
+    const pageId = url.searchParams.get('pageId')?.trim()
+    if (pageId && /^\d+$/.test(pageId)) return { externalId: pageId }
+    const match = url.pathname.match(/\/pages\/(\d+)(?:\/|$)/)
+    return match ? { externalId: match[1] } : null
+  }
+  const match = url.pathname.match(/\/browse\/([^/?#]+)/i)
+  if (!match) return null
+  const key = decodeURIComponent(match[1]).trim()
+  return key ? { externalId: key, externalKey: key } : null
+}
+
+function confluenceVersionFromBody(raw: string): string | undefined {
+  // The connector draft starts the raw section with "> 空间：… · 版本 N".
+  const crumb = raw.split(/\r?\n/, 1)[0] ?? ''
+  const match = crumb.match(/版本\s*[:：]?\s*(\d+)/)
+  return match?.[1]
+}
+
+function jiraUpdatedAtFromBody(raw: string): string | undefined {
+  const match = raw.match(/更新\s*[:：]\s*([^\s|]+)/)
+  return match?.[1]
+}
+
+/**
+ * Entries imported by older connector versions may only have `source.type/name/path`
+ * and no `source.remote` block. Synthesize the remote reference from the page URL and
+ * raw-section metadata so sync plans can match them instead of treating them as new.
+ * The returned entries are in-memory only; callers may persist the block when updating.
+ */
+export async function scanLegacyRemoteEntries(
+  rootDir: string,
+  options: LegacyRemoteScanOptions
+): Promise<ExistingRemoteEntry[]> {
+  const baseUrl = parseHttpUrl(options.baseUrl)
+  if (!baseUrl) return []
+  const results: ExistingRemoteEntry[] = []
+  await walkEntryFiles(rootDir, async (absFile, relPath) => {
+    const entry = await readEntryAt(rootDir, absFile, relPath)
+    if (!entry) return
+    const source = entry.frontMatter.source
+    if (source.remote || source.type !== options.provider) return
+    const sourceUrl = parseHttpUrl(source.path)
+    if (!sourceUrl || sourceUrl.origin !== baseUrl.origin) return
+    const ref = remoteRefFromUrl(options.provider, source.path)
+    if (!ref) return
+    const raw = extractRawSectionText(entry.body)
+    const version = options.provider === 'confluence' ? confluenceVersionFromBody(raw) : undefined
+    const updatedAt = options.provider === 'jira' ? jiraUpdatedAtFromBody(raw) : undefined
+    source.remote = {
+      connectorId: options.connectorId,
+      provider: options.provider,
+      externalId: ref.externalId,
+      ...(ref.externalKey ? { externalKey: ref.externalKey } : {}),
+      ...(version ? { version } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(source.path ? { url: source.path } : {}),
+      ...(raw ? { rawSha256: sha256Hex(normalizeForHash(raw)) } : {})
+    }
     results.push(entry)
   })
   return results
@@ -266,7 +355,8 @@ export async function importRemoteEntry(
   deps: RemoteImportDeps
 ): Promise<RemoteImportResult> {
   const now = deps.now?.() ?? new Date().toISOString()
-  const existing = await findExistingRemoteEntry(rootDir, draft.connectorId, draft.externalId)
+  const existing =
+    deps.existing ?? (await findExistingRemoteEntry(rootDir, draft.connectorId, draft.externalId))
   const entryDirRel = existing ? path.posix.dirname(existing.relativePath) : entryDirRelForDraft(draft)
 
   const assetMap = await archiveImages(rootDir, draft.images ?? [], deps.maxAttachmentBytes, now)

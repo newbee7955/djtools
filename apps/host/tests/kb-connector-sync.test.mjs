@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { initKbDirectory } from '../src/main/kb/kb-config.ts'
@@ -273,6 +273,79 @@ test('confluence page-subtree scope syncs only the root page and descendants', a
     assert.match(child.body, /子页面改/)
   } finally {
     remote.subtreePages['101'] = { id: '101', title: '子页面', version: 1, when: '2026-12-01T03:00:00.000Z', storage: '<p>子页面</p>' }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildSyncPlan recognizes legacy connector entries without source.remote and updates in place', async () => {
+  const { dir, root, svc, confId, subtreeId } = await setup()
+  const legacyRel = '工作/Confluence/DEV/2026-12-01-部署手册.md'
+  try {
+    mkdirSync(join(root, '工作/Confluence/DEV'), { recursive: true })
+    writeFileSync(
+      join(root, legacyRel),
+      `---
+title: 部署手册
+space: 工作
+category: Confluence/DEV
+type: reference
+tags: []
+privacy: private
+status: active
+supersedes: []
+supersededBy: null
+related: []
+source:
+  type: confluence
+  name: 部署手册
+  path: http://confluence.internal/pages/viewpage.action?pageId=42
+  sha256: legacy-source-sha
+  size: 128
+capturedAt: '2026-12-01T02:00:00.000Z'
+updatedAt: '2026-12-01T02:00:00.000Z'
+ai:
+  status: skipped
+contentHash: legacy-content-hash
+---
+
+## 原文
+> 空间：研发空间 · 版本 1
+
+正文一旧版
+`,
+      'utf8'
+    )
+
+    // Legacy entry has no source.remote: plan must still match it by page URL and version.
+    const plan = await svc.buildSyncPlan(confId)
+    const item42 = plan.items.find((i) => i.externalId === '42')
+    assert.equal(item42?.action, 'unchanged', JSON.stringify(item42))
+    assert.equal(item42?.existingPath, legacyRel)
+
+    // Another connector on the same host must not treat page 42 as its own missing entry.
+    const subtreePlan = await svc.buildSyncPlan(subtreeId)
+    assert.equal(subtreePlan.items.some((i) => i.externalId === '42'), false)
+
+    // Remote update pulls the legacy entry in place (no duplicate) and backfills source.remote.
+    remote.pages['42'].version = 2
+    remote.pages['42'].storage = '<p>正文一更新</p>'
+    remote.pages['42'].when = '2026-12-04T02:00:00.000Z'
+    const plan2 = await svc.buildSyncPlan(confId)
+    assert.equal(plan2.items.find((i) => i.externalId === '42')?.action, 'update')
+    const exec = await svc.syncConnector(confId, {
+      full: true,
+      onlyExternalIds: ['42'],
+      markMissingExternalIds: []
+    })
+    assert.equal(exec.updated, 1, JSON.stringify(exec))
+    const entries = await scanRemoteEntries(root, confId)
+    const matched = entries.filter((e) => e.frontMatter.source.remote.externalId === '42')
+    assert.equal(matched.length, 1)
+    assert.equal(matched[0].relativePath, legacyRel)
+    assert.equal(matched[0].frontMatter.source.remote.version, '2')
+    assert.match(readFileSync(join(root, legacyRel), 'utf8'), /正文一更新/)
+  } finally {
+    remote.pages['42'] = { id: '42', title: '部署手册', version: 1, when: '2026-12-01T02:00:00.000Z', storage: '<p>正文一</p><p><ac:image><ri:attachment ri:filename="a.png" /></ac:image></p>' }
     rmSync(dir, { recursive: true, force: true })
   }
 })

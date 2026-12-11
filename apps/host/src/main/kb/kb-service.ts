@@ -120,7 +120,12 @@ import { KbConfluenceClient } from './connectors/confluence/client.ts'
 import { KbJiraClient } from './connectors/jira/client.ts'
 import { buildConfluenceCql, buildJiraJql } from './connectors/queries.ts'
 import { parseConfluenceRef, parseJiraRef } from './connectors/url-forms.ts'
-import { importRemoteEntry, scanRemoteEntries } from './connectors/connector-import.ts'
+import {
+  importRemoteEntry,
+  scanLegacyRemoteEntries,
+  scanRemoteEntries,
+  type ExistingRemoteEntry
+} from './connectors/connector-import.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_DATA_URL_LENGTH = 48 * 1024 * 1024
@@ -1950,9 +1955,19 @@ export class KbService {
     const config = this.requireConnectorConfig(connectorId)
     const rootDir = this.configStore.getConfig().rootDir
     const localMap = new Map<string, string>()
-    for (const entry of await scanRemoteEntries(rootDir, connectorId)) {
-      const extId = entry.frontMatter.source.remote?.externalId
-      if (extId && !localMap.has(extId)) localMap.set(extId, entry.relativePath)
+    const addLocal = (entry: ExistingRemoteEntry) => {
+      const remote = entry.frontMatter.source.remote
+      for (const key of [remote?.externalId, remote?.externalKey]) {
+        if (key && !localMap.has(key)) localMap.set(key, entry.relativePath)
+      }
+    }
+    for (const entry of await scanRemoteEntries(rootDir, connectorId)) addLocal(entry)
+    for (const entry of await scanLegacyRemoteEntries(rootDir, {
+      connectorId,
+      provider: config.provider,
+      baseUrl: config.baseUrl
+    })) {
+      addLocal(entry)
     }
     const http = this.buildConnectorHttp(config, this.connectorStore.getSecret(connectorId))
     const items: KbConnectorPreviewResult['items'] = []
@@ -2049,12 +2064,25 @@ export class KbService {
       errors: []
     }
     const unique = [...new Set((externalIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+    const legacyByKey = new Map<string, ExistingRemoteEntry>()
+    for (const entry of await scanLegacyRemoteEntries(rootDir, {
+      connectorId,
+      provider: config.provider,
+      baseUrl: config.baseUrl
+    })) {
+      const remote = entry.frontMatter.source.remote
+      if (!remote) continue
+      if (!legacyByKey.has(remote.externalId)) legacyByKey.set(remote.externalId, entry)
+      if (remote.externalKey && !legacyByKey.has(remote.externalKey)) legacyByKey.set(remote.externalKey, entry)
+    }
     for (const externalId of unique) {
       try {
         const draft = await this.connectorSync.buildDraftForExternalId(config, externalId)
+        const existing = legacyByKey.get(externalId)
         const result = await importRemoteEntry(rootDir, draft, {
           maxAttachmentBytes: kbCfg.maxAttachmentBytes,
-          entryTypes: kbCfg.entryTypes
+          entryTypes: kbCfg.entryTypes,
+          ...(existing ? { existing } : {})
         })
         if (result.action === 'created') summary.created += 1
         else if (result.action === 'updated') summary.updated += 1
@@ -2101,10 +2129,21 @@ export class KbService {
       externalId = ref.kind === 'issueKey' ? ref.issueKey : ref.issueId
     }
 
+    const legacyExisting = (
+      await scanLegacyRemoteEntries(rootDir, {
+        connectorId,
+        provider: config.provider,
+        baseUrl: config.baseUrl
+      })
+    ).find((entry) => {
+      const remote = entry.frontMatter.source.remote
+      return remote?.externalId === externalId || remote?.externalKey === externalId
+    })
     const draft = await this.connectorSync.buildDraftForExternalId(config, externalId)
     const result = await importRemoteEntry(rootDir, draft, {
       maxAttachmentBytes: kbCfg.maxAttachmentBytes,
-      entryTypes: kbCfg.entryTypes
+      entryTypes: kbCfg.entryTypes,
+      ...(legacyExisting ? { existing: legacyExisting } : {})
     })
     if (result.action === 'conflict') {
       throw new Error('该文档已收录且原文节被手动修改过，已跳过导入')

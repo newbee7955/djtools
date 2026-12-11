@@ -26,6 +26,7 @@ import { buildConfluenceCql, buildJiraJql } from './queries.ts'
 import {
   importRemoteEntry,
   remoteImagePlaceholder,
+  scanLegacyRemoteEntries,
   scanRemoteEntries,
   type ExistingRemoteEntry,
   type RemoteEntryDraft,
@@ -273,17 +274,24 @@ export class KbConnectorSyncService {
     }
   }
 
-  private async markDeleted(rootDir: string, entry: ExistingRemoteEntry): Promise<void> {
+  private async markDeleted(
+    rootDir: string,
+    entry: ExistingRemoteEntry,
+    remoteOverride?: ExistingRemoteEntry['frontMatter']['source']['remote']
+  ): Promise<void> {
     const nowIso = this.deps.isoNow()
-    await updateEntryFrontMatterAtomic(rootDir, entry.relativePath, (fm) => ({
-      frontMatter: {
-        ...fm,
-        source: {
-          ...fm.source,
-          remote: fm.source.remote ? { ...fm.source.remote, deletedAt: nowIso } : fm.source.remote
+    await updateEntryFrontMatterAtomic(rootDir, entry.relativePath, (fm) => {
+      const remote = fm.source.remote ?? remoteOverride
+      return {
+        frontMatter: {
+          ...fm,
+          source: {
+            ...fm.source,
+            remote: remote ? { ...remote, deletedAt: nowIso } : remote
+          }
         }
       }
-    }))
+    })
     await this.notifyEntryUpdated(entry.relativePath)
   }
 
@@ -299,6 +307,30 @@ export class KbConnectorSyncService {
       if (extId && !map.has(extId)) map.set(extId, entry)
     }
     return map
+  }
+
+  /**
+   * Current connector entries plus legacy entries that predate `source.remote`.
+   * Legacy entries are matched in-memory by page URL so sync plans classify them
+   * as unchanged/update instead of create. Only matched candidates are consulted,
+   * so missing-entry scans must keep using `remoteMap` alone.
+   */
+  private async localEntryMaps(
+    rootDir: string,
+    config: KbConnectorConfig
+  ): Promise<{ remoteMap: Map<string, ExistingRemoteEntry>; legacyMap: Map<string, ExistingRemoteEntry> }> {
+    const [remote, legacy] = await Promise.all([
+      scanRemoteEntries(rootDir, config.id),
+      scanLegacyRemoteEntries(rootDir, {
+        connectorId: config.id,
+        provider: config.provider,
+        baseUrl: config.baseUrl
+      })
+    ])
+    return {
+      remoteMap: this.latestByExternalId(remote),
+      legacyMap: this.latestByExternalId(legacy)
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -468,7 +500,7 @@ export class KbConnectorSyncService {
     options: { full: boolean; signal?: AbortSignal; onlyExternalIds?: string[]; markMissingIds?: string[] }
   ): Promise<{ cursorMax?: string; reconciled: boolean }> {
     const client = new KbConfluenceClient(http, config.baseUrl)
-    const localMap = this.latestByExternalId(await scanRemoteEntries(rootDir, config.id))
+    const { remoteMap, legacyMap } = await this.localEntryMaps(rootDir, config)
 
     this.emitProgress({
       connectorId: config.id,
@@ -547,7 +579,7 @@ export class KbConnectorSyncService {
       if (options.signal?.aborted) throw Object.assign(new Error('同步已取消'), { name: 'AbortError' })
       if (onlySet && !onlySet.has(candidate.externalId)) continue
       processed += 1
-      const local = localMap.get(candidate.externalId)
+      const local = remoteMap.get(candidate.externalId) ?? legacyMap.get(candidate.externalId)
       const localRemote = local?.frontMatter.source.remote
       const alreadySynced =
         local &&
@@ -577,7 +609,7 @@ export class KbConnectorSyncService {
         page = await client.getPage(candidate.externalId)
       } catch (err) {
         if (err instanceof ConnectorNotFoundError && local) {
-          await this.markDeleted(rootDir, local).catch(() => {})
+          await this.markDeleted(rootDir, local, localRemote).catch(() => {})
           summary.missing += 1
           continue
         }
@@ -585,7 +617,10 @@ export class KbConnectorSyncService {
       }
 
       const draft = await this.buildConfluenceDraft(config, client, http, page, options.signal)
-      const result = await importRemoteEntry(rootDir, draft, this.importDeps())
+      const result = await importRemoteEntry(rootDir, draft, {
+        ...this.importDeps(),
+        ...(local ? { existing: local } : {})
+      })
       this.tally(result, summary, candidate.externalId)
       if (result.action === 'created' || result.action === 'updated') {
         await this.notifyEntryUpdated(result.relativePath)
@@ -607,18 +642,18 @@ export class KbConnectorSyncService {
 
     if (options.markMissingIds) {
       for (const externalId of options.markMissingIds) {
-        const local = localMap.get(externalId)
+        const local = remoteMap.get(externalId)
         const remote = local?.frontMatter.source.remote
         if (!local || !remote || remote.detachedAt || remote.deletedAt) continue
-        await this.markDeleted(rootDir, local).catch(() => {})
+        await this.markDeleted(rootDir, local, remote).catch(() => {})
         summary.missing += 1
       }
     } else if (options.full) {
-      for (const [externalId, local] of localMap) {
+      for (const [externalId, local] of remoteMap) {
         const remote = local.frontMatter.source.remote
         if (!remote || remote.detachedAt || remote.deletedAt) continue
         if (!seenIds.has(externalId)) {
-          await this.markDeleted(rootDir, local).catch(() => {})
+          await this.markDeleted(rootDir, local, remote).catch(() => {})
           summary.missing += 1
         }
       }
@@ -636,7 +671,7 @@ export class KbConnectorSyncService {
     options: { full: boolean; signal?: AbortSignal; onlyExternalIds?: string[]; markMissingIds?: string[] }
   ): Promise<{ cursorMax?: string; reconciled: boolean }> {
     const client = new KbJiraClient(http, config.baseUrl)
-    const localMap = this.latestByExternalId(await scanRemoteEntries(rootDir, config.id))
+    const { remoteMap, legacyMap } = await this.localEntryMaps(rootDir, config)
 
     this.emitProgress({
       connectorId: config.id,
@@ -687,7 +722,7 @@ export class KbConnectorSyncService {
       if (options.signal?.aborted) throw Object.assign(new Error('同步已取消'), { name: 'AbortError' })
       if (onlySet && !onlySet.has(issue.externalId)) continue
       processed += 1
-      const local = localMap.get(issue.externalId)
+      const local = remoteMap.get(issue.externalId) ?? legacyMap.get(issue.issueKey)
       const localRemote = local?.frontMatter.source.remote
       const alreadySynced =
         local &&
@@ -716,7 +751,10 @@ export class KbConnectorSyncService {
         ? await this.fetchAllComments(client, issue, options.signal)
         : []
       const draft = await this.buildJiraDraft(config, http, issue, comments, options.signal)
-      const result = await importRemoteEntry(rootDir, draft, this.importDeps())
+      const result = await importRemoteEntry(rootDir, draft, {
+        ...this.importDeps(),
+        ...(local ? { existing: local } : {})
+      })
       this.tally(result, summary, issue.externalId)
       if (result.action === 'created' || result.action === 'updated') {
         await this.notifyEntryUpdated(result.relativePath)
@@ -738,18 +776,18 @@ export class KbConnectorSyncService {
 
     if (options.markMissingIds) {
       for (const externalId of options.markMissingIds) {
-        const local = localMap.get(externalId)
+        const local = remoteMap.get(externalId)
         const remote = local?.frontMatter.source.remote
         if (!local || !remote || remote.detachedAt || remote.deletedAt) continue
-        await this.markDeleted(rootDir, local).catch(() => {})
+        await this.markDeleted(rootDir, local, remote).catch(() => {})
         summary.missing += 1
       }
     } else if (options.full) {
-      for (const [externalId, local] of localMap) {
+      for (const [externalId, local] of remoteMap) {
         const remote = local.frontMatter.source.remote
         if (!remote || remote.detachedAt || remote.deletedAt) continue
         if (!seenIds.has(externalId)) {
-          await this.markDeleted(rootDir, local).catch(() => {})
+          await this.markDeleted(rootDir, local, remote).catch(() => {})
           summary.missing += 1
         }
       }
@@ -1042,7 +1080,7 @@ export class KbConnectorSyncService {
       throw new Error('连接器未配置凭据，请先填写 PAT 或密码')
     }
     const http = this.httpFor(config)
-    const localMap = this.latestByExternalId(await scanRemoteEntries(rootDir, connectorId))
+    const { remoteMap, legacyMap } = await this.localEntryMaps(rootDir, config)
     const items: KbConnectorPlanItem[] = []
     const seen = new Set<string>()
     let truncated = false
@@ -1079,7 +1117,7 @@ export class KbConnectorSyncService {
         if (candidates.length >= maxItems) truncated = subtree.length >= maxItems
       }
       for (const candidate of candidates.slice(0, maxItems)) {
-        const local = localMap.get(candidate.externalId)
+        const local = remoteMap.get(candidate.externalId) ?? legacyMap.get(candidate.externalId)
         const remote = local?.frontMatter.source.remote
         const action: KbConnectorPlanItem['action'] = !local
           ? 'create'
@@ -1121,7 +1159,7 @@ export class KbConnectorSyncService {
         }
       }
       for (const issue of candidates.slice(0, maxItems)) {
-        const local = localMap.get(issue.externalId)
+        const local = remoteMap.get(issue.externalId) ?? legacyMap.get(issue.issueKey)
         const remote = local?.frontMatter.source.remote
         const action: KbConnectorPlanItem['action'] = !local
           ? 'create'
@@ -1140,7 +1178,7 @@ export class KbConnectorSyncService {
       }
     }
 
-    for (const [externalId, local] of localMap) {
+    for (const [externalId, local] of remoteMap) {
       const remote = local.frontMatter.source.remote
       if (!remote || remote.detachedAt || remote.deletedAt) continue
       if (!seen.has(externalId)) {
