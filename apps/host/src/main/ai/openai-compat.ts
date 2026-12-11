@@ -151,7 +151,7 @@ function isOpenCodeGo(config: AiEndpointConfig): boolean {
 function buildHeaders(config: AiEndpointConfig): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'User-Agent': `DJTools/${process.env.npm_package_version ?? '1.6.0'}`
+    'User-Agent': `DJTools/${process.env.npm_package_version ?? '1.6.1'}`
   }
   if (config.apiKey) {
     headers.Authorization = `Bearer ${config.apiKey}`

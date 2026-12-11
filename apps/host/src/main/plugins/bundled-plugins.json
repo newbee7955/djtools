@@ -246,12 +246,12 @@
   },
   {
     "id": "video-analyzer",
-    "version": "1.4.3",
+    "version": "1.4.4",
     "publisher": "doujiao-official",
     "name": "AI 视频分析",
     "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
     "icon": "🎞️",
-    "changelog": "内置引擎的 ONNX 模型下载改走宿主代理感知网络栈（此前绕过系统代理，仅 34KB/s）；优先官方源，失败回退镜像；选中内置引擎时提示改回自动。",
+    "changelog": "帧打分新增「快速」模式（跳过 OCR/向量，仅哈希+清晰度）；完整模式自动跳过近重复帧的重复推理；进度显示预计剩余时间与跳过数。",
     "permissions": [
       {
         "capability": "media.convert"
@@ -319,8 +319,8 @@
       "doujiao": ">=1.6.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 1718232,
-    "sha256": "f75d760034efbfc274cac36e7b65e16be295e82d87a2bd04c462b23e2ef0be2b"
+    "size": 1718526,
+    "sha256": "2567eea9fe5895cc70ca2dbc29fc55d8d5e324a94197ddcfd17ab2c4a721156c"
   },
   {
     "id": "video-downloader",
