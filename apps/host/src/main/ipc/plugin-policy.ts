@@ -1,4 +1,4 @@
-import { KB_ENTRY_TYPE_ID_RE } from '../../shared/kb.ts'
+import { KB_ENTRY_TYPE_ID_RE, KB_SOURCE_TYPES } from '../../shared/kb.ts'
 import { TRANSCRIBE_MODEL_IDS, WHISPER_LANGUAGES, WHISPER_MODELS } from '../media/whisper-model.ts'
 
 interface Frame {
@@ -486,7 +486,7 @@ function validateKbSearchFilters(filters: unknown): void {
           throw Error('筛选日期无效')
         break
       case 'sourceType':
-        if (value !== 'screenshot' && value !== 'clipboard' && value !== 'file' && value !== 'mcp')
+        if (typeof value !== 'string' || !(KB_SOURCE_TYPES as readonly string[]).includes(value))
           throw Error('筛选来源无效')
         break
       case 'privacy':

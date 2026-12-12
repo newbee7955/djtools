@@ -90,7 +90,8 @@ export const DEFAULT_KB_ENTRY_TYPES: KbEntryTypeConfig[] = [
 export type KbPrivacy = 'normal' | 'private'
 export type KbEntryStatus = 'active' | 'superseded'
 export type KbAiStatus = 'done' | 'pending' | 'skipped'
-export type KbSourceType = 'screenshot' | 'clipboard' | 'file' | 'mcp' | 'confluence' | 'jira'
+export const KB_SOURCE_TYPES = ['screenshot', 'clipboard', 'file', 'mcp', 'confluence', 'jira'] as const
+export type KbSourceType = (typeof KB_SOURCE_TYPES)[number]
 export type KbFileIngestMode = 'link' | 'copy'
 export const DEFAULT_FILE_INGEST_MODE: KbFileIngestMode = 'link'
 
