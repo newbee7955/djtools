@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "registryVersion": 145,
-  "updatedAt": "2026-12-13T07:58:42.916Z",
+  "registryVersion": 146,
+  "updatedAt": "2026-12-13T09:32:57.972Z",
   "plugins": [
     {
       "id": "markdown-editor",
@@ -1859,6 +1859,40 @@
               "size": 1718332,
               "sha256": "4856c04b69465d1089e05f02987bafd4dbab2864c0d19399f6765f45ba00018a",
               "signature": "RkX6NvRWgj226Lk6dtYQc+u8hKm6iyZVwV43LxCqGCvTFXmShqaH4EJ8SyJPo01eIejLsDKo/nUtpKTt1EoiBg=="
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ai-assistant",
+      "publisher": "doujiao-official",
+      "name": "智能助手",
+      "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
+      "icon": "🤖",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "channel": "stable",
+          "publishedAt": "2026-12-13T09:32:57.972Z",
+          "changelog": "首个正式版本：自研轻量 Agent 内核、受控 PowerShell 执行、32 个内置工具、7 个预制办公与排障场景，以及定时任务调度。",
+          "engines": {
+            "doujiao": ">=1.6.9",
+            "pluginApi": "^1.0.0"
+          },
+          "permissions": [
+            {
+              "capability": "ai.assistant"
+            }
+          ],
+          "artifacts": [
+            {
+              "platform": "any",
+              "arch": "any",
+              "url": "https://raw.githubusercontent.com/newbee7955/djtools/main/registry/releases/ai-assistant-v1.0.0.zip",
+              "size": 63952,
+              "sha256": "f16b4888022761b7320557d9c9b7dc4269396746aaae01076c0598a1d675f718",
+              "signature": "UV5/PKqJeV2zrE3/ydnV6mrAcEJ5bwgD32498MGt9SCdWqGSWCP3t77qMawGOBYUgq6c+Jb9mjtGXtm7G3meCQ=="
             }
           ]
         }

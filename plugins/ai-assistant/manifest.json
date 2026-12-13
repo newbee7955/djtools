@@ -5,9 +5,10 @@
   "name": "智能助手",
   "version": "1.0.0",
   "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
+  "changelog": "首个正式版本：自研轻量 Agent 内核、受控 PowerShell 执行、32 个内置工具、7 个预制办公与排障场景，以及定时任务调度。",
   "icon": "🤖",
   "engines": {
-    "doujiao": ">=1.6.6",
+    "doujiao": ">=1.6.9",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {

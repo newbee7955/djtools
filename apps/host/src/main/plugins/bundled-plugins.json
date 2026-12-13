@@ -1,5 +1,25 @@
 [
   {
+    "id": "ai-assistant",
+    "version": "1.0.0",
+    "publisher": "doujiao-official",
+    "name": "智能助手",
+    "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
+    "icon": "🤖",
+    "changelog": "首个正式版本：自研轻量 Agent 内核、受控 PowerShell 执行、32 个内置工具、7 个预制办公与排障场景，以及定时任务调度。",
+    "permissions": [
+      {
+        "capability": "ai.assistant"
+      }
+    ],
+    "engines": {
+      "doujiao": ">=1.6.9",
+      "pluginApi": "^1.0.0"
+    },
+    "size": 63852,
+    "sha256": "2af436ccfe406d1878bb5cd28bce5c2670a34347368e73af12f9646c5e7fe533"
+  },
+  {
     "id": "clipboard-history",
     "version": "1.2.0",
     "publisher": "doujiao-official",
