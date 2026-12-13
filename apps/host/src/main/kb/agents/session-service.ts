@@ -288,7 +288,10 @@ export class AgentSessionService {
             this.requireCurrent(ref)
             try {
               return await summarize(prompt)
-            } catch {
+            } catch (err) {
+              if (err instanceof Error && /^会话摘要模型/.test(err.message)) {
+                throw err
+              }
               throw new Error('会话摘要模型调用失败。')
             }
           })

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
 import type { KbAgentApi, KbAgentKind, KbAgentProgress, KbAgentSnapshot } from '@doujiao/plugin-sdk'
+import { mapAgentSummarizeError } from './summarize.ts'
 
 type Operations = Omit<KbAgentApi, 'chooseRoot' | 'onProgress'> & {
   root(kind: KbAgentKind, path: string | null): Promise<KbAgentSnapshot>
@@ -69,8 +70,8 @@ export class AgentClient {
       if (msg.type === 'summarize') {
         const call = new AbortController()
         this.modelCall = call
-        const reply = (answer?: string) => {
-          if (this.worker === worker) worker.postMessage({ reply: msg.id, answer })
+        const reply = (answer?: string, error?: string) => {
+          if (this.worker === worker) worker.postMessage({ reply: msg.id, answer, error })
           if (this.modelCall === call) this.modelCall = undefined
         }
         const approval = this.approved
@@ -82,7 +83,10 @@ export class AgentClient {
             return undefined
           }
           return this.options.summarize(msg.prompt, call.signal)
-        }).then(reply, () => reply())
+        }).then(
+          (answer) => reply(answer),
+          (err) => reply(undefined, mapAgentSummarizeError(err))
+        )
         return
       }
       const pending = this.pending.get(msg.id)

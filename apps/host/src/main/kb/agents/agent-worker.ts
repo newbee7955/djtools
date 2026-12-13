@@ -22,15 +22,15 @@ let initialized = false
 let busy = false
 let cancelled = false
 let modelId = 0
-let modelReply: ((answer?: string) => void) | undefined
+let modelReply: ((answer?: string, error?: string) => void) | undefined
 
 const service = new AgentSessionService(join(storageDir, 'sessions.sqlite'), {
   read: readAgentSession,
   summarize: prompt => new Promise<string>((resolve, reject) => {
     if (cancelled) return reject(Error('已停止解析'))
-    modelReply = answer => {
+    modelReply = (answer, error) => {
       modelReply = undefined
-      if (!answer || cancelled) reject(Error('AI 摘要失败或已取消，请检查模型设置'))
+      if (!answer || cancelled) reject(Error(cancelled ? '已停止解析' : error || 'AI 摘要失败或已取消，请检查模型设置'))
       else resolve(answer)
     }
     send({ type: 'summarize', id: ++modelId, prompt })
@@ -191,9 +191,9 @@ async function execute(req: AgentRequest) {
   return snapshot()
 }
 
-port.on('message', (req: AgentRequest | {reply: number; answer?: string}) => {
+port.on('message', (req: AgentRequest | { reply: number; answer?: string; error?: string }) => {
   if ('reply' in req) {
-    if (req.reply === modelId) modelReply?.(req.answer)
+    if (req.reply === modelId) modelReply?.(req.answer, req.error)
     return
   }
   const id = req.id
