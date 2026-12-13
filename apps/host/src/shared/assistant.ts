@@ -39,7 +39,7 @@ export type ScenarioId =
   | 'folder-organize'
   | 'pc-health-check'
 
-export type ArtifactKind = 'markdown' | 'xlsx' | 'clipboard' | 'notepad' | 'kb'
+export type ArtifactKind = 'markdown' | 'xlsx' | 'clipboard' | 'notepad' | 'kb' | 'file' | 'image' | 'video' | 'archive'
 
 export interface ArtifactRecord {
   id: string
@@ -122,7 +122,7 @@ export interface PendingApprovalRequest {
   summary: string
   args: Record<string, unknown>
   editableCommand?: {
-    shell: 'powershell' | 'cmd'
+    shell: 'powershell' | 'cmd' | 'python'
     command: string
     cwd: string
   }

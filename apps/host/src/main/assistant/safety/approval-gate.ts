@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/assistant.ts'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
 import { analyzeCommand, type PowerShellAstParserFn } from './command-guard.ts'
+import { analyzePythonScript, type PythonAstAnalyzerFn } from './python-guard.ts'
 
 export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000
 export const FULL_AUTO_MAX_STEPS = 20
@@ -32,6 +33,7 @@ export interface ApprovalGateContext {
   fullAutoCommandsUsed: number
   signal: AbortSignal
   astParser?: PowerShellAstParserFn
+  pythonAstAnalyzer?: PythonAstAnalyzerFn
   protectedPaths?: ProtectedPathOptions
   now?: () => number
   onPendingApproval: (request: PendingApprovalRequest) => Promise<void> | void
@@ -80,7 +82,74 @@ export function matchPreApproval(
   )
 }
 
+function formatSafeUrlHost(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl)
+    return `${u.hostname} (${rawUrl})`
+  } catch {
+    return rawUrl
+  }
+}
+
 function summarizeWriteArgs(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === 'fs_write') {
+    const lines = [
+      `操作：${String(args.action ?? '')}`,
+      `目标路径：${String(args.path ?? '')}`
+    ]
+    if (typeof args.content === 'string') {
+      const preview = args.content.length > 500 ? `${args.content.slice(0, 500)}\n...(共 ${args.content.length} 字符)` : args.content
+      lines.push(`内容预览（${args.content.length} 字符）：\n${preview}`)
+    }
+    return lines.join('\n')
+  }
+  if (toolName === 'fs_manage') {
+    const action = String(args.action ?? '')
+    const lines = [`操作：${action}`, `源路径：${String(args.sourcePath ?? '')}`]
+    if (action === 'trash') {
+      lines.push('动作说明：将目标移入系统回收站（可从回收站恢复）')
+    } else if (typeof args.destPath === 'string') {
+      lines.push(`目标路径：${args.destPath}`)
+    }
+    return lines.join('\n')
+  }
+  if (toolName === 'archive_write') {
+    const action = String(args.action ?? '')
+    const lines = [`操作：${action}`]
+    if (action === 'pack') {
+      const sources = Array.isArray(args.sourcePaths) ? args.sourcePaths.map(String) : []
+      lines.push(`输出压缩包：${String(args.outputPath ?? '')}`)
+      lines.push(`源文件 (${sources.length} 项)：${sources.slice(0, 10).join(', ')}`)
+    } else {
+      lines.push(`压缩包：${String(args.archivePath ?? '')}`)
+      lines.push(`解压目录：${String(args.destDir ?? '')}`)
+    }
+    return lines.join('\n')
+  }
+  if (toolName === 'net_download') {
+    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir : '（豆角默认下载目录）'
+    const items = Array.isArray(args.items)
+      ? args.items
+          .map((i) => (i && typeof i === 'object' ? String((i as { url?: unknown }).url ?? '') : ''))
+          .filter(Boolean)
+      : typeof args.url === 'string'
+        ? [args.url]
+        : []
+    const lines = [
+      `保存目录：${saveDir}`,
+      `下载项 (${items.length} 个)：`,
+      ...items.slice(0, 20).map((u, i) => `${i + 1}. ${formatSafeUrlHost(u)}`)
+    ]
+    return lines.join('\n')
+  }
+  if (toolName === 'video_download') {
+    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir : '（豆角默认下载目录）'
+    return [
+      `视频链接：${String(args.url ?? '')}`,
+      `画质偏好：${String(args.quality ?? 'best')}`,
+      `保存目录：${saveDir}`
+    ].join('\n')
+  }
   if (typeof args.path === 'string') return `${toolName} -> ${args.path}`
   if (typeof args.outputPath === 'string') return `${toolName} -> ${args.outputPath}`
   if (typeof args.rootDir === 'string') return `${toolName} -> ${args.rootDir}`
@@ -131,11 +200,37 @@ export class ApprovalGate {
           riskLevel: 'blocked'
         }
       }
+    } else if (ctx.toolName === 'python_run') {
+      const code = typeof effectiveArgs.code === 'string' ? effectiveArgs.code : ''
+      const cwd =
+        typeof effectiveArgs.cwd === 'string' && effectiveArgs.cwd.trim()
+          ? effectiveArgs.cwd.trim()
+          : ctx.defaultCwd
+
+      const analysis = await analyzePythonScript(code, {
+        protectedPaths: ctx.protectedPaths,
+        pythonAstAnalyzer: ctx.pythonAstAnalyzer
+      })
+      riskLevel = analysis.riskLevel
+      reasons = analysis.reasons
+      editableCommand = { shell: 'python', command: code, cwd }
+
+      if (riskLevel === 'blocked') {
+        return {
+          approved: false,
+          reason: reasons.join('；') || 'Python 脚本命中硬拒绝安全规则',
+          effectiveArgs,
+          riskLevel: 'blocked'
+        }
+      }
+    } else if (ctx.toolName === 'fs_manage' && effectiveArgs.action === 'trash') {
+      riskLevel = 'high'
+      reasons = ['将目标移入系统回收站，请仔细确认路径是否正确']
     }
 
-    // 检查模式放行条件
+    // 检查模式放行条件（高危操作永不自动放行）
     if (ctx.run.mode === 'interactive') {
-      if (ctx.riskClass === 'write' && ctx.sessionTrustedWriteTools?.has(ctx.toolName)) {
+      if (ctx.riskClass === 'write' && riskLevel === 'normal' && ctx.sessionTrustedWriteTools?.has(ctx.toolName)) {
         return { approved: true, effectiveArgs, riskLevel }
       }
     } else if (ctx.run.mode === 'standard') {
@@ -146,14 +241,14 @@ export class ApprovalGate {
         return { approved: true, effectiveArgs, riskLevel }
       }
     } else if (ctx.run.mode === 'full-auto') {
-      if (ctx.riskClass === 'write') {
+      if (ctx.riskClass === 'write' && riskLevel === 'normal') {
         return { approved: true, effectiveArgs, riskLevel }
       }
-      if (ctx.toolName === 'shell_exec') {
+      if (ctx.toolName === 'shell_exec' || ctx.toolName === 'python_run') {
         if (ctx.fullAutoCommandsUsed >= FULL_AUTO_MAX_COMMANDS) {
           return {
             approved: false,
-            reason: `已达到完全自动单次命令上限（${FULL_AUTO_MAX_COMMANDS} 条）`,
+            reason: `已达到完全自动单次命令/脚本上限（${FULL_AUTO_MAX_COMMANDS} 条）`,
             effectiveArgs,
             riskLevel
           }
@@ -161,7 +256,7 @@ export class ApprovalGate {
         if (riskLevel === 'normal') {
           return { approved: true, effectiveArgs, riskLevel }
         }
-        // full-auto 下高危命令依然必须挂起等待人工审批
+        // full-auto 下高危命令/脚本依然必须挂起等待人工审批
       }
     }
 
@@ -183,12 +278,14 @@ export class ApprovalGate {
         summary:
           ctx.toolName === 'shell_exec'
             ? `${editableCommand?.shell ?? 'powershell'}: ${editableCommand?.command ?? ''}`
-            : summarizeWriteArgs(ctx.toolName, effectiveArgs),
+            : ctx.toolName === 'python_run'
+              ? `Python (${String(effectiveArgs.purpose ?? '脚本执行')}):\n${editableCommand?.command ?? ''}`
+              : summarizeWriteArgs(ctx.toolName, effectiveArgs),
         args: effectiveArgs,
         editableCommand,
         reasons,
         triggeredAfterUntrustedData: ctx.triggeredAfterUntrustedData,
-        allowSessionWriteTrust: ctx.run.mode === 'interactive' && ctx.riskClass === 'write',
+        allowSessionWriteTrust: ctx.run.mode === 'interactive' && ctx.riskClass === 'write' && riskLevel === 'normal',
         createdAt,
         expiresAt: createdAt + this.approvalTtlMs
       }
@@ -278,7 +375,7 @@ export class ApprovalGate {
         }
       }
 
-      // 用户批准：如编辑了 shell 命令，必须重新过 CommandGuard 校验
+      // 用户批准：如编辑了 shell 命令或 Python 脚本，必须重新过安全校验
       if (
         ctx.toolName === 'shell_exec' &&
         typeof response.editedCommand === 'string' &&
@@ -318,9 +415,46 @@ export class ApprovalGate {
           continue
         }
         riskLevel = recheck.riskLevel
+      } else if (
+        ctx.toolName === 'python_run' &&
+        typeof response.editedCommand === 'string' &&
+        response.editedCommand.trim() !== String(effectiveArgs.code ?? '').trim()
+      ) {
+        const nextCode = response.editedCommand
+        const recheck = await analyzePythonScript(nextCode, {
+          protectedPaths: ctx.protectedPaths,
+          pythonAstAnalyzer: ctx.pythonAstAnalyzer
+        })
+        effectiveArgs = { ...effectiveArgs, code: nextCode }
+        editableCommand = editableCommand ? { ...editableCommand, command: nextCode } : undefined
+        reasons = recheck.reasons
+
+        if (recheck.riskLevel === 'blocked') {
+          const audit: ApprovalAuditRecord = {
+            approvalId: request.id,
+            toolName: ctx.toolName,
+            riskLevel: 'blocked',
+            decision: 'denied',
+            editedCommand: nextCode,
+            reason: recheck.reasons.join('；') || '编辑后的 Python 脚本命中硬拒绝安全规则',
+            decidedAt: nowFn()
+          }
+          await ctx.onResolved?.(audit)
+          return {
+            approved: false,
+            reason: audit.reason,
+            effectiveArgs,
+            riskLevel: 'blocked'
+          }
+        }
+        if (recheck.riskLevel === 'high' && riskLevel !== 'high') {
+          riskLevel = 'high'
+          continue
+        }
+        riskLevel = recheck.riskLevel
       }
 
-      if (ctx.run.mode === 'interactive' && ctx.riskClass === 'write' && response.trustWriteInSession) {
+      if (ctx.run.mode === 'interactive' && ctx.riskClass === 'write' && riskLevel === 'normal' && response.trustWriteInSession) {
         ctx.sessionTrustedWriteTools?.add(ctx.toolName)
       }
 

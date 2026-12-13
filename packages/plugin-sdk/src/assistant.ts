@@ -38,7 +38,7 @@ export type AssistantScenarioId =
   | 'folder-organize'
   | 'pc-health-check';
 
-export type AssistantArtifactKind = 'markdown' | 'xlsx' | 'clipboard' | 'notepad' | 'kb';
+export type AssistantArtifactKind = 'markdown' | 'xlsx' | 'clipboard' | 'notepad' | 'kb' | 'file' | 'image' | 'video' | 'archive';
 
 export interface AssistantArtifactRecord {
   id: string;
@@ -108,7 +108,7 @@ export interface AssistantPendingApprovalRequest {
   summary: string;
   args: Record<string, unknown>;
   editableCommand?: {
-    shell: 'powershell' | 'cmd';
+    shell: 'powershell' | 'cmd' | 'python';
     command: string;
     cwd: string;
   };

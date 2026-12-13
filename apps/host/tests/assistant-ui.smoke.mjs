@@ -58,6 +58,35 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
     }
   })
 
+  runs.set('run-intent-py', {
+    id: 'run-intent-py',
+    source: 'chat',
+    status: 'awaiting_approval',
+    title: 'Python 数据处理任务',
+    mode: 'interactive',
+    createdAt: Date.now(),
+    steps: [{ id: 'sp1', index: 0, kind: 'agent', title: '执行脚本', status: 'awaiting_approval', toolCalls: [] }],
+    artifacts: [],
+    approvals: [],
+    pendingApproval: {
+      id: 'app-py-1',
+      runId: 'run-intent-py',
+      stepId: 'sp1',
+      toolName: 'python_run',
+      riskClass: 'exec',
+      riskLevel: 'normal',
+      title: '执行受控 Python 脚本',
+      summary: 'Python (统计):\nprint(1)',
+      args: { code: 'print(1)', purpose: '统计' },
+      editableCommand: { shell: 'python', command: 'print(1)', cwd: 'D:\\Office' },
+      reasons: [],
+      triggeredAfterUntrustedData: false,
+      allowSessionWriteTrust: false,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 3600_000
+    }
+  })
+
   const executablePath = findBrowserExecutable()
   const browser = await chromium.launch({
     headless: true,
@@ -424,6 +453,14 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
   await page.evaluate(() => window.__emitIntent({ type: 'open-run', runId: 'run-intent-1' }))
   await page.getByText('定时：磁盘清理检查').first().waitFor()
   await page.getByTestId('approval-card').waitFor()
+
+  // 6. Python 脚本审批弹窗渲染 Python 专属标签与加高编辑框
+  await page.evaluate(() => window.__emitIntent({ type: 'open-run', runId: 'run-intent-py' }))
+  await page.getByText('脚本类型：').waitFor()
+  const pyEditor = page.getByLabel('待审批 Python 脚本')
+  await pyEditor.waitFor()
+  assert.equal(await pyEditor.getAttribute('rows'), '8')
+  await page.getByText('编辑脚本后允许会重新经过 Python AST 安全校验').waitFor()
 
   assert.deepEqual(errors, [])
 })

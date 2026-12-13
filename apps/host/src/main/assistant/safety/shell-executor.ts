@@ -112,7 +112,7 @@ async function resolveSafeCwd(
   return fallback
 }
 
-function truncateBytePreview(text: string, fullLogPath?: string): { text: string; truncated: boolean } {
+export function truncateBytePreview(text: string, fullLogPath?: string): { text: string; truncated: boolean } {
   const bytes = Buffer.byteLength(text, 'utf8')
   if (bytes <= MAX_INLINE_OUTPUT_BYTES) {
     return { text, truncated: false }

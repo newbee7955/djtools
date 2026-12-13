@@ -146,7 +146,10 @@ export function ApprovalCard({
         <div className="mt-3 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs aa-text-muted">
             <span>
-              Shell：<strong className="aa-text-heading">{approval.editableCommand.shell}</strong>
+              {approval.editableCommand.shell === 'python' ? '脚本类型：' : 'Shell：'}
+              <strong className="aa-text-heading">
+                {approval.editableCommand.shell === 'python' ? 'Python' : approval.editableCommand.shell}
+              </strong>
             </span>
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate font-mono text-[11px]" title={approval.editableCommand.cwd}>
@@ -166,10 +169,10 @@ export function ApprovalCard({
             </div>
           </div>
           <textarea
-            aria-label="待审批命令"
+            aria-label={approval.editableCommand.shell === 'python' ? '待审批 Python 脚本' : '待审批命令'}
             value={editedCommand}
             onChange={(e) => setEditedCommand(e.target.value)}
-            rows={4}
+            rows={approval.editableCommand.shell === 'python' ? 8 : 4}
             className="aa-textarea w-full rounded-lg p-2.5 font-mono text-xs leading-relaxed"
           />
         </div>
@@ -191,7 +194,11 @@ export function ApprovalCard({
           </label>
         ) : (
           <span className="text-[11px] aa-text-muted">
-            {approval.editableCommand ? '编辑命令后允许会重新经过 AST 安全校验' : '确认后将继续执行下一步'}
+            {approval.editableCommand
+              ? approval.editableCommand.shell === 'python'
+                ? '编辑脚本后允许会重新经过 Python AST 安全校验'
+                : '编辑命令后允许会重新经过 AST 安全校验'
+              : '确认后将继续执行下一步'}
           </span>
         )}
 

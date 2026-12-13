@@ -343,3 +343,161 @@ test('AssistantToolRegistry is isolated from LocalMcpServer and invokes shared h
   assert.equal(capturedSource, 'agent')
   assert.deepEqual(out.output, { ok: true })
 })
+
+test('ApprovalGate escalates python_run edits and blocks auto-approval on fs_manage(trash)', async () => {
+  const gate = new ApprovalGate({ approvalTtlMs: 5000 })
+
+  // 1. python_run edit escalation: normal -> high -> blocked
+  let pyPrompts = 0
+  const pyRun = makeRun('interactive')
+  const pyOutcome = await gate.evaluateAndAwait({
+    run: pyRun,
+    stepId: 'sp1',
+    toolName: 'python_run',
+    title: '执行受控 Python 脚本',
+    riskClass: 'exec',
+    args: { code: 'print("hi")', purpose: '测试' },
+    triggeredAfterUntrustedData: false,
+    defaultCwd: 'D:\\safe',
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    pythonAstAnalyzer: async (code) => ({
+      imports: code.includes('subprocess') ? ['subprocess'] : [],
+      calls: code.includes('subprocess') ? ['subprocess.run'] : code.includes('os.remove') ? ['os.remove'] : ['print'],
+      stringLiterals: code.includes('C:\\Windows') ? ['C:\\Windows\\win.ini'] : [],
+      usedPythonAst: true
+    }),
+    onPendingApproval: (req) => {
+      pyPrompts += 1
+      assert.equal(req.editableCommand?.shell, 'python')
+      if (pyPrompts === 1) {
+        assert.equal(req.riskLevel, 'normal')
+        queueMicrotask(() =>
+          gate.submitDecision({
+            runId: pyRun.id,
+            approvalId: req.id,
+            decision: 'approve',
+            editedCommand: 'import subprocess\nsubprocess.run(["calc"])'
+          })
+        )
+      } else {
+        assert.equal(req.riskLevel, 'high')
+        queueMicrotask(() =>
+          gate.submitDecision({
+            runId: pyRun.id,
+            approvalId: req.id,
+            decision: 'approve',
+            editedCommand: 'import os\nos.remove("C:\\Windows\\win.ini")'
+          })
+        )
+      }
+    }
+  })
+  assert.equal(pyPrompts, 2)
+  assert.equal(pyOutcome.approved, false)
+  assert.equal(pyOutcome.riskLevel, 'blocked')
+
+  // 2. fs_manage(trash) MUST escalate to high, disallow session write trust, and suspend in full-auto & trusted session
+  const trusted = new Set(['fs_manage'])
+  let promptedInTrustedInteractive = false
+  const trashInteractive = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 'st1',
+    toolName: 'fs_manage',
+    title: '移入回收站',
+    riskClass: 'write',
+    args: { action: 'trash', sourcePath: 'D:\\safe\\old.txt' },
+    triggeredAfterUntrustedData: false,
+    sessionTrustedWriteTools: trusted,
+    defaultCwd: 'D:\\safe',
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: (req) => {
+      promptedInTrustedInteractive = true
+      assert.equal(req.riskLevel, 'high')
+      assert.equal(req.allowSessionWriteTrust, false)
+      queueMicrotask(() =>
+        gate.submitDecision({ runId: 'run-safety', approvalId: req.id, decision: 'approve' })
+      )
+    }
+  })
+  assert.equal(promptedInTrustedInteractive, true)
+  assert.equal(trashInteractive.approved, true)
+
+  let promptedInFullAuto = false
+  const trashAuto = await gate.evaluateAndAwait({
+    run: makeRun('full-auto'),
+    stepId: 'st2',
+    toolName: 'fs_manage',
+    title: '移入回收站',
+    riskClass: 'write',
+    args: { action: 'trash', sourcePath: 'D:\\safe\\old.txt' },
+    triggeredAfterUntrustedData: false,
+    defaultCwd: 'D:\\safe',
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: (req) => {
+      promptedInFullAuto = true
+      assert.equal(req.riskLevel, 'high')
+      queueMicrotask(() =>
+        gate.submitDecision({ runId: 'run-safety', approvalId: req.id, decision: 'deny', reason: 'stop' })
+      )
+    }
+  })
+  assert.equal(promptedInFullAuto, true)
+  assert.equal(trashAuto.approved, false)
+})
+
+test('AssistantToolRegistry exposes only core tools when exposeToModel=false hides legacy/internal tools', async () => {
+  const reg = new AssistantToolRegistry({ isPluginEnabled: () => true })
+  const shared = createHostTools({
+    artifacts: {},
+    ocr: {},
+    workspace: () => ({ list: async () => [], read: async () => '', create: async () => {} }),
+    capture: async () => ({ success: false, canceled: true }),
+    pickImage: async () => null,
+    clipboardHistory: async () => []
+  })
+  const hiddenShared = new Set(['screen_capture', 'screen_capture_fullscreen', 'image_import', 'ocr_recognize'])
+  for (const t of shared) {
+    reg.registerSharedHostTool(t, { exposeToModel: !hiddenShared.has(t.name) })
+  }
+
+  for (const name of ['sys_overview', 'office_list_files']) {
+    reg.register({
+      name,
+      title: name,
+      description: name,
+      pluginId: 'ai-assistant',
+      riskClass: 'read',
+      trustBoundary: 'untrusted_data',
+      exposeToModel: false,
+      inputSchema: { type: 'object', properties: {} },
+      execute: async () => ({ ok: true })
+    })
+  }
+  reg.register({
+    name: 'fs_search',
+    title: 'fs_search',
+    description: 'fs_search',
+    pluginId: 'ai-assistant',
+    riskClass: 'read',
+    trustBoundary: 'untrusted_data',
+    inputSchema: { type: 'object', properties: {} },
+    execute: async () => ({ ok: true })
+  })
+
+  const modelTools = reg.listAvailableForKernel().map((t) => t.name)
+  const uiStatusTools = reg.listAllStatus().map((t) => t.name)
+  assert.equal(modelTools.length, 13)
+  assert.equal(uiStatusTools.length, 13)
+  for (const hidden of ['screen_capture', 'ocr_recognize', 'sys_overview', 'office_list_files']) {
+    assert.equal(modelTools.includes(hidden), false)
+    assert.equal(uiStatusTools.includes(hidden), false)
+  }
+  // Preset scenario with explicit includeHiddenNames still gets internal tool
+  const scenarioTools = reg.listAvailableForKernel({ includeHiddenNames: ['sys_overview'] }).map((t) => t.name)
+  assert.equal(scenarioTools.includes('sys_overview'), true)
+  const directRes = await reg.executeDirect('sys_overview', {}, { runId: 'r', stepId: 's' })
+  assert.deepEqual(directRes.output, { ok: true })
+})

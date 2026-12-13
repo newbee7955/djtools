@@ -151,7 +151,7 @@ export async function runScenarioWorkflow(
         }
         if (!def.buildAgentMessages) throw new Error(`步骤 ${def.title} 缺少 buildAgentMessages 实现`)
         const allowedSet = def.allowedToolNames ? new Set(def.allowedToolNames) : null
-        const allDefs = ctx.registry.listAvailableForKernel()
+        const allDefs = ctx.registry.listAvailableForKernel({ includeHiddenNames: def.allowedToolNames })
         const filteredDefs = allowedSet ? allDefs.filter((d) => allowedSet.has(d.name)) : allDefs
         const res = await runAgentLoop({
           runId: ctx.run.id,

@@ -1,27 +1,37 @@
 import { app, BrowserWindow, dialog, Notification, powerMonitor, shell, type WebContents } from 'electron'
 import { readFile } from 'node:fs/promises'
+import net from 'node:net'
 import path from 'node:path'
 import type { AssistantEvent } from '../../shared/assistant.ts'
 import { AiService } from '../ai/ai-service.ts'
+import { getDouyinCookie, getDynamicTtwid } from '../auth/douyin-auth.ts'
 import { PluginViewContainerManager } from '../container/plugin-view.ts'
 import { canDeliver } from '../ipc/plugin-sender.ts'
 import { KbService } from '../kb/kb-service.ts'
 import { parseEntryMarkdown, normalizeParsedFrontMatter } from '../kb/entry-writer.ts'
 import { getSharedHostToolsForAssistant } from '../mcp/host-ipc.ts'
+import { FFmpegManager } from '../media/ffmpeg-manager.ts'
 import { WhisperManager } from '../media/whisper-manager.ts'
+import { YtDlpManager } from '../media/ytdlp-manager.ts'
 import { PluginManager } from '../plugins/plugin-manager.ts'
 import { ClipboardHistoryService } from '../services/clipboard-service.ts'
 import { DiskCleanerService } from '../services/disk-cleaner/service.ts'
 import { WorkspaceService } from '../services/workspace-service.ts'
+import { DownloadTaskManager } from '../tasks/download-manager.ts'
 import { AppTrayManager } from '../tray.ts'
 import { OpenAiCompatDriver } from './kernel/openai-compat-driver.ts'
 import { AssistantRuntime } from './runtime/assistant-runtime.ts'
+import { assertSafePublicUrl, isBlockedIpAddress } from './safety/net-guard.ts'
 import { AssistantStore } from './store/assistant-store.ts'
+import { createFsTools } from './tools/fs-tools.ts'
 import { createLinkageTools } from './tools/linkage-tools.ts'
+import { createNetTools } from './tools/net-tools.ts'
 import { createOfficeTools, OfficeWorkerClient } from './tools/office-tools.ts'
+import { createPythonRunTool } from './tools/python-tool.ts'
 import { AssistantToolRegistry } from './tools/registry.ts'
 import { createShellExecTool } from './tools/shell-tool.ts'
 import { createSystemDiagTools, PersistentReadOnlyPs } from './tools/system-diag.ts'
+import { createVideoTools } from './tools/video-tools.ts'
 
 export class AssistantService {
   private static instance: AssistantService | null = null
@@ -96,22 +106,30 @@ export class AssistantService {
         }
       })
 
-      // 1. 桥接已有 16 个 host-tools（通过独立 AssistantToolRegistry，source: 'agent'）
+      // 1. 桥接已有 16 个 host-tools（仅向模型暴露 12 个，截图与 OCR 4 个保留给预制场景内部调用）
+      const hiddenSharedHostTools = new Set([
+        'screen_capture',
+        'screen_capture_fullscreen',
+        'image_import',
+        'ocr_recognize'
+      ])
       const sharedHostTools = getSharedHostToolsForAssistant(() =>
         WorkspaceService.getInstance().getDirectory('markdown-editor')
       )
       for (const tool of sharedHostTools) {
-        registry.registerSharedHostTool(tool)
+        registry.registerSharedHostTool(tool, {
+          exposeToModel: !hiddenSharedHostTools.has(tool.name)
+        })
       }
 
-      // 2. 5 个系统只读诊断工具
+      // 2. 5 个系统只读诊断工具（仅限预制场景内部使用，不向大模型对话暴露）
       for (const tool of createSystemDiagTools(psDiag)) {
-        registry.register(tool)
+        registry.register({ ...tool, exposeToModel: false })
       }
 
       const protectedPaths = { userDataDir: userData }
 
-      // 3. 1 个受控 Shell 执行工具
+      // 3. 1 个受控 Shell 执行工具 + 1 个受控 Python 执行工具
       let runtimeRef: AssistantRuntime | null = null
       registry.register(
         createShellExecTool({
@@ -121,13 +139,134 @@ export class AssistantService {
           nextSeq: () => runtimeRef?.nextShellSeq() ?? Date.now()
         })
       )
+      registry.register(
+        createPythonRunTool({
+          getAuthorizedDirs: () => store.getConfig().authorizedDirs,
+          getLogsDir: () => store.logsDir,
+          protectedPaths,
+          nextSeq: () => runtimeRef?.nextShellSeq() ?? Date.now()
+        })
+      )
 
-      // 4. 6 个办公文档与整理工具
+      // 4. 6 个办公文档与整理工具（仅限预制场景内部使用，不向大模型对话暴露）
       for (const tool of createOfficeTools({
         workerClient: officeWorker,
         getAuthorizedDirs: () => store.getConfig().authorizedDirs,
         protectedPaths,
         saveUndoBatch: (batch) => store.saveUndoBatch(batch)
+      })) {
+        registry.register({ ...tool, exposeToModel: false })
+      }
+
+      // 5. 第一批核心新增工具：文件/压缩包（4）、网页与资源下载（2）、统一视频解析下载（2）
+      const getDefaultDownloadDir = () => DownloadTaskManager.getInstance().getDownloadDir()
+      for (const tool of createFsTools({
+        getAuthorizedDirs: () => store.getConfig().authorizedDirs,
+        protectedPaths,
+        trashItem: (filePath) => shell.trashItem(filePath)
+      })) {
+        registry.register(tool)
+      }
+      for (const tool of createNetTools({
+        getAuthorizedDirs: () => store.getConfig().authorizedDirs,
+        getDefaultDownloadDir,
+        protectedPaths
+      })) {
+        registry.register(tool)
+      }
+      for (const tool of createVideoTools({
+        getAuthorizedDirs: () => store.getConfig().authorizedDirs,
+        getDefaultDownloadDir,
+        protectedPaths,
+        getDouyinAuth: async () => ({
+          cookie: await getDouyinCookie().catch(() => ''),
+          ttwid: await getDynamicTtwid().catch(() => '')
+        }),
+        ensureYtDlp: (opts) => YtDlpManager.getInstance().ensureInstalled(opts),
+        runYtDlp: (args, opts) => YtDlpManager.getInstance().run(args, opts),
+        getFfmpegDir: async () => {
+          const st = await FFmpegManager.getInstance().getStatus()
+          return st.installed && st.path ? path.dirname(st.path) : undefined
+        },
+        enqueueHostDownload: async ({ url, audioUrl, filename, headers, signal, onProgress }) => {
+          await assertSafePublicUrl(url)
+          if (audioUrl) await assertSafePublicUrl(audioUrl)
+          const dm = DownloadTaskManager.getInstance()
+          const syncValidate = (raw: string) => {
+            const u = new URL(raw)
+            if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+              throw new Error(`不支持的下载协议: ${u.protocol}`)
+            }
+            if (u.username || u.password) {
+              throw new Error('下载 URL 不允许包含凭据')
+            }
+            const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+            if (
+              !host ||
+              host === 'localhost' ||
+              host.endsWith('.localhost') ||
+              host.endsWith('.local') ||
+              host.endsWith('.internal') ||
+              host === 'metadata.google.internal'
+            ) {
+              throw new Error(`禁止下载本地或内网地址: ${host}`)
+            }
+            if (net.isIP(host) && isBlockedIpAddress(host)) {
+              throw new Error(`禁止下载内网或保留 IP: ${host}`)
+            }
+          }
+          return await new Promise<string>((resolve, reject) => {
+            let taskId = ''
+            let lastBucket = -1
+            let settled = false
+            const onAbort = () => {
+              if (taskId) dm.cancel(taskId)
+              if (!settled) {
+                settled = true
+                unsubscribe()
+                signal?.removeEventListener('abort', onAbort)
+                reject(new Error('视频下载已取消'))
+              }
+            }
+            const unsubscribe = dm.subscribe((info, owner) => {
+              if (!taskId || info.taskId !== taskId || owner !== 'ai-assistant' || settled) return
+              const bucket = Math.floor((info.progress ?? 0) / 10)
+              if (bucket !== lastBucket || info.status === 'merging') {
+                lastBucket = bucket
+                onProgress?.(`[download] ${info.filename}: ${info.progress ?? 0}% (${info.speed || ''})\n`)
+              }
+              if (info.status === 'completed') {
+                settled = true
+                unsubscribe()
+                signal?.removeEventListener('abort', onAbort)
+                try {
+                  resolve(dm.claim(taskId, 'ai-assistant'))
+                } catch (err) {
+                  reject(err)
+                }
+              } else if (info.status === 'failed') {
+                settled = true
+                unsubscribe()
+                signal?.removeEventListener('abort', onAbort)
+                reject(new Error(info.error || '视频下载失败'))
+              }
+            })
+            signal?.addEventListener('abort', onAbort, { once: true })
+            dm.enqueue({ url, audioUrl, filename, headers }, 'ai-assistant', syncValidate)
+              .then((id) => {
+                taskId = id
+                if (signal?.aborted) onAbort()
+              })
+              .catch((err) => {
+                if (!settled) {
+                  settled = true
+                  unsubscribe()
+                  signal?.removeEventListener('abort', onAbort)
+                  reject(err)
+                }
+              })
+          })
+        }
       })) {
         registry.register(tool)
       }
@@ -282,6 +421,7 @@ export class AssistantService {
         store,
         registry,
         protectedPaths,
+        getDefaultDownloadDir,
         getDriver: () => new OpenAiCompatDriver(aiCore, { timeoutMsOverride: 180_000 }),
         getActiveProvider: () => aiCore.getActiveChatProviderInfo(),
         pickAuthorizedDirectory: async () => {

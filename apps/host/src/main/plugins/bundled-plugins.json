@@ -1,12 +1,12 @@
 [
   {
     "id": "ai-assistant",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "publisher": "doujiao-official",
     "name": "智能助手",
     "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
     "icon": "🤖",
-    "changelog": "优化亮色/暗色/赛博主题对比度与整体样式；审批交互升级为可最小化居中弹窗；对话/场景/审计全面接入安全 Markdown 与 GFM 表格渲染；将工具执行过程移至最终回答上方并默认折叠。",
+    "changelog": "精简大模型工具集至 26 个核心工具：隐藏截图与 OCR、系统诊断与办公文档重复工具；新增文件读写/检索/回收站/压缩包工具（fs_search/fs_write/fs_manage/archive_write）、安全网页抓取与批量下载（web_fetch/net_download）、B站/抖音与 yt-dlp 统一视频解析下载（video_parse/video_download）及受控 Python 执行（python_run）。",
     "permissions": [
       {
         "capability": "ai.assistant"
@@ -16,8 +16,8 @@
       "doujiao": ">=1.6.9",
       "pluginApi": "^1.0.0"
     },
-    "size": 70524,
-    "sha256": "2442ce5c0e54b2d957942a22d5452d9634a3edbbaff095423e5b173a7b036807"
+    "size": 70687,
+    "sha256": "db31433675281b612f7932d770771a751dd61ca3d24475f15351c22b27016346"
   },
   {
     "id": "clipboard-history",

@@ -1,6 +1,6 @@
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
 import type { JsonSchemaType, JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js'
-import type { RiskClass, TrustBoundary } from '../../../shared/assistant.ts'
+import type { ArtifactRecord, RiskClass, TrustBoundary } from '../../../shared/assistant.ts'
 import type { RegisteredTool } from '../../../shared/ai-tools.ts'
 import type { KernelToolDefinition } from '../kernel/types.ts'
 
@@ -14,6 +14,7 @@ export interface AssistantToolContext {
 export interface AssistantToolOutcome {
   output: unknown
   fullLogPath?: string
+  artifacts?: Array<Omit<ArtifactRecord, 'id' | 'createdAt'>>
 }
 
 export interface AssistantToolDefinition {
@@ -24,6 +25,8 @@ export interface AssistantToolDefinition {
   inputSchema: Record<string, unknown>
   riskClass: RiskClass
   trustBoundary: TrustBoundary
+  /** 是否向大模型对话工具列表和 UI 可用工具状态面板暴露；默认 true，设 false 仅限预制场景内部调用 */
+  exposeToModel?: boolean
   execute: (args: Record<string, unknown>, context: AssistantToolContext) => Promise<AssistantToolOutcome | unknown>
 }
 
@@ -73,7 +76,7 @@ export class AssistantToolRegistry {
    */
   public registerSharedHostTool(
     tool: RegisteredTool,
-    overrides?: { riskClass?: RiskClass; trustBoundary?: TrustBoundary }
+    overrides?: { riskClass?: RiskClass; trustBoundary?: TrustBoundary; exposeToModel?: boolean }
   ): void {
     const inferredRisk: RiskClass = overrides?.riskClass ?? (tool.requiresApproval || !tool.readOnly ? 'write' : 'read')
     const inferredTrust: TrustBoundary =
@@ -94,6 +97,7 @@ export class AssistantToolRegistry {
       inputSchema: tool.inputSchema,
       riskClass: inferredRisk,
       trustBoundary: inferredTrust,
+      exposeToModel: overrides?.exposeToModel,
       execute: async (args, context) => {
         const result = await tool.execute(args, {
           source: 'agent',
@@ -132,24 +136,28 @@ export class AssistantToolRegistry {
     available: boolean
     unavailableReason?: string
   }> {
-    return Array.from(this.entries.values()).map((entry) => {
-      const avail = this.isToolAvailable(entry.definition.name)
-      return {
-        name: entry.definition.name,
-        title: entry.definition.title,
-        description: entry.definition.description,
-        pluginId: entry.definition.pluginId,
-        riskClass: entry.definition.riskClass,
-        trustBoundary: entry.definition.trustBoundary,
-        available: avail.available,
-        unavailableReason: avail.reason
-      }
-    })
+    return Array.from(this.entries.values())
+      .filter((entry) => entry.definition.exposeToModel !== false)
+      .map((entry) => {
+        const avail = this.isToolAvailable(entry.definition.name)
+        return {
+          name: entry.definition.name,
+          title: entry.definition.title,
+          description: entry.definition.description,
+          pluginId: entry.definition.pluginId,
+          riskClass: entry.definition.riskClass,
+          trustBoundary: entry.definition.trustBoundary,
+          available: avail.available,
+          unavailableReason: avail.reason
+        }
+      })
   }
 
-  public listAvailableForKernel(): KernelToolDefinition[] {
+  public listAvailableForKernel(options?: { includeHiddenNames?: readonly string[] }): KernelToolDefinition[] {
+    const includeSet = options?.includeHiddenNames ? new Set(options.includeHiddenNames) : null
     const list: KernelToolDefinition[] = []
     for (const entry of this.entries.values()) {
+      if (entry.definition.exposeToModel === false && !includeSet?.has(entry.definition.name)) continue
       if (!this.isToolAvailable(entry.definition.name).available) continue
       list.push({
         name: entry.definition.name,

@@ -28,7 +28,7 @@ export function ArtifactsBar({ runId, artifacts, onOpenArtifact, onUndoOrganize 
               {art.path && <div className="truncate text-[11px] aa-text-muted">{art.path}</div>}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {(art.kind === 'markdown' || art.kind === 'xlsx' || art.kind === 'notepad' || art.kind === 'kb') && (
+              {art.kind !== 'clipboard' && (Boolean(art.path) || art.kind === 'notepad' || art.kind === 'kb') && (
                 <button
                   type="button"
                   onClick={() => void onOpenArtifact(runId, art.id, 'open')}
