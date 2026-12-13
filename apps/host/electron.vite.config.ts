@@ -15,7 +15,8 @@ export default defineConfig({
         input: {
           index: resolve('src/main/index.ts'),
           kbWorker: resolve('src/main/kb/worker/kb-worker.ts'),
-          kbAgentWorker: resolve('src/main/kb/agents/agent-worker.ts')
+          kbAgentWorker: resolve('src/main/kb/agents/agent-worker.ts'),
+          assistantOfficeWorker: resolve('src/main/assistant/worker/office-worker.ts')
         },
         external: ['electron-store', 'electron-log']
       }

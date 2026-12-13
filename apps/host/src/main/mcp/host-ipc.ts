@@ -54,6 +54,43 @@ function getRuntime():AiToolsRuntime {
 }
 export async function startAiToolsRuntime(){const result=getRuntime();await initialized;return result.status()}
 export async function stopAiToolsRuntime(){await runtime?.stop()}
+export function getSharedHostToolsForAssistant(markdownRootOverride?: () => string) {
+  const artifacts = new ImageArtifacts()
+  const ocr = new OcrService(join(app.getPath('userData'), 'ai-ocr-models'), createLocalOcrWorker)
+  return createHostTools({
+    artifacts,
+    ocr,
+    workspace: () => {
+      const root =
+        markdownRootOverride?.() ||
+        runtime?.outputDirectory() ||
+        WorkspaceService.getInstance().getDirectory('markdown-editor')
+      if (!root) throw Error('Select a Markdown directory first')
+      return new MarkdownWorkspace(root)
+    },
+    capture: async (signal) =>
+      ScreenshotService.getInstance().capture({ mode: 'snip', hideWindow: true, directResultOnly: true, signal }),
+    captureFullscreen: async (signal) =>
+      ScreenshotService.getInstance().capture({ mode: 'fullscreen', hideWindow: true, directResultOnly: true, signal }),
+    pickImage: async () => {
+      if (!window || window.isDestroyed()) throw Error('Host window unavailable')
+      const selected = await dialog.showOpenDialog(window, {
+        title: '选择 OCR 图片',
+        properties: ['openFile'],
+        filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+      })
+      return selected.canceled ? null : selected.filePaths[0] ?? null
+    },
+    notepadWorkspace: () => new NotepadWorkspace(WorkspaceService.getInstance().getDirectory('notepad')),
+    clipboardHistory: () => ClipboardHistoryService.getInstance().getMetadata(),
+    clipboardWrite: (text) => ClipboardHistoryService.getInstance().writeText(text),
+    kb: {
+      getRootDir: () => KbService.getInstance().getReadyRootDir(),
+      search: (req) => KbService.getInstance().search(req),
+      ingestText: (input) => KbService.getInstance().ingestText(input)
+    }
+  })
+}
 export function registerAiToolsIpc(mainWindow:BrowserWindow):void {
   window=mainWindow;if(registered)return;registered=true
   const expectedUrl=is.dev&&process.env.ELECTRON_RENDERER_URL?new URL(process.env.ELECTRON_RENDERER_URL).href:pathToFileURL(join(__dirname,'../renderer/index.html')).href
