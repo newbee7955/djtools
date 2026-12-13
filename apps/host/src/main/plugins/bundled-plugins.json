@@ -1,12 +1,12 @@
 [
   {
     "id": "ai-assistant",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "publisher": "doujiao-official",
     "name": "智能助手",
     "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
     "icon": "🤖",
-    "changelog": "首个正式版本：自研轻量 Agent 内核、受控 PowerShell 执行、32 个内置工具、7 个预制办公与排障场景，以及定时任务调度。",
+    "changelog": "优化亮色/暗色/赛博主题对比度与整体样式；审批交互升级为可最小化居中弹窗；对话/场景/审计全面接入安全 Markdown 与 GFM 表格渲染；将工具执行过程移至最终回答上方并默认折叠。",
     "permissions": [
       {
         "capability": "ai.assistant"
@@ -16,8 +16,8 @@
       "doujiao": ">=1.6.9",
       "pluginApi": "^1.0.0"
     },
-    "size": 70421,
-    "sha256": "67030fc8bcee69d86050917a78d14424a8ccaf4775588240afcd145f3fdecbf4"
+    "size": 70524,
+    "sha256": "2442ce5c0e54b2d957942a22d5452d9634a3edbbaff095423e5b173a7b036807"
   },
   {
     "id": "clipboard-history",

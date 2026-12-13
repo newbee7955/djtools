@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "registryVersion": 147,
-  "updatedAt": "2026-12-13T09:54:23.160Z",
+  "registryVersion": 148,
+  "updatedAt": "2026-12-13T10:01:44.951Z",
   "plugins": [
     {
       "id": "markdown-editor",
@@ -1871,6 +1871,31 @@
       "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
       "icon": "🤖",
       "releases": [
+        {
+          "version": "1.0.1",
+          "channel": "stable",
+          "publishedAt": "2026-12-13T10:01:44.951Z",
+          "changelog": "优化亮色/暗色/赛博主题对比度与整体样式；审批交互升级为可最小化居中弹窗；对话/场景/审计全面接入安全 Markdown 与 GFM 表格渲染；将工具执行过程移至最终回答上方并默认折叠。",
+          "engines": {
+            "doujiao": ">=1.6.9",
+            "pluginApi": "^1.0.0"
+          },
+          "permissions": [
+            {
+              "capability": "ai.assistant"
+            }
+          ],
+          "artifacts": [
+            {
+              "platform": "any",
+              "arch": "any",
+              "url": "https://raw.githubusercontent.com/newbee7955/djtools/main/registry/releases/ai-assistant-v1.0.1.zip",
+              "size": 70624,
+              "sha256": "2602c54b7243e3278ee33e87ae9fd635a3d5e4b4d20947d0c43305ba94ffa39f",
+              "signature": "E3m6wDDQj0MUIYqSocrkm6Vy1ky1N7RO6fWAUYYbIjHuPWbz7oWbWI2r98+IDUJc8h91SMbnSmb1sRETqM1wAA=="
+            }
+          ]
+        },
         {
           "version": "1.0.0",
           "channel": "stable",
