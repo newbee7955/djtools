@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getSDK } from '@doujiao/plugin-sdk'
 import type {
   AssistantApprovalDecisionInput,
@@ -10,14 +10,31 @@ import type {
   AssistantScheduledTask,
   AssistantSessionRecord,
   AssistantSessionSummary,
-  AssistantStatus
+  AssistantStatus,
+  AssistantToolCallLogEntry
 } from '@doujiao/plugin-sdk'
+import { ApprovalCard } from './components/ApprovalCard'
 import { AuditAndPermissionsView } from './components/AuditAndPermissionsView'
 import { ChatView } from './components/ChatView'
 import { ScenariosView } from './components/ScenariosView'
 import { SchedulesView } from './components/SchedulesView'
 
 type TabKey = 'chat' | 'scenarios' | 'schedules' | 'audit'
+
+function upsertStepToolCall(
+  run: AssistantRunRecord,
+  stepId: string,
+  entry: AssistantToolCallLogEntry
+): AssistantRunRecord {
+  const steps = run.steps.map((s) => {
+    if (s.id !== stepId) return s
+    const idx = s.toolCalls.findIndex((t) => t.id === entry.id)
+    const toolCalls =
+      idx >= 0 ? s.toolCalls.map((t, i) => (i === idx ? entry : t)) : [...s.toolCalls, entry]
+    return { ...s, toolCalls }
+  })
+  return { ...run, steps }
+}
 
 export default function App() {
   const sdk = getSDK()
@@ -36,10 +53,16 @@ export default function App() {
   const [liveReasoning, setLiveReasoning] = useState('')
   const [liveShellOutput, setLiveShellOutput] = useState('')
   const [bannerError, setBannerError] = useState<string | null>(null)
+  const [minimizedApprovalId, setMinimizedApprovalId] = useState<string | null>(null)
   const [scheduleDraft, setScheduleDraft] = useState<{
     scenario: AssistantScenarioDescriptor
     params: Record<string, unknown>
   } | null>(null)
+
+  const activeSessionIdRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    activeSessionIdRef.current = activeSession?.id
+  }, [activeSession?.id])
 
   const refreshBase = useCallback(async () => {
     const [st, sessList, scList, taskList, runList] = await Promise.all([
@@ -54,11 +77,11 @@ export default function App() {
     setScenarios(scList)
     setTasks(taskList)
     setRuns(runList)
-    if (sessList.length > 0 && !activeSession) {
+    if (sessList.length > 0 && !activeSessionIdRef.current) {
       const first = await assistant.getSession(sessList[0].id)
       setActiveSession(first)
     }
-  }, [assistant, activeSession])
+  }, [assistant])
 
   const openRunById = useCallback(
     async (runId: string) => {
@@ -66,6 +89,7 @@ export default function App() {
       if (!run) return
       setActiveRun(run)
       setInspectedRun(run)
+      setMinimizedApprovalId(null)
       if (run.source === 'chat' && run.sessionId) {
         const sess = await assistant.getSession(run.sessionId)
         if (sess) setActiveSession(sess)
@@ -97,6 +121,11 @@ export default function App() {
         setLiveShellOutput((prev) => (prev + ev.chunk).slice(-8000))
         return
       }
+      if (ev.type === 'tool-start' || ev.type === 'tool-finish') {
+        setActiveRun((cur) => (cur && cur.id === ev.runId ? upsertStepToolCall(cur, ev.stepId, ev.entry) : cur))
+        setInspectedRun((cur) => (cur && cur.id === ev.runId ? upsertStepToolCall(cur, ev.stepId, ev.entry) : cur))
+        return
+      }
       if (ev.type === 'run-status') {
         setActiveRun((cur) => (cur?.id === ev.runId || !cur ? ev.run : cur))
         setInspectedRun((cur) => (cur?.id === ev.runId ? ev.run : cur))
@@ -106,18 +135,34 @@ export default function App() {
           void assistant.listRuns({ limit: 100 }).then(setRuns).catch(() => {})
           void assistant.getStatus().then(setStatus).catch(() => {})
           if (ev.run.sessionId) {
-            void assistant.getSession(ev.run.sessionId).then((s) => s && setActiveSession(s)).catch(() => {})
             void assistant.listSessions().then(setSessions).catch(() => {})
+            if (!activeSessionIdRef.current || activeSessionIdRef.current === ev.run.sessionId) {
+              void assistant
+                .getSession(ev.run.sessionId)
+                .then((s) => s && setActiveSession(s))
+                .catch(() => {})
+            }
           }
         }
         return
       }
       if (ev.type === 'approval-required') {
+        setActiveRun((cur) =>
+          cur && cur.id === ev.runId
+            ? { ...cur, status: 'awaiting_approval', pendingApproval: ev.approval }
+            : cur
+        )
+        setInspectedRun((cur) =>
+          cur && cur.id === ev.runId
+            ? { ...cur, status: 'awaiting_approval', pendingApproval: ev.approval }
+            : cur
+        )
         void assistant.getRun(ev.runId).then((r) => {
           if (!r) return
           setActiveRun(r)
           setInspectedRun((cur) => (cur?.id === ev.runId ? r : cur))
         })
+        void assistant.getStatus().then(setStatus).catch(() => {})
         return
       }
       if (ev.type === 'step-status') {
@@ -155,7 +200,7 @@ export default function App() {
       unsubIntent?.()
       unsubShown?.()
     }
-  }, [])
+  }, [assistant, openRunById, refreshBase, sdk.lifecycle])
 
   const handleSendMessage = async (text: string) => {
     setBannerError(null)
@@ -185,13 +230,39 @@ export default function App() {
     return res.dirPath
   }
 
+  // 当前可见视图上需确认的挂起审批（统一弹出居中模态框 / 最小化到底部停靠条）
+  const activePendingRun =
+    tab === 'audit' && inspectedRun?.pendingApproval
+      ? inspectedRun
+      : tab === 'chat' && activeRun?.pendingApproval && activeRun.sessionId === activeSession?.id
+        ? activeRun
+        : activeRun?.pendingApproval
+          ? activeRun
+          : inspectedRun?.pendingApproval
+            ? inspectedRun
+            : null
+
+  const pendingApproval = activePendingRun?.pendingApproval ?? null
+  const isApprovalMinimized = Boolean(pendingApproval && minimizedApprovalId === pendingApproval.id)
+
+  const handleFocusPendingApproval = () => {
+    if (pendingApproval) {
+      setMinimizedApprovalId(null)
+      return
+    }
+    const firstPending = runs.find((r) => r.hasPendingApproval)
+    if (firstPending) {
+      void openRunById(firstPending.id)
+    }
+  }
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+    <div className="aa-app flex h-screen flex-col overflow-hidden">
       {/* 顶部导航栏 */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/70 px-4 py-2.5">
+      <header className="aa-header flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
         <div className="flex items-center gap-3">
-          <span className="text-base font-bold">🤖 智能助手</span>
-          <nav className="flex items-center gap-1 rounded-xl bg-slate-950/80 p-1">
+          <span className="text-base font-bold aa-text-heading">🤖 智能助手</span>
+          <nav className="aa-nav flex items-center gap-1 rounded-xl p-1">
             {(
               [
                 ['chat', '对话'],
@@ -204,8 +275,8 @@ export default function App() {
                 key={key}
                 type="button"
                 onClick={() => setTab(key)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  tab === key ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                  tab === key ? 'aa-nav-tab-active' : 'aa-nav-tab'
                 }`}
               >
                 {label}
@@ -214,24 +285,30 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-400">
+        <div className="flex items-center gap-2 text-xs">
           {status && status.pendingApprovalCount > 0 && (
-            <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-amber-300">
+            <button
+              type="button"
+              onClick={handleFocusPendingApproval}
+              className="aa-badge aa-badge-warn cursor-pointer"
+            >
               待审批 {status.pendingApprovalCount}
-            </span>
+            </button>
           )}
           {status && status.runningCount > 0 && (
-            <span className="rounded-md bg-sky-500/20 px-2 py-0.5 text-sky-300">
-              运行中 {status.runningCount}
-            </span>
+            <span className="aa-badge aa-badge-info">运行中 {status.runningCount}</span>
           )}
         </div>
       </header>
 
       {bannerError && (
-        <div className="flex items-center justify-between border-b border-red-500/40 bg-red-950/40 px-4 py-2 text-xs text-red-200">
+        <div className="aa-banner-danger flex items-center justify-between px-4 py-2 text-xs">
           <span>{bannerError}</span>
-          <button type="button" onClick={() => setBannerError(null)} className="text-red-300 hover:underline">
+          <button
+            type="button"
+            onClick={() => setBannerError(null)}
+            className="aa-btn aa-btn-sm aa-btn-ghost"
+          >
             关闭
           </button>
         </div>
@@ -273,13 +350,13 @@ export default function App() {
               await assistant.probeToolCalling()
               setStatus(await assistant.getStatus())
             }}
-            onApproveAction={handleApproveAction}
             onOpenArtifact={async (runId, artifactId, mode) => {
               await assistant.openArtifact({ runId, artifactId, mode })
             }}
             onUndoOrganize={async (batchId) => {
               await assistant.undoOrganize(batchId)
             }}
+            onOpenPendingApproval={() => setMinimizedApprovalId(null)}
             onSwitchToScenarios={() => setTab('scenarios')}
           />
         )}
@@ -299,7 +376,7 @@ export default function App() {
             onCancelRun={async (runId) => {
               await assistant.cancelRun(runId)
             }}
-            onApproveAction={handleApproveAction}
+            onOpenPendingApproval={() => setMinimizedApprovalId(null)}
             onOpenArtifact={async (runId, artifactId, mode) => {
               await assistant.openArtifact({ runId, artifactId, mode })
             }}
@@ -366,7 +443,7 @@ export default function App() {
               setActiveSession(s)
               setTab('chat')
             }}
-            onApproveAction={handleApproveAction}
+            onOpenPendingApproval={() => setMinimizedApprovalId(null)}
             onOpenArtifact={async (runId, artifactId, mode) => {
               await assistant.openArtifact({ runId, artifactId, mode })
             }}
@@ -384,6 +461,16 @@ export default function App() {
           />
         )}
       </main>
+
+      {pendingApproval && activePendingRun && (
+        <ApprovalCard
+          approval={pendingApproval}
+          contextTitle={activePendingRun.title}
+          minimized={isApprovalMinimized}
+          onToggleMinimize={(min) => setMinimizedApprovalId(min ? pendingApproval.id : null)}
+          onDecision={handleApproveAction}
+        />
+      )}
     </div>
   )
 }

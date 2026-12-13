@@ -3,18 +3,40 @@ import type { AssistantApprovalDecisionInput, AssistantPendingApprovalRequest } 
 
 interface ApprovalCardProps {
   approval: AssistantPendingApprovalRequest
+  contextTitle?: string
+  minimized?: boolean
+  onToggleMinimize?: (minimized: boolean) => void
   onDecision: (input: AssistantApprovalDecisionInput) => Promise<void>
 }
 
-export function ApprovalCard({ approval, onDecision }: ApprovalCardProps) {
+export function ApprovalCard({
+  approval,
+  contextTitle,
+  minimized = false,
+  onToggleMinimize,
+  onDecision
+}: ApprovalCardProps) {
   const [editedCommand, setEditedCommand] = useState(approval.editableCommand?.command ?? '')
   const [trustWrite, setTrustWrite] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [copiedCwd, setCopiedCwd] = useState(false)
 
   useEffect(() => {
     setEditedCommand(approval.editableCommand?.command ?? '')
     setTrustWrite(false)
+    setCopiedCwd(false)
   }, [approval.id, approval.editableCommand?.command])
+
+  useEffect(() => {
+    if (minimized || !onToggleMinimize) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onToggleMinimize(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [minimized, onToggleMinimize])
 
   const isHigh = approval.riskLevel === 'high' || approval.riskLevel === 'blocked'
 
@@ -33,40 +55,87 @@ export function ApprovalCard({ approval, onDecision }: ApprovalCardProps) {
     }
   }
 
-  return (
+  if (minimized) {
+    return (
+      <div
+        data-testid="approval-dock"
+        className={`aa-approval-dock ${isHigh ? 'aa-approval-dock-high' : ''}`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className={`aa-badge ${isHigh ? 'aa-badge-danger' : 'aa-badge-warn'}`}>
+            {isHigh ? '高危确认' : '待确认'}
+          </span>
+          <span className="truncate font-semibold">{approval.title}</span>
+          <span className="hidden truncate text-[11px] opacity-80 sm:inline">
+            ({approval.toolName})
+            {contextTitle ? ` · ${contextTitle}` : ''}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => void submit('deny')}
+            className="aa-btn aa-btn-sm"
+          >
+            拒绝
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleMinimize?.(false)}
+            className={`aa-btn aa-btn-sm ${isHigh ? 'aa-btn-danger-solid' : 'aa-btn-primary'}`}
+          >
+            打开确认弹窗
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const content = (
     <div
       data-testid="approval-card"
-      className={`rounded-xl border p-4 shadow-sm ${
-        isHigh
-          ? 'border-red-500/70 bg-red-950/30 text-red-100'
-          : 'border-amber-500/60 bg-amber-950/25 text-amber-50'
-      }`}
+      className={`aa-modal ${isHigh ? 'aa-modal-high' : 'aa-modal-warn'}`}
+      onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span
-            className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
-              isHigh ? 'bg-red-500/30 text-red-200' : 'bg-amber-500/30 text-amber-200'
-            }`}
-          >
-            {isHigh ? '高危操作确认' : '需要确认'}
-          </span>
-          <span className="text-sm font-medium">{approval.title}</span>
-          <span className="text-xs opacity-70">({approval.toolName})</span>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`aa-badge ${isHigh ? 'aa-badge-danger' : 'aa-badge-warn'}`}>
+              {isHigh ? '⚠ 高危操作确认' : '🛡️ 需要确认'}
+            </span>
+            <h3 className="m-0 text-sm font-semibold aa-text-heading">{approval.title}</h3>
+            <span className="aa-badge aa-badge-muted font-mono">{approval.toolName}</span>
+          </div>
+          {contextTitle && (
+            <div className="mt-1 truncate text-[11px] aa-text-muted">来源任务：{contextTitle}</div>
+          )}
         </div>
-        <span className="text-xs opacity-70">
-          到期：{new Date(approval.expiresAt).toLocaleString()}
-        </span>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-[11px] aa-text-muted">
+            到期：{new Date(approval.expiresAt).toLocaleString()}
+          </span>
+          {onToggleMinimize && (
+            <button
+              type="button"
+              onClick={() => onToggleMinimize(true)}
+              className="aa-btn aa-btn-sm aa-btn-ghost"
+            >
+              收起查看上下文
+            </button>
+          )}
+        </div>
       </div>
 
       {approval.triggeredAfterUntrustedData && (
-        <div className="mt-2 rounded-lg border border-yellow-500/50 bg-yellow-500/15 px-3 py-1.5 text-xs text-yellow-200">
+        <div className="aa-banner-warn mt-3 rounded-lg px-3 py-2 text-xs leading-relaxed">
           提示：此操作紧接在读取外部日志/文档/命令输出之后触发，请仔细核对命令与目标路径是否符合你的真实意图。
         </div>
       )}
 
       {approval.reasons.length > 0 && (
-        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs opacity-90">
+        <ul className="mt-3 list-disc space-y-0.5 pl-5 text-xs aa-text-secondary">
           {approval.reasons.map((r, i) => (
             <li key={i}>{r}</li>
           ))}
@@ -75,38 +144,54 @@ export function ApprovalCard({ approval, onDecision }: ApprovalCardProps) {
 
       {approval.editableCommand ? (
         <div className="mt-3 space-y-1.5">
-          <div className="flex items-center justify-between text-xs opacity-80">
-            <span>Shell：{approval.editableCommand.shell}</span>
-            <span>工作目录：{approval.editableCommand.cwd}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs aa-text-muted">
+            <span>
+              Shell：<strong className="aa-text-heading">{approval.editableCommand.shell}</strong>
+            </span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate font-mono text-[11px]" title={approval.editableCommand.cwd}>
+                工作目录：{approval.editableCommand.cwd}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(approval.editableCommand?.cwd ?? '').catch(() => {})
+                  setCopiedCwd(true)
+                  setTimeout(() => setCopiedCwd(false), 1500)
+                }}
+                className="aa-md-copy-btn"
+              >
+                {copiedCwd ? '已复制' : '复制'}
+              </button>
+            </div>
           </div>
           <textarea
             aria-label="待审批命令"
             value={editedCommand}
             onChange={(e) => setEditedCommand(e.target.value)}
-            rows={3}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950/90 p-2.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+            rows={4}
+            className="aa-textarea w-full rounded-lg p-2.5 font-mono text-xs leading-relaxed"
           />
         </div>
       ) : (
-        <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-950/70 p-2.5 text-xs text-slate-200">
+        <pre className="aa-code-box mt-3 max-h-48 overflow-auto whitespace-pre-wrap text-xs">
           {approval.summary}
         </pre>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-3" style={{ borderTop: '1px solid var(--aa-border)' }}>
         {approval.allowSessionWriteTrust ? (
-          <label className="flex cursor-pointer items-center gap-2 text-xs opacity-90">
+          <label className="flex cursor-pointer items-center gap-2 text-xs aa-text-secondary">
             <input
               type="checkbox"
               checked={trustWrite}
               onChange={(e) => setTrustWrite(e.target.checked)}
-              className="rounded border-slate-600"
             />
             本会话允许同类写入（{approval.toolName}）
           </label>
         ) : (
-          <span className="text-xs opacity-70">
-            {approval.editableCommand ? '编辑命令后允许会重新经过 AST 安全校验' : ''}
+          <span className="text-[11px] aa-text-muted">
+            {approval.editableCommand ? '编辑命令后允许会重新经过 AST 安全校验' : '确认后将继续执行下一步'}
           </span>
         )}
 
@@ -115,7 +200,7 @@ export function ApprovalCard({ approval, onDecision }: ApprovalCardProps) {
             type="button"
             disabled={submitting}
             onClick={() => void submit('deny')}
-            className="rounded-lg border border-slate-600 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            className="aa-btn"
           >
             拒绝
           </button>
@@ -123,14 +208,24 @@ export function ApprovalCard({ approval, onDecision }: ApprovalCardProps) {
             type="button"
             disabled={submitting}
             onClick={() => void submit('approve')}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${
-              isHigh ? 'bg-red-600 hover:bg-red-500' : 'bg-sky-600 hover:bg-sky-500'
-            }`}
+            className={`aa-btn ${isHigh ? 'aa-btn-danger-solid' : 'aa-btn-primary'}`}
           >
             {submitting ? '提交中...' : '允许本次'}
           </button>
         </div>
       </div>
+    </div>
+  )
+
+  return (
+    <div
+      className="aa-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={approval.title}
+      onClick={() => onToggleMinimize?.(true)}
+    >
+      {content}
     </div>
   )
 }

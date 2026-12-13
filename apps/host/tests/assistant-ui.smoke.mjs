@@ -16,7 +16,7 @@ function findBrowserExecutable() {
   return candidates.find((p) => p && existsSync(p))
 }
 
-test('built ai-assistant plugin renders chat approval, scenarios, full-auto schedule guard, and open-run intent', async (t) => {
+test('built ai-assistant plugin renders light theme, modal/dock approval, GFM markdown, process-above-answer order, scenarios, full-auto guard, and open-run intent', async (t) => {
   const dist = resolve(import.meta.dirname, '../../../plugins/ai-assistant/dist')
   assert.ok(existsSync(join(dist, 'index.html')), '请先构建 plugins/ai-assistant')
 
@@ -85,6 +85,17 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
     }, ev)
   }
 
+  const finalMarkdownAnswer = [
+    '结论：**没有 Critical（严重）级事件**，已完成 `sys_event_logs` 与 `shell_exec` 排查。',
+    '',
+    '## Error 级（需关注程度低）',
+    '',
+    '| 时间 | 来源 / ID | 内容 | 判断 |',
+    '|---|---|---|---|',
+    '| 12-13 03:35 | Volsnap / 36 | 卷影存储达到上限 | **与 C 盘空间有关** |',
+    '| 12-13 01:30 | SCM / 7000 | `AndrowsSvr` 启动失败 | 疑似卸载残留 |'
+  ].join('\n')
+
   await page.exposeFunction('invokeAssistant', (op, args) => {
     validatePluginArguments(`plugin:assistant:${op}`, args)
 
@@ -145,6 +156,28 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
         const inp = args[0]
         const sess = sessions.find((s) => s.id === inp.sessionId)
         sess.messages.push({ id: 'u1', role: 'user', content: inp.text, createdAt: Date.now() })
+        const existingLog = {
+          id: 'tc-log-1',
+          stepId: 'st1',
+          toolName: 'sys_event_logs',
+          riskClass: 'read',
+          trustBoundary: 'untrusted_data',
+          argsSummary: '{"logName":"System"}',
+          status: 'succeeded',
+          outputSummary: '已读取 20 条日志',
+          startedAt: Date.now() - 500,
+          finishedAt: Date.now()
+        }
+        const pendingShell = {
+          id: 'tc-shell-1',
+          stepId: 'st1',
+          toolName: 'shell_exec',
+          riskClass: 'exec',
+          trustBoundary: 'untrusted_data',
+          argsSummary: '{"command":"Get-Process"}',
+          status: 'awaiting_approval',
+          startedAt: Date.now()
+        }
         const run = {
           id: 'run-chat-1',
           source: 'chat',
@@ -153,7 +186,16 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
           title: sess.title,
           mode: 'interactive',
           createdAt: Date.now(),
-          steps: [{ id: 'st1', index: 0, kind: 'agent', title: '对话处理', status: 'awaiting_approval', toolCalls: [] }],
+          steps: [
+            {
+              id: 'st1',
+              index: 0,
+              kind: 'agent',
+              title: '对话处理',
+              status: 'awaiting_approval',
+              toolCalls: [existingLog, pendingShell]
+            }
+          ],
           artifacts: [],
           approvals: [],
           pendingApproval: {
@@ -168,7 +210,7 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
             args: { shell: 'powershell', command: 'Get-Process' },
             editableCommand: { shell: 'powershell', command: 'Get-Process', cwd: 'D:\\Office' },
             reasons: ['常规诊断命令'],
-            triggeredAfterUntrustedData: false,
+            triggeredAfterUntrustedData: true,
             allowSessionWriteTrust: false,
             createdAt: Date.now(),
             expiresAt: Date.now() + 3600_000
@@ -184,10 +226,31 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
         const r = runs.get(decision.runId)
         r.pendingApproval = undefined
         r.status = 'completed'
-        r.outputText = '命令执行完成，已整理结果。'
+        r.steps[0].status = 'completed'
+        if (r.steps[0].toolCalls[1]) {
+          r.steps[0].toolCalls[1].status = 'succeeded'
+          r.steps[0].toolCalls[1].finishedAt = Date.now()
+          r.steps[0].toolCalls[1].outputSummary = '命令执行完成'
+        }
+        r.outputText = finalMarkdownAnswer
         if (r.sessionId) {
           const sess = sessions.find((s) => s.id === r.sessionId)
-          sess.messages.push({ id: 'a1', role: 'assistant', content: r.outputText, createdAt: Date.now() })
+          sess.messages.push(
+            {
+              id: 'a-tool',
+              role: 'assistant',
+              content: '',
+              reasoning: '需要同时查看系统事件日志并运行只读 PowerShell 统计。',
+              toolCalls: [
+                { id: 'tc-log-1', name: 'sys_event_logs', argumentsJson: '{"logName":"System"}' },
+                { id: 'tc-shell-1', name: 'shell_exec', argumentsJson: JSON.stringify({ command: decision.editedCommand || 'Get-Process' }) }
+              ],
+              createdAt: Date.now()
+            },
+            { id: 't1', role: 'tool', toolCallId: 'tc-log-1', toolName: 'sys_event_logs', content: '{"count":12}', createdAt: Date.now() },
+            { id: 't2', role: 'tool', toolCallId: 'tc-shell-1', toolName: 'shell_exec', content: '{"exitCode":0}', createdAt: Date.now() },
+            { id: 'a1', role: 'assistant', content: finalMarkdownAnswer, createdAt: Date.now() }
+          )
         }
         setTimeout(() => void dispatchEventToPage({ type: 'run-status', runId: r.id, status: 'completed', run: r }), 20)
         return { accepted: true }
@@ -290,23 +353,63 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
   await page.goto('http://fixture.local/index.html')
   await page.getByText('Mock模型 (qwen-test)').waitFor()
 
-  // 1. 对话与内联审批（编辑命令后允许）
-  await page.getByPlaceholder(/输入你的办公需求/).fill('检查当前进程')
+  // 0. 切换亮色主题并校验背景色确实切换为浅色 (#f8fafc -> rgb(248, 250, 252))
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'light')
+    document.body.setAttribute('data-theme', 'light')
+  })
+  const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+  assert.equal(lightBg, 'rgb(248, 250, 252)')
+
+  // 1. 对话：审批居中弹窗 -> 收起查看上下文变为底部停靠条 -> 重新打开 -> 编辑命令并允许
+  await page.getByPlaceholder(/输入你的办公需求/).fill('看看最近 24 小时系统事件日志有没有严重报错')
   await page.getByRole('button', { name: '发送', exact: true }).click()
-  const approvalCard = page.getByTestId('approval-card')
-  await approvalCard.waitFor()
+
+  const approvalDialog = page.getByRole('dialog')
+  await approvalDialog.waitFor()
+  await page.getByTestId('approval-card').waitFor()
+  await page.getByRole('button', { name: '收起查看上下文' }).click()
+  await page.getByTestId('approval-dock').waitFor()
+  assert.equal(await page.getByTestId('approval-card').count(), 0)
+
+  await page.getByRole('button', { name: '打开确认弹窗' }).click()
+  await page.getByTestId('approval-card').waitFor()
   await page.getByLabel('待审批命令').fill('Get-Process | Select-Object -First 3')
   await page.getByRole('button', { name: '允许本次' }).click()
-  await page.getByText('命令执行完成，已整理结果。').waitFor()
+
+  // 2. 验证 Markdown 格式化输出（GFM 表格 / 标题 / 加粗 / 行内代码）与顺序（执行过程在最终结果上方）
+  const finalCard = page.getByTestId('assistant-final-answer')
+  await finalCard.locator('table').waitFor()
+  assert.equal(await finalCard.locator('h2').count(), 1)
+  assert.equal(await finalCard.locator('thead th').count(), 4)
+  assert.equal(await finalCard.locator('tbody tr').count(), 2)
+  assert.ok((await finalCard.locator('strong').count()) >= 2)
+  assert.ok((await finalCard.locator('code').count()) >= 2)
+  assert.equal((await finalCard.innerText()).includes('|---|'), false)
+
+  const processPanel = page.getByTestId('turn-process-panel')
+  await processPanel.waitFor()
+  const processBox = await processPanel.boundingBox()
+  const finalBox = await finalCard.boundingBox()
+  assert.ok(processBox && finalBox, 'processPanel 与 finalCard 应有布局坐标')
+  assert.ok(processBox.y < finalBox.y, '执行过程折叠面板必须位于最终回答上方')
+
+  // 完成后执行过程默认折叠，点击展开详情可见历史工具调用记录
+  assert.equal(await processPanel.getByText('sys_event_logs').count(), 0)
+  await processPanel.getByRole('button').first().click()
+  await processPanel.getByText('sys_event_logs').waitFor()
+  await processPanel.getByText('shell_exec').waitFor()
+
   assert.equal(approvalsReceived.length, 1)
   assert.equal(approvalsReceived[0].editedCommand, 'Get-Process | Select-Object -First 3')
 
-  // 2. 办公场景运行周报并展示产出物
+  // 3. 办公场景运行周报并展示产出物与 Markdown 渲染
   await page.getByRole('button', { name: '办公场景' }).click()
   await page.getByRole('button', { name: '立即运行' }).click()
   await page.getByText('周报-2026-12-13.md').first().waitFor()
+  await page.locator('h1', { hasText: '本周工作周报' }).waitFor()
 
-  // 3. 定时任务：完全自动模式必须勾选风险确认才能保存
+  // 4. 定时任务：完全自动模式必须勾选风险确认才能保存
   await page.getByRole('button', { name: '定时任务', exact: true }).click()
   await page.getByRole('button', { name: '+ 新建定时任务' }).click()
   await page.getByLabel('任务名称').fill('自动巡检')
@@ -317,7 +420,7 @@ test('built ai-assistant plugin renders chat approval, scenarios, full-auto sche
   await page.getByRole('button', { name: '保存任务' }).click()
   await page.getByText('完全自动', { exact: true }).waitFor()
 
-  // 4. open-run Intent 跳转定位到挂起审批的定时任务 Run
+  // 5. open-run Intent 跳转定位到挂起审批的定时任务 Run 并弹出确认框
   await page.evaluate(() => window.__emitIntent({ type: 'open-run', runId: 'run-intent-1' }))
   await page.getByText('定时：磁盘清理检查').first().waitFor()
   await page.getByTestId('approval-card').waitFor()

@@ -83,6 +83,15 @@ export function SchedulesView(props: SchedulesViewProps) {
     props.onClearDraft()
   }, [props.draftFromScenario])
 
+  useEffect(() => {
+    if (!modalOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModalOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [modalOpen])
+
   const openNew = () => {
     setEditingId(undefined)
     setName('我的定时助手任务')
@@ -198,15 +207,15 @@ export function SchedulesView(props: SchedulesViewProps) {
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+      <div className="aa-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">定时任务调度</h2>
-          <p className="mt-0.5 text-xs text-slate-400">
+          <h2 className="text-base font-semibold aa-text-heading">定时任务调度</h2>
+          <p className="mt-0.5 text-xs aa-text-muted">
             仅在豆角工具箱运行期间（含托盘常驻）调度；休眠或关机错过的任务按单任务策略跳过或 24 小时内补跑一次。
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/60 px-3 py-1.5 text-xs text-slate-200">
+          <label className="aa-subcard flex cursor-pointer items-center gap-2 rounded-xl px-3 py-1.5 text-xs aa-text-secondary">
             <input
               type="checkbox"
               checked={Boolean(props.status?.schedulerPaused)}
@@ -217,7 +226,7 @@ export function SchedulesView(props: SchedulesViewProps) {
           <button
             type="button"
             onClick={openNew}
-            className="rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+            className="aa-btn aa-btn-primary"
           >
             + 新建定时任务
           </button>
@@ -225,12 +234,12 @@ export function SchedulesView(props: SchedulesViewProps) {
       </div>
 
       {props.tasks.length > 0 && props.status && !props.status.autoStartEnabled && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/40 bg-sky-950/25 px-4 py-3 text-xs text-sky-200">
+        <div className="aa-banner-info flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
           <span>你已创建定时任务，建议开启「开机自启」以确保电脑重启后豆角常驻托盘按时调度。</span>
           <button
             type="button"
             onClick={() => void props.onEnableAutoStart()}
-            className="rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
+            className="aa-btn aa-btn-sm aa-btn-primary"
           >
             一键开启开机自启
           </button>
@@ -238,30 +247,24 @@ export function SchedulesView(props: SchedulesViewProps) {
       )}
 
       {props.tasks.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 p-10 text-center text-xs text-slate-500">
+        <div className="aa-card rounded-2xl border-dashed p-10 text-center text-xs aa-text-subtle">
           暂无定时任务，可点击右上角「+ 新建定时任务」或从办公场景页直接创建。
         </div>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {props.tasks.map((task) => (
-            <div key={task.id} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+            <div key={task.id} className="aa-card rounded-2xl p-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-100">{task.name}</span>
-                    {task.mode === 'full-auto' && (
-                      <span className="rounded bg-amber-500/25 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                        完全自动
-                      </span>
-                    )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold aa-text-heading">{task.name}</span>
+                    {task.mode === 'full-auto' && <span className="aa-badge aa-badge-warn">完全自动</span>}
                     {task.consecutiveFailures >= 3 && (
-                      <span className="rounded bg-red-500/25 px-2 py-0.5 text-[10px] font-semibold text-red-300">
-                        连续失败已暂停
-                      </span>
+                      <span className="aa-badge aa-badge-danger">连续失败已暂停</span>
                     )}
                   </div>
-                  <div className="mt-1 text-xs text-slate-400">{describeTrigger(task.trigger)}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
+                  <div className="mt-1 text-xs aa-text-muted">{describeTrigger(task.trigger)}</div>
+                  <div className="mt-0.5 text-[11px] aa-text-subtle">
                     下次触发：{task.nextRunAt ? new Date(task.nextRunAt).toLocaleString() : '未排期 / 已停用'}
                   </div>
                 </div>
@@ -275,7 +278,7 @@ export function SchedulesView(props: SchedulesViewProps) {
               </div>
 
               {task.lastRun && (
-                <div className="mt-3 flex items-center justify-between rounded-lg bg-slate-950/70 px-3 py-1.5 text-[11px] text-slate-400">
+                <div className="aa-subcard mt-3 flex items-center justify-between rounded-lg px-3 py-1.5 text-[11px] aa-text-muted">
                   <span className="truncate">
                     上次：{task.lastRun.status} {task.lastRun.summary ? `· ${task.lastRun.summary}` : ''}
                   </span>
@@ -283,7 +286,7 @@ export function SchedulesView(props: SchedulesViewProps) {
                     <button
                       type="button"
                       onClick={() => void props.onInspectRun(task.lastRun!.runId)}
-                      className="ml-2 shrink-0 text-sky-400 hover:underline"
+                      className="aa-btn aa-btn-sm aa-btn-ghost aa-text-primary ml-2 shrink-0"
                     >
                       查看
                     </button>
@@ -295,21 +298,21 @@ export function SchedulesView(props: SchedulesViewProps) {
                 <button
                   type="button"
                   onClick={() => void props.onRunTaskNow(task.id)}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
+                  className="aa-btn aa-btn-sm"
                 >
                   立即试跑
                 </button>
                 <button
                   type="button"
                   onClick={() => openEdit(task)}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
+                  className="aa-btn aa-btn-sm"
                 >
                   编辑
                 </button>
                 <button
                   type="button"
                   onClick={() => void props.onDeleteTask(task.id)}
-                  className="rounded-lg border border-red-900/60 bg-red-950/40 px-2.5 py-1 text-red-300 hover:bg-red-900/40"
+                  className="aa-btn aa-btn-sm aa-btn-danger-soft"
                 >
                   删除
                 </button>
@@ -320,46 +323,54 @@ export function SchedulesView(props: SchedulesViewProps) {
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="max-h-[90vh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-xl">
+        <div
+          className="aa-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingId ? '编辑定时任务' : '新建定时任务'}
+          onClick={() => setModalOpen(false)}
+        >
+          <div className="aa-modal space-y-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-100">{editingId ? '编辑定时任务' : '新建定时任务'}</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-200">
+              <h3 className="m-0 text-base font-semibold aa-text-heading">
+                {editingId ? '编辑定时任务' : '新建定时任务'}
+              </h3>
+              <button type="button" onClick={() => setModalOpen(false)} className="aa-btn aa-btn-sm aa-btn-ghost">
                 ✕
               </button>
             </div>
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="mb-1 block text-slate-400">任务名称</label>
+                <label className="mb-1 block aa-text-muted">任务名称</label>
                 <input
                   aria-label="任务名称"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                  className="aa-input w-full rounded-xl px-3 py-2"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-slate-400">执行内容类型</label>
+                  <label className="mb-1 block aa-text-muted">执行内容类型</label>
                   <select
                     aria-label="执行内容类型"
                     value={targetType}
                     onChange={(e) => setTargetType(e.target.value as 'scenario' | 'prompt')}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-select w-full rounded-xl px-3 py-2"
                   >
                     <option value="scenario">预制办公场景</option>
                     <option value="prompt">自由提示词</option>
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-slate-400">触发频率</label>
+                  <label className="mb-1 block aa-text-muted">触发频率</label>
                   <select
                     aria-label="触发频率"
                     value={triggerKind}
                     onChange={(e) => setTriggerKind(e.target.value as AssistantTriggerConfig['kind'])}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-select w-full rounded-xl px-3 py-2"
                   >
                     <option value="daily">每天</option>
                     <option value="weekly">每周</option>
@@ -373,12 +384,12 @@ export function SchedulesView(props: SchedulesViewProps) {
 
               {targetType === 'scenario' ? (
                 <div>
-                  <label className="mb-1 block text-slate-400">选择场景</label>
+                  <label className="mb-1 block aa-text-muted">选择场景</label>
                   <select
                     aria-label="选择场景"
                     value={scenarioId}
                     onChange={(e) => setScenarioId(e.target.value as AssistantScenarioDescriptor['id'])}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-select w-full rounded-xl px-3 py-2"
                   >
                     {schedulableScenarios.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -389,14 +400,14 @@ export function SchedulesView(props: SchedulesViewProps) {
                 </div>
               ) : (
                 <div>
-                  <label className="mb-1 block text-slate-400">任务提示词</label>
+                  <label className="mb-1 block aa-text-muted">任务提示词</label>
                   <textarea
                     aria-label="任务提示词"
                     rows={3}
                     value={promptText}
                     onChange={(e) => setPromptText(e.target.value)}
                     placeholder="描述定时自动执行的指令..."
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-slate-100"
+                    className="aa-textarea w-full rounded-xl p-2.5"
                   />
                 </div>
               )}
@@ -404,43 +415,43 @@ export function SchedulesView(props: SchedulesViewProps) {
               {(triggerKind === 'daily' || triggerKind === 'weekly' || triggerKind === 'monthly') && (
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="mb-1 block text-slate-400">时</label>
+                    <label className="mb-1 block aa-text-muted">时</label>
                     <input
                       type="number"
                       min={0}
                       max={23}
                       value={hour}
                       onChange={(e) => setHour(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                      className="aa-input w-full rounded-xl px-3 py-2"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-slate-400">分</label>
+                    <label className="mb-1 block aa-text-muted">分</label>
                     <input
                       type="number"
                       min={0}
                       max={59}
                       value={minute}
                       onChange={(e) => setMinute(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                      className="aa-input w-full rounded-xl px-3 py-2"
                     />
                   </div>
                   {triggerKind === 'daily' && (
-                    <label className="flex items-center gap-2 pt-5 text-slate-200">
+                    <label className="flex items-center gap-2 pt-5 aa-text-secondary">
                       <input type="checkbox" checked={weekdaysOnly} onChange={(e) => setWeekdaysOnly(e.target.checked)} />
                       仅工作日
                     </label>
                   )}
                   {triggerKind === 'monthly' && (
                     <div>
-                      <label className="mb-1 block text-slate-400">每月几号</label>
+                      <label className="mb-1 block aa-text-muted">每月几号</label>
                       <input
                         type="number"
                         min={1}
                         max={31}
                         value={dayOfMonth}
                         onChange={(e) => setDayOfMonth(Number(e.target.value))}
-                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                        className="aa-input w-full rounded-xl px-3 py-2"
                       />
                     </div>
                   )}
@@ -449,34 +460,34 @@ export function SchedulesView(props: SchedulesViewProps) {
 
               {triggerKind === 'interval' && (
                 <div>
-                  <label className="mb-1 block text-slate-400">间隔分钟数（最短 15 分钟）</label>
+                  <label className="mb-1 block aa-text-muted">间隔分钟数（最短 15 分钟）</label>
                   <input
                     type="number"
                     min={15}
                     value={everyMinutes}
                     onChange={(e) => setEveryMinutes(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-input w-full rounded-xl px-3 py-2"
                   />
                 </div>
               )}
 
               {triggerKind === 'startup' && (
                 <div>
-                  <label className="mb-1 block text-slate-400">启动后延迟（1–30 分钟）</label>
+                  <label className="mb-1 block aa-text-muted">启动后延迟（1–30 分钟）</label>
                   <input
                     type="number"
                     min={1}
                     max={30}
                     value={delayMinutes}
                     onChange={(e) => setDelayMinutes(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-input w-full rounded-xl px-3 py-2"
                   />
                 </div>
               )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-slate-400">无人值守权限模式</label>
+                  <label className="mb-1 block aa-text-muted">无人值守权限模式</label>
                   <select
                     aria-label="无人值守权限模式"
                     value={mode}
@@ -485,19 +496,19 @@ export function SchedulesView(props: SchedulesViewProps) {
                       setMode(next)
                       if (next === 'standard') setFullAutoConfirmed(false)
                     }}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-select w-full rounded-xl px-3 py-2"
                   >
                     <option value="standard">标准模式（仅放行已预批准动作，其余挂起）</option>
                     <option value="full-auto">完全自动（含常规写入与普通命令，设硬上限）</option>
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-slate-400">错过触发策略</label>
+                  <label className="mb-1 block aa-text-muted">错过触发策略</label>
                   <select
                     aria-label="错过触发策略"
                     value={missedPolicy}
                     onChange={(e) => setMissedPolicy(e.target.value as 'skip' | 'run-once')}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                    className="aa-select w-full rounded-xl px-3 py-2"
                   >
                     <option value="run-once">24 小时内补跑一次</option>
                     <option value="skip">直接跳过</option>
@@ -506,9 +517,9 @@ export function SchedulesView(props: SchedulesViewProps) {
               </div>
 
               {mode === 'full-auto' && (
-                <div className="rounded-xl border border-amber-500/50 bg-amber-950/30 p-3 text-amber-100">
+                <div className="aa-banner-warn rounded-xl p-3">
                   <div className="font-semibold">安全风险提示（完全自动模式）</div>
-                  <p className="mt-1 opacity-90">
+                  <p className="mt-1 leading-relaxed opacity-90">
                     模型在执行期间可无需确认直接执行常规文件写入与普通本机命令（单次上限 20 步 / 10 条命令 / 15 分钟；高危命令仍会挂起，硬拒绝命令仍拦截）。
                   </p>
                   <label className="mt-2 flex cursor-pointer items-center gap-2 font-medium">
@@ -523,16 +534,16 @@ export function SchedulesView(props: SchedulesViewProps) {
               )}
 
               <div className="flex flex-wrap items-center gap-4">
-                <label className="flex items-center gap-2 text-slate-200">
+                <label className="flex items-center gap-2 aa-text-secondary">
                   <input type="checkbox" checked={acPowerOnly} onChange={(e) => setAcPowerOnly(e.target.checked)} />
                   仅在接通电源时运行
                 </label>
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-400">通知：</span>
+                  <span className="aa-text-muted">通知：</span>
                   <select
                     value={notify}
                     onChange={(e) => setNotify(e.target.value as 'always' | 'on-failure' | 'never')}
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
+                    className="aa-select rounded-lg px-2 py-1"
                   >
                     <option value="always">每次完成或失败</option>
                     <option value="on-failure">仅失败或需审批</option>
@@ -542,9 +553,7 @@ export function SchedulesView(props: SchedulesViewProps) {
               </div>
 
               {formError && (
-                <div className="rounded-lg border border-red-500/40 bg-red-950/30 px-3 py-2 text-red-200">
-                  {formError}
-                </div>
+                <div className="aa-banner-danger rounded-lg px-3 py-2">{formError}</div>
               )}
             </div>
 
@@ -552,7 +561,7 @@ export function SchedulesView(props: SchedulesViewProps) {
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs text-slate-200"
+                className="aa-btn"
               >
                 取消
               </button>
@@ -560,7 +569,7 @@ export function SchedulesView(props: SchedulesViewProps) {
                 type="button"
                 disabled={saving}
                 onClick={() => void submitForm()}
-                className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                className="aa-btn aa-btn-primary"
               >
                 {saving ? '保存中...' : '保存任务'}
               </button>

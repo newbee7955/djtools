@@ -16,8 +16,8 @@
       "doujiao": ">=1.6.9",
       "pluginApi": "^1.0.0"
     },
-    "size": 63852,
-    "sha256": "2af436ccfe406d1878bb5cd28bce5c2670a34347368e73af12f9646c5e7fe533"
+    "size": 70421,
+    "sha256": "67030fc8bcee69d86050917a78d14424a8ccaf4775588240afcd145f3fdecbf4"
   },
   {
     "id": "clipboard-history",
