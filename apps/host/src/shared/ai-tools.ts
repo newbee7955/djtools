@@ -1,5 +1,5 @@
 export interface ToolContext {
-  source: 'host' | 'mcp'
+  source: 'host' | 'mcp' | 'agent'
   clientId: string
   signal?: AbortSignal
 }
@@ -20,7 +20,7 @@ export interface ToolCallRecord {
   id: string
   toolName: string
   clientId: string
-  source: 'host' | 'mcp'
+  source: 'host' | 'mcp' | 'agent'
   status: 'running' | 'succeeded' | 'failed' | 'denied'
   startedAt: number
   finishedAt?: number

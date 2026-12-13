@@ -82,6 +82,7 @@ export type AiUsagePurpose =
   | 'ask'
   | 'embedding'
   | 'video-analyzer'
+  | 'assistant'
 
 export interface AiProviderProfile {
   id: string

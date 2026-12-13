@@ -33,6 +33,7 @@ import {
   AiClientError,
   chatComplete,
   chatStream,
+  chatStreamWithTools,
   createEmbeddings,
   listRemoteModels,
   testChatConnection,
@@ -41,7 +42,10 @@ import {
   type AiChatRequest,
   type AiChatResult,
   type AiEmbeddingResult,
-  type AiRequestOptions
+  type AiRequestOptions,
+  type AiToolChatRequest,
+  type AiToolChatResult,
+  type AiToolStreamEvent
 } from './openai-compat.ts'
 
 interface PersistedProvider {
@@ -567,6 +571,81 @@ export class AiServiceCore {
         }
       )
     )
+  }
+
+  public getActiveChatProviderInfo(providerId?: string): {
+    id: string
+    name: string
+    baseUrl: string
+    model: string
+    supportsVision: boolean
+  } | null {
+    const provider = providerId
+      ? this.providers.find((p) => p.id === providerId) ?? null
+      : this.resolveChatProvider()
+    if (!provider) return null
+    return {
+      id: provider.id,
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      model: provider.model,
+      supportsVision: provider.supportsVision
+    }
+  }
+
+  public async chatStreamWithTools(
+    purpose: AiUsagePurpose,
+    request: AiToolChatRequest,
+    onEvent: (event: AiToolStreamEvent) => void,
+    options?: {
+      providerId?: string
+      signal?: AbortSignal
+      timeoutMsOverride?: number
+      retryDelaysMs?: number[]
+    }
+  ): Promise<AiToolChatResult> {
+    const provider = this.getProviderOrThrow(options?.providerId, purpose)
+    const start = Date.now()
+    try {
+      const result = await chatStreamWithTools(
+        options?.timeoutMsOverride ? { ...provider, timeoutMs: clampTimeoutOverride(options.timeoutMsOverride) } : provider,
+        request,
+        onEvent,
+        {
+          signal: options?.signal,
+          fetchImpl: this.deps.fetchImpl,
+          retryDelaysMs: options?.retryDelaysMs
+        }
+      )
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose,
+        providerId: provider.id,
+        model: result.model,
+        promptTokens: result.usage.promptTokens,
+        completionTokens: result.usage.completionTokens,
+        totalTokens: result.usage.totalTokens,
+        latencyMs: Date.now() - start,
+        success: true
+      })
+      return result
+    } catch (err: unknown) {
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose,
+        providerId: provider.id,
+        model: provider.model,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        latencyMs: Date.now() - start,
+        success: false,
+        errorKind: err instanceof AiClientError ? err.kind : 'network'
+      })
+      throw err
+    }
   }
 
   public async embed(

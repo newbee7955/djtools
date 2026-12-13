@@ -25,6 +25,7 @@ export type CapabilityType =
   | 'disk.clean'
   | 'knowledge.base'
   | 'knowledge.base.ingest'
+  | 'ai.assistant'
   | 'ui.dialog';
 
 export interface NetworkCapability {
@@ -275,6 +276,10 @@ export type PluginIntent =
   | {
       type: 'ingest-directory';
       dirPath: string;
+    }
+  | {
+      type: 'open-run';
+      runId: string;
     };
 
 export interface LanTransferServerStatus {
@@ -781,6 +786,9 @@ export interface DoujiaoSDK {
 
   /** 豆角 AI 知识库收录与管理能力 */
   kb?: KbPluginApi;
+
+  /** 豆角智能助手能力（仅官方 ai-assistant 插件可用） */
+  assistant?: import('./assistant').AssistantPluginApi;
 
   /** UI 交互与通知 */
   ui: {

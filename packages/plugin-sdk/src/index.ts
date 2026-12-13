@@ -2,6 +2,7 @@ import type { DoujiaoSDK, PluginLifecycle } from './types';
 
 export * from './types';
 export * from './object-storage';
+export * from './assistant';
 
 declare const window: any;
 

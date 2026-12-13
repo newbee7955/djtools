@@ -99,6 +99,11 @@ register(
   'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag connector-list connector-save connector-delete connector-test connector-remote-spaces connector-remote-projects connector-import-preview connector-import-selected connector-import-url connector-sync connector-sync-entry connector-cancel connector-status connector-full-reconcile connector-plan connector-execute-plan',
   'knowledge.base',
 )
+register(
+  'assistant',
+  'get-status probe-tool-calling add-authorized-dir remove-authorized-dir list-sessions create-session get-session delete-session send-message promote-run-to-session list-scenarios run-scenario get-run list-runs approve-action cancel-run undo-organize list-tasks save-task delete-task toggle-task run-task-now set-scheduler-paused enable-auto-start open-artifact',
+  'ai.assistant',
+)
 export function requiredCapabilities(channel: string): readonly string[] {
   return capabilities.get(channel) ?? []
 }
@@ -139,6 +144,8 @@ export function permitsPluginFrame(
       (plugin.id !== 'disk-cleaner' || plugin.manifest.publisher !== 'doujiao-official')) ||
     (channel.startsWith('plugin:ai:') &&
       (plugin.id !== 'video-analyzer' || plugin.manifest.publisher !== 'doujiao-official')) ||
+    (channel.startsWith('plugin:assistant:') &&
+      (plugin.id !== 'ai-assistant' || plugin.manifest.publisher !== 'doujiao-official')) ||
     plugin.id !== plugin.manifest.id ||
     !registered ||
     event.sender !== registered ||
@@ -315,6 +322,16 @@ shape('kb', {
   'agent-parse': 'a s s?',
   'agent-ignore agent-publish': 'a s',
   'connector-status': 's?'
+})
+shape('assistant', {
+  'get-status list-sessions list-scenarios list-tasks add-authorized-dir enable-auto-start': '',
+  'probe-tool-calling': 's?',
+  'remove-authorized-dir get-session delete-session get-run cancel-run undo-organize delete-task run-task-now promote-run-to-session':
+    's',
+  'create-session list-runs': 'o?',
+  'send-message run-scenario approve-action save-task open-artifact': 'o',
+  'toggle-task': 's b',
+  'set-scheduler-paused': 'b',
 })
 
 const KB_CHAT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

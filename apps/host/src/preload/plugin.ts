@@ -15,7 +15,8 @@ import type {
   RemoteAssistEvent,
   DiskScanProgressEvent,
   DiskTaskProgressEvent,
-  KbProgressEvent
+  KbProgressEvent,
+  AssistantEvent
 } from '@doujiao/plugin-sdk'
 
 let registeredLifecycle: PluginLifecycle | null = null
@@ -733,6 +734,47 @@ const sdk: DoujiaoSDK = {
       ipcRenderer.on('plugin:kb:progress', handler)
       return () => {
         ipcRenderer.removeListener('plugin:kb:progress', handler)
+      }
+    }
+  },
+
+  assistant: {
+    getStatus: () => ipcRenderer.invoke('plugin:assistant:get-status'),
+    probeToolCalling: (providerId?: string) => ipcRenderer.invoke('plugin:assistant:probe-tool-calling', providerId),
+    addAuthorizedDir: () => ipcRenderer.invoke('plugin:assistant:add-authorized-dir'),
+    removeAuthorizedDir: (dirPath: string) => ipcRenderer.invoke('plugin:assistant:remove-authorized-dir', dirPath),
+    listSessions: () => ipcRenderer.invoke('plugin:assistant:list-sessions'),
+    createSession: (input?: { title?: string }) => ipcRenderer.invoke('plugin:assistant:create-session', input),
+    getSession: (sessionId: string) => ipcRenderer.invoke('plugin:assistant:get-session', sessionId),
+    deleteSession: (sessionId: string) => ipcRenderer.invoke('plugin:assistant:delete-session', sessionId),
+    sendMessage: (input) => ipcRenderer.invoke('plugin:assistant:send-message', input),
+    promoteRunToSession: (runId: string) => ipcRenderer.invoke('plugin:assistant:promote-run-to-session', runId),
+    listScenarios: () => ipcRenderer.invoke('plugin:assistant:list-scenarios'),
+    runScenario: (input) => ipcRenderer.invoke('plugin:assistant:run-scenario', input),
+    getRun: (runId: string) => ipcRenderer.invoke('plugin:assistant:get-run', runId),
+    listRuns: (filter) => ipcRenderer.invoke('plugin:assistant:list-runs', filter),
+    approveAction: (input) => ipcRenderer.invoke('plugin:assistant:approve-action', input),
+    cancelRun: (runId: string) => ipcRenderer.invoke('plugin:assistant:cancel-run', runId),
+    undoOrganize: (batchId: string) => ipcRenderer.invoke('plugin:assistant:undo-organize', batchId),
+    listTasks: () => ipcRenderer.invoke('plugin:assistant:list-tasks'),
+    saveTask: (input) => ipcRenderer.invoke('plugin:assistant:save-task', input),
+    deleteTask: (taskId: string) => ipcRenderer.invoke('plugin:assistant:delete-task', taskId),
+    toggleTask: (taskId: string, enabled: boolean) => ipcRenderer.invoke('plugin:assistant:toggle-task', taskId, enabled),
+    runTaskNow: (taskId: string) => ipcRenderer.invoke('plugin:assistant:run-task-now', taskId),
+    setSchedulerPaused: (paused: boolean) => ipcRenderer.invoke('plugin:assistant:set-scheduler-paused', paused),
+    enableAutoStart: () => ipcRenderer.invoke('plugin:assistant:enable-auto-start'),
+    openArtifact: (input) => ipcRenderer.invoke('plugin:assistant:open-artifact', input),
+    onEvent: (callback: (event: AssistantEvent) => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: AssistantEvent) => {
+        try {
+          callback(event)
+        } catch (err) {
+          console.error('[DoujiaoSDK] 智能助手事件回调异常:', err)
+        }
+      }
+      ipcRenderer.on('plugin:assistant:event', handler)
+      return () => {
+        ipcRenderer.removeListener('plugin:assistant:event', handler)
       }
     }
   },

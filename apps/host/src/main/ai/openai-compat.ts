@@ -67,6 +67,73 @@ export interface AiChatStreamOptions extends AiRequestOptions {
   onReasoning?: (delta: string) => void
 }
 
+export interface AiToolDefinition {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+export interface AiToolCall {
+  id: string
+  name: string
+  argumentsJson: string
+}
+
+export type AiToolChatMessage =
+  | {
+      role: 'system' | 'user'
+      content: string | AiMessageContentPart[]
+    }
+  | {
+      role: 'assistant'
+      content: string | null
+      reasoning_content?: string
+      tool_calls?: Array<{
+        id: string
+        type: 'function'
+        function: {
+          name: string
+          arguments: string
+        }
+      }>
+    }
+  | {
+      role: 'tool'
+      tool_call_id: string
+      content: string
+    }
+
+export interface AiToolChatRequest {
+  messages: AiToolChatMessage[]
+  tools?: AiToolDefinition[]
+  toolChoice?: 'auto' | 'none'
+  temperature?: number
+  maxTokens?: number
+}
+
+export type AiToolStreamEvent =
+  | { type: 'text-delta'; text: string }
+  | { type: 'reasoning-delta'; text: string }
+  | { type: 'tool-call'; call: AiToolCall }
+  | { type: 'usage'; usage: AiTokenUsage }
+  | { type: 'finish'; finishReason: 'stop' | 'tool_calls' | 'length' | 'unknown' }
+
+export interface AiToolChatStreamOptions extends AiRequestOptions {
+  retryDelaysMs?: number[]
+}
+
+export interface AiToolChatResult {
+  content: string
+  reasoning?: string
+  toolCalls: AiToolCall[]
+  finishReason: 'stop' | 'tool_calls' | 'length' | 'unknown'
+  model: string
+  usage: AiTokenUsage
+}
+
 export interface AiEmbeddingResult {
   vectors: Float32Array[]
   model: string
@@ -690,6 +757,254 @@ export async function chatStream(
       usage
     }
   })
+}
+
+function normalizeToolMessages(messages: AiToolChatMessage[]): AiToolChatMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new AiClientError('bad_request', '消息列表不能为空', { retryable: false })
+  }
+  return messages.map((msg) => {
+    if (msg.role === 'user' || msg.role === 'system') {
+      if (!Array.isArray(msg.content)) return msg
+      const hasImage = msg.content.some((part) => part?.type === 'image_url')
+      if (hasImage && msg.role !== 'user') {
+        throw new AiClientError('bad_request', '图片内容只能放在 user 消息中', { retryable: false })
+      }
+      return {
+        ...msg,
+        content: msg.content.map((part) => {
+          if (part?.type !== 'image_url') return part
+          const imageUrl = part.image_url
+          if (
+            !imageUrl ||
+            typeof imageUrl !== 'object' ||
+            typeof imageUrl.url !== 'string' ||
+            !DATA_IMAGE_BASE64_RE.test(imageUrl.url)
+          ) {
+            throw new AiClientError('bad_request', '图片 URL 仅支持 data:image/<type>;base64,... 格式', { retryable: false })
+          }
+          return {
+            type: 'image_url',
+            image_url: {
+              ...imageUrl,
+              detail: imageUrl.detail ?? 'original'
+            }
+          }
+        })
+      }
+    }
+    return msg
+  })
+}
+
+function buildToolChatPayload(config: AiEndpointConfig, request: AiToolChatRequest): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    model: config.model,
+    messages: normalizeToolMessages(request.messages),
+    stream: true,
+    stream_options: { include_usage: true }
+  }
+  if (Array.isArray(request.tools) && request.tools.length > 0) {
+    payload.tools = request.tools
+    if (request.toolChoice) {
+      payload.tool_choice = request.toolChoice
+    }
+  }
+  if (typeof request.temperature === 'number') payload.temperature = request.temperature
+  if (typeof request.maxTokens === 'number') payload.max_tokens = request.maxTokens
+  return payload
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
+    return Promise.resolve()
+  }
+  return raceWithAbort(new Promise<void>((resolve) => setTimeout(resolve, ms)), signal ?? new AbortController().signal)
+}
+
+export async function chatStreamWithTools(
+  config: AiEndpointConfig,
+  request: AiToolChatRequest,
+  onEvent: (event: AiToolStreamEvent) => void,
+  options?: AiToolChatStreamOptions
+): Promise<AiToolChatResult> {
+  const payload = buildToolChatPayload(config, request)
+  const delays = options?.retryDelaysMs ?? [1000, 3000]
+  const maxAttempts = delays.length + 1
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let hasEmitted = false
+    try {
+      return await executeRequest(config, '/chat/completions', payload, options, async (res, signal) => {
+        if (!res.body) {
+          throw new AiClientError('invalid_response', '模型未返回流式响应体', { retryable: false })
+        }
+
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let fullContent = ''
+        let fullReasoning = ''
+        let model = config.model
+        let usage: AiTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+        let finishReason: 'stop' | 'tool_calls' | 'length' | 'unknown' = 'unknown'
+
+        const slots = new Map<number, AiToolCall>()
+        const slotOrder: number[] = []
+        let fallbackIdx = -1
+        let lastFallbackId = ''
+
+        const emit = (ev: AiToolStreamEvent) => {
+          hasEmitted = true
+          onEvent(ev)
+        }
+        const emitContent = (text: string) => {
+          if (!text) return
+          fullContent += text
+          emit({ type: 'text-delta', text })
+        }
+        const emitReasoning = (text: string) => {
+          if (!text) return
+          fullReasoning += text
+          emit({ type: 'reasoning-delta', text })
+        }
+        const thinkSplitter = createThinkTagSplitter(emitContent, emitReasoning)
+
+        const processLine = (rawLine: string) => {
+          const line = rawLine.trim()
+          if (!line.startsWith('data:')) return
+          const data = line.slice(5).trim()
+          if (!data || data === '[DONE]') return
+          let chunk: any
+          try {
+            chunk = JSON.parse(data)
+          } catch {
+            throw new AiClientError('invalid_response', '流式响应包含非法 JSON', { retryable: false })
+          }
+          if (chunk?.error) {
+            throw mapStreamChunkError(chunk.error, config.apiKey)
+          }
+          if (typeof chunk?.model === 'string') model = chunk.model
+          if (chunk?.usage) usage = parseUsage(chunk.usage)
+
+          const choice = chunk?.choices?.[0]
+          if (typeof choice?.finish_reason === 'string') {
+            if (choice.finish_reason === 'stop' || choice.finish_reason === 'tool_calls' || choice.finish_reason === 'length') {
+              finishReason = choice.finish_reason
+            }
+          }
+
+          const deltaObj = choice?.delta as Record<string, unknown> | undefined
+          const reasoningDelta = extractReasoningDelta(deltaObj)
+          if (reasoningDelta) {
+            thinkSplitter.disable()
+            emitReasoning(reasoningDelta)
+          }
+          const contentDelta = deltaObj?.content
+          if (typeof contentDelta === 'string' && contentDelta.length > 0) {
+            thinkSplitter.push(contentDelta)
+          }
+
+          const rawCalls = deltaObj?.tool_calls
+          if (Array.isArray(rawCalls)) {
+            for (const tc of rawCalls) {
+              if (!tc || typeof tc !== 'object') continue
+              let idx: number
+              if (typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0) {
+                idx = tc.index
+              } else {
+                const incomingId = typeof tc.id === 'string' ? tc.id.trim() : ''
+                if (fallbackIdx < 0 || (incomingId && incomingId !== lastFallbackId)) {
+                  fallbackIdx += 1
+                  lastFallbackId = incomingId
+                }
+                idx = 10_000 + fallbackIdx
+              }
+
+              let slot = slots.get(idx)
+              if (!slot) {
+                slot = { id: `call_${slotOrder.length + 1}`, name: '', argumentsJson: '' }
+                slots.set(idx, slot)
+                slotOrder.push(idx)
+              }
+              if (typeof tc.id === 'string' && tc.id) {
+                slot.id = tc.id
+              }
+              const fn = tc.function
+              if (fn && typeof fn === 'object') {
+                if (typeof fn.name === 'string' && fn.name) {
+                  slot.name += fn.name
+                }
+                if (typeof fn.arguments === 'string' && fn.arguments) {
+                  slot.argumentsJson += fn.arguments
+                }
+              }
+            }
+          }
+        }
+
+        let completed = false
+        try {
+          while (true) {
+            throwIfAborted(signal)
+            const { value, done } = await raceWithAbort(reader.read(), signal)
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const lines = buffer.split(/\r?\n/)
+            buffer = lines.pop() ?? ''
+            for (const rawLine of lines) {
+              throwIfAborted(signal)
+              processLine(rawLine)
+            }
+          }
+          buffer += decoder.decode()
+          if (buffer.trim()) {
+            throwIfAborted(signal)
+            processLine(buffer)
+          }
+          thinkSplitter.flush()
+          completed = true
+        } finally {
+          if (!completed) {
+            await reader.cancel().catch(() => {})
+          }
+          reader.releaseLock()
+        }
+
+        const toolCalls = slotOrder.map((idx) => slots.get(idx)!).filter((c) => c.name.length > 0)
+        if (toolCalls.length > 0 && finishReason === 'unknown') {
+          finishReason = 'tool_calls'
+        }
+        for (const call of toolCalls) {
+          emit({ type: 'tool-call', call })
+        }
+        emit({ type: 'usage', usage })
+        emit({ type: 'finish', finishReason })
+
+        return {
+          content: fullContent,
+          ...(fullReasoning ? { reasoning: fullReasoning } : {}),
+          toolCalls,
+          finishReason,
+          model,
+          usage
+        }
+      })
+    } catch (err: unknown) {
+      const canRetry =
+        !hasEmitted &&
+        attempt < maxAttempts - 1 &&
+        !options?.signal?.aborted &&
+        err instanceof AiClientError &&
+        err.retryable
+      if (!canRetry) {
+        throw err
+      }
+      await sleepWithAbort(delays[attempt] ?? 0, options?.signal)
+    }
+  }
+  throw new AiClientError('network', '模型请求重试耗尽', { retryable: false })
 }
 
 export async function createEmbeddings(
