@@ -2,11 +2,79 @@ export const DEFAULT_AI_TIMEOUT_MS = 60_000
 export const MIN_AI_TIMEOUT_MS = 5_000
 export const MAX_AI_TIMEOUT_MS = 300_000
 
-export type AiEmbeddingMode = 'local' | 'remote'
+export type AiEmbeddingMode = 'local' | 'ollama' | 'remote'
+
+export type LocalEmbeddingModelId = 'bge-base-zh-v1.5' | 'bge-m3' | 'qwen3-embedding-0.6b'
+
+export const DEFAULT_LOCAL_EMBEDDING_MODEL_ID: LocalEmbeddingModelId = 'bge-base-zh-v1.5'
+export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
+
+export interface LocalEmbeddingModelOption {
+  id: LocalEmbeddingModelId
+  label: string
+  dims: number
+  approxSizeMb: number
+  maxTokens: number
+  minRecommendedRamGb: number
+  description: string
+}
+
+export const LOCAL_EMBEDDING_MODEL_OPTIONS: readonly LocalEmbeddingModelOption[] = [
+  {
+    id: 'bge-base-zh-v1.5',
+    label: 'bge-base-zh-v1.5（768d · 轻量默认 ~98MB）',
+    dims: 768,
+    approxSizeMb: 98,
+    maxTokens: 512,
+    minRecommendedRamGb: 0,
+    description: '中文检索轻量均衡，下载快、内存占用低'
+  },
+  {
+    id: 'bge-m3',
+    label: 'bge-m3（1024d · 多语言与代码 ~570MB）',
+    dims: 1024,
+    approxSizeMb: 570,
+    maxTokens: 8192,
+    minRecommendedRamGb: 8,
+    description: '中英混排、技术文档与跨语言召回表现优秀'
+  },
+  {
+    id: 'qwen3-embedding-0.6b',
+    label: 'Qwen3-Embedding-0.6B（1024d · 长上下文/代码强 ~585MB）',
+    dims: 1024,
+    approxSizeMb: 585,
+    maxTokens: 32768,
+    minRecommendedRamGb: 8,
+    description: '综合语义、代码检索与长上下文理解最强'
+  }
+]
+
+export interface RecommendedOllamaEmbeddingOption {
+  model: string
+  label: string
+  pullCommand: string
+  dims: number
+}
+
+export const RECOMMENDED_OLLAMA_EMBEDDING_MODELS: readonly RecommendedOllamaEmbeddingOption[] = [
+  {
+    model: 'bge-m3',
+    label: 'bge-m3（1024d · 中英/代码均衡 · ~1.2GB）',
+    pullCommand: 'ollama pull bge-m3',
+    dims: 1024
+  },
+  {
+    model: 'qwen3-embedding:0.6b',
+    label: 'qwen3-embedding:0.6b（1024d · 长上下文/代码强 · ~640MB）',
+    pullCommand: 'ollama pull qwen3-embedding:0.6b',
+    dims: 1024
+  }
+]
 
 export type AiUsagePurpose =
   | 'test-chat'
   | 'test-vision'
+  | 'test-embedding'
   | 'classify'
   | 'vision-ingest'
   | 'relation'
@@ -50,6 +118,9 @@ export interface AiRoleAssignments {
   chatProviderId: string | null
   visionProviderId: string | null
   embeddingMode: AiEmbeddingMode
+  localEmbeddingModelId?: LocalEmbeddingModelId
+  ollamaEmbeddingBaseUrl?: string
+  ollamaEmbeddingModel?: string
   remoteEmbeddingProviderId: string | null
 }
 
@@ -82,6 +153,41 @@ export interface AiServiceStatus {
   recentUsage: AiUsageRecord[]
   usageSummary: AiUsageSummary
   encryptionAvailable: boolean
+  systemTotalMemoryBytes?: number
+}
+
+export interface OllamaModelInfo {
+  name: string
+  sizeBytes: number
+  digest: string
+  isEmbedding: boolean
+  parameterSize?: string
+  quantizationLevel?: string
+}
+
+export interface OllamaGpuStatus {
+  loaded: boolean
+  sizeBytes: number
+  sizeVramBytes: number
+  accelerator: 'gpu' | 'hybrid' | 'cpu' | 'unknown'
+}
+
+export interface OllamaProbeResult {
+  online: boolean
+  baseUrl: string
+  models: OllamaModelInfo[]
+  running?: Record<string, OllamaGpuStatus>
+  error?: string
+}
+
+export interface AiEmbeddingTestResult {
+  ok: boolean
+  latencyMs: number
+  model?: string
+  dims?: number
+  gpu?: OllamaGpuStatus
+  error?: string
+  errorKind?: string
 }
 
 export interface AiTestResult {
@@ -156,6 +262,13 @@ export interface AiServiceHostAPI {
   aiServiceSetRoles: (roles: Partial<AiRoleAssignments>) => Promise<AiServiceStatus>
   aiServiceTestConnection: (providerId: string) => Promise<AiTestResult>
   aiServiceTestVision: (providerId: string) => Promise<AiTestResult>
+  aiServiceTestEmbedding: (input: {
+    mode: 'ollama' | 'remote'
+    baseUrl?: string
+    model?: string
+    providerId?: string
+  }) => Promise<AiEmbeddingTestResult>
+  aiServiceProbeOllama: (baseUrl?: string) => Promise<OllamaProbeResult>
   aiServiceClearUsage: () => Promise<AiServiceStatus>
   aiServiceListModels: (input: { providerId?: string; draft?: AiProviderInput }) => Promise<AiDiscoveredModel[]>
 }
@@ -193,6 +306,51 @@ export function validateAiBaseUrl(rawUrl: string): string {
     throw new Error('Base URL 必须使用 HTTPS（仅 localhost 允许 HTTP）')
   }
   return parsed.href.replace(/\/+$/, '')
+}
+
+export function validateOllamaBaseUrl(rawUrl: string): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+  if (!trimmed || trimmed.length > 2048) {
+    throw new Error('Ollama 地址无效')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('Ollama 地址格式无效')
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Ollama 地址不允许包含凭据')
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Ollama 地址不允许包含查询参数或锚点')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Ollama 地址仅支持 HTTP / HTTPS')
+  }
+  if (!isLocalhostUrl(parsed)) {
+    throw new Error('本机 Ollama 地址仅支持 127.0.0.1 / localhost / [::1]')
+  }
+  let normalized = parsed.href.replace(/\/+$/, '')
+  if (normalized.endsWith('/v1')) {
+    normalized = normalized.slice(0, -3).replace(/\/+$/, '')
+  }
+  return normalized
+}
+
+export function isValidLocalEmbeddingModelId(value: unknown): value is LocalEmbeddingModelId {
+  return value === 'bge-base-zh-v1.5' || value === 'bge-m3' || value === 'qwen3-embedding-0.6b'
+}
+
+export function formatEmbeddingQueryForModel(modelId: string, query: string): string {
+  const lower = String(modelId ?? '').toLowerCase()
+  if (lower.includes('qwen3-embedding')) {
+    return `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:${query}`
+  }
+  if (/^bge-(?:small|base|large)-zh/.test(lower) || lower.includes('bge-base-zh') || lower.includes('bge-small-zh') || lower.includes('bge-large-zh')) {
+    return `为这个句子生成表示以用于检索相关文章：${query}`
+  }
+  return query
 }
 
 export function maskApiKey(apiKey: string): string {

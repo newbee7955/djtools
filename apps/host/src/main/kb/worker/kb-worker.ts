@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { isValidLocalEmbeddingModelId } from '../../../shared/ai-service.ts'
 import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from '../embedding-models.ts'
 import type {
+  KbEmbeddingMode,
   KbHostEmbedReply,
   KbHostEmbedRequest,
   KbReloadModelParams,
@@ -9,7 +11,7 @@ import type {
   KbWorkerRpcRequest,
   KbWorkerRpcResponse
 } from '../worker-client-core.ts'
-import { LocalBgeEmbedder, type EmbedderLike } from './embedder.ts'
+import { LocalOnnxEmbedder, type EmbedderLike } from './embedder.ts'
 import { l2Normalize } from './quantize.ts'
 import type { KbSearchFilters } from './search.ts'
 import { KbIndexCoordinator, type KbTaskPriority } from './watcher.ts'
@@ -33,17 +35,27 @@ const HOST_EMBED_TIMEOUT_MS = 60_000
  */
 class HostBridgedEmbedder implements EmbedderLike {
   public readonly modelId: string
-  public readonly isRemote = true
+  public readonly isRemote: boolean
+  public readonly isCloud: boolean
   public dims: number
 
   private readonly port: WorkerPortLike
+  private readonly batchSize: number
   private readonly pending = new Map<string, PendingHostEmbed>()
   private disposed = false
 
-  constructor(port: WorkerPortLike, modelId: string, dims: number) {
+  constructor(
+    port: WorkerPortLike,
+    modelId: string,
+    dims: number,
+    options?: { isCloud?: boolean; batchSize?: number }
+  ) {
     this.port = port
     this.modelId = modelId
     this.dims = dims
+    this.isCloud = options?.isCloud ?? true
+    this.isRemote = this.isCloud
+    this.batchSize = Math.max(1, options?.batchSize ?? (this.isCloud ? 32 : 16))
   }
 
   public syncDims(dims: number): void {
@@ -92,7 +104,19 @@ class HostBridgedEmbedder implements EmbedderLike {
 
   public async embedDocuments(texts: string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return []
-    return this.request('documents', texts)
+    if (texts.length <= this.batchSize) {
+      return this.request('documents', texts)
+    }
+    const vectors: Float32Array[] = []
+    for (let i = 0; i < texts.length; i += this.batchSize) {
+      if (this.disposed) {
+        throw new Error('HostBridgedEmbedder is disposed')
+      }
+      const slice = texts.slice(i, i + this.batchSize)
+      const batchVectors = await this.request('documents', slice)
+      vectors.push(...batchVectors)
+    }
+    return vectors
   }
 
   public async embedQuery(query: string): Promise<Float32Array> {
@@ -193,7 +217,7 @@ export class KbWorkerRuntime {
 
   private async resolveEmbedder(params: {
     modelsBaseDir?: string
-    embeddingMode?: 'local' | 'remote' | 'none'
+    embeddingMode?: KbEmbeddingMode
     embeddingModel?: string
     dims?: number
   }): Promise<EmbedderLike | null> {
@@ -203,11 +227,23 @@ export class KbWorkerRuntime {
       return null
     }
 
+    if (mode === 'ollama') {
+      const bridge = new HostBridgedEmbedder(
+        this.port,
+        params.embeddingModel ?? 'ollama',
+        params.dims ?? 0,
+        { isCloud: false, batchSize: 16 }
+      )
+      this.bridgedEmbedder = bridge
+      return bridge
+    }
+
     if (mode === 'remote') {
       const bridge = new HostBridgedEmbedder(
         this.port,
         params.embeddingModel ?? 'remote',
-        params.dims ?? 0
+        params.dims ?? 0,
+        { isCloud: true, batchSize: 32 }
       )
       this.bridgedEmbedder = bridge
       return bridge
@@ -217,13 +253,17 @@ export class KbWorkerRuntime {
     if (!params.modelsBaseDir) {
       return null
     }
-    const manager = new EmbeddingModelManager(params.modelsBaseDir)
+    const localModelId = isValidLocalEmbeddingModelId(params.embeddingModel)
+      ? params.embeddingModel
+      : BGE_MODEL_ID
+    const manager = new EmbeddingModelManager(params.modelsBaseDir, { modelId: localModelId })
     const ready = await manager.isReady()
     if (!ready) {
       return null
     }
-    return new LocalBgeEmbedder({
-      modelsBaseDir: params.modelsBaseDir
+    return new LocalOnnxEmbedder({
+      modelsBaseDir: params.modelsBaseDir,
+      modelId: localModelId
     })
   }
 
@@ -411,9 +451,17 @@ export class KbWorkerRuntime {
         if (this.lastInitParams) {
           this.lastInitParams = { ...this.lastInitParams, ...merged }
         }
-        await this.disposeEmbedder()
-        this.embedder = await this.resolveEmbedder(merged)
-        await coordinator.setEmbedder(this.embedder)
+        const prevEmbedder = this.embedder
+        const prevBridged = this.bridgedEmbedder
+        const nextEmbedder = await this.resolveEmbedder(merged)
+        this.embedder = nextEmbedder
+        await coordinator.setEmbedder(nextEmbedder)
+        if (prevBridged && prevBridged !== this.bridgedEmbedder) {
+          prevBridged.dispose()
+        }
+        if (prevEmbedder && prevEmbedder !== nextEmbedder) {
+          await prevEmbedder.dispose().catch(() => {})
+        }
         return coordinator.getStatus()
       }
 

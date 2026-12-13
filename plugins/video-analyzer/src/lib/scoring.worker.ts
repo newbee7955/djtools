@@ -29,24 +29,19 @@ const scope = self as unknown as {
   onmessage: ((event: MessageEvent<Request>) => void) | null
 }
 
-async function toGray(dataUrl: string, width: number, height: number): Promise<Float32Array | null> {
-  try {
-    const blob = await (await fetch(dataUrl)).blob()
-    const bitmap = await createImageBitmap(blob)
-    const canvas = new OffscreenCanvas(width, height)
-    const context = canvas.getContext('2d')
-    if (!context) return null
-    context.drawImage(bitmap, 0, 0, width, height)
-    bitmap.close?.()
-    const { data } = context.getImageData(0, 0, width, height)
-    const gray = new Float32Array(width * height)
-    for (let i = 0; i < width * height; i++) {
-      gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]
-    }
-    return gray
-  } catch {
-    return null
+function bitmapToGray(
+  bitmap: ImageBitmap,
+  context: OffscreenCanvasRenderingContext2D,
+  width: number,
+  height: number
+): Float32Array {
+  context.drawImage(bitmap, 0, 0, width, height)
+  const { data } = context.getImageData(0, 0, width, height)
+  const gray = new Float32Array(width * height)
+  for (let i = 0; i < width * height; i++) {
+    gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]
   }
+  return gray
 }
 
 function dHash(gray: Float32Array, width = 9, height = 8): bigint {
@@ -79,13 +74,18 @@ function laplacianVariance(gray: Float32Array, width: number, height: number): n
 }
 
 let ocrEngine: any | undefined
+let ocrUnavailable = false
 async function recognize(assetsUrl: string, dataUrl: string): Promise<string> {
+  if (ocrUnavailable) return ''
   try {
     if (!ocrEngine) {
       const { createWorker } = await import('tesseract.js')
       // 语言包与引擎由宿主共享池分发，首次访问会触发既有下载确认
       const probe = await fetch(assetsUrl + 'chi_sim.traineddata.gz')
-      if (!probe.ok) throw new Error('ocr-not-ready')
+      if (!probe.ok) {
+        ocrUnavailable = true
+        return ''
+      }
       await probe.body?.cancel()
       ocrEngine = await createWorker('chi_sim+eng', 1, {
         workerPath: assetsUrl + 'ocr-worker.js',
@@ -99,12 +99,15 @@ async function recognize(assetsUrl: string, dataUrl: string): Promise<string> {
     return String(result?.data?.text ?? '')
   } catch {
     ocrEngine = undefined
+    ocrUnavailable = true
     return ''
   }
 }
 
 let embedder: Promise<UniversalEmbedder | undefined> | undefined
-async function embed(assetsUrl: string, dataUrl: string): Promise<Float32Array | undefined> {
+let embedderUnavailable = false
+async function embed(assetsUrl: string, blob: Blob | null, dataUrl: string): Promise<Float32Array | undefined> {
+  if (embedderUnavailable) return undefined
   try {
     embedder ??= (async () => {
       const root = assetsUrl.replace(/\/$/, '')
@@ -120,16 +123,17 @@ async function embed(assetsUrl: string, dataUrl: string): Promise<Float32Array |
     const engine = await embedder
     if (!engine) {
       embedder = undefined
+      embedderUnavailable = true
       return undefined
     }
-    const response = await fetch(dataUrl)
-    const bytes = new Uint8Array(await response.arrayBuffer())
+    const bytes = new Uint8Array(await (blob ? blob.arrayBuffer() : (await fetch(dataUrl)).arrayBuffer()))
     const output = await engine.embedImage(bytes)
     const vector = output.embeddings[0]?.floatEmbedding
     if (!vector?.length) return undefined
     return new Float32Array(vector)
   } catch {
     embedder = undefined
+    embedderUnavailable = true
     return undefined
   }
 }
@@ -150,12 +154,31 @@ async function run(request: Request): Promise<void> {
   const startedAt = Date.now()
   let skipped = 0
 
+  ocrUnavailable = false
+  embedderUnavailable = false
+  const smallCanvas = new OffscreenCanvas(9, 8)
+  const smallCtx = smallCanvas.getContext('2d')
+  const largeCanvas = new OffscreenCanvas(128, 72)
+  const largeCtx = largeCanvas.getContext('2d')
+
   for (let index = 0; index < total; index++) {
     const frame = frames[index]
-    const small = await toGray(frame.dataUrl, 9, 8)
-    hashes[index] = small ? dHash(small) : undefined
-    const large = await toGray(frame.dataUrl, 128, 72)
-    sharpness[index] = large ? laplacianVariance(large, 128, 72) : 0
+    // 每帧只 fetch + 解码一次，复用同一个 ImageBitmap 计算 dHash 与清晰度
+    let blob: Blob | null = null
+    let bitmap: ImageBitmap | null = null
+    try {
+      blob = await (await fetch(frame.dataUrl)).blob()
+      bitmap = await createImageBitmap(blob)
+      hashes[index] = smallCtx ? dHash(bitmapToGray(bitmap, smallCtx, 9, 8)) : undefined
+      sharpness[index] = largeCtx
+        ? laplacianVariance(bitmapToGray(bitmap, largeCtx, 128, 72), 128, 72)
+        : 0
+    } catch {
+      hashes[index] = undefined
+      sharpness[index] = 0
+    } finally {
+      bitmap?.close?.()
+    }
 
     if (mode === 'fast') {
       // 快速模式：只算 pHash 与清晰度，跳过 OCR 与向量（省 90% 以上耗时）
@@ -172,7 +195,7 @@ async function run(request: Request): Promise<void> {
         embeddings[index] = embeddings[index - 1]
       } else {
         ocrText[index] = await recognize(assetsUrl, frame.dataUrl)
-        embeddings[index] = await embed(assetsUrl, frame.dataUrl)
+        embeddings[index] = await embed(assetsUrl, blob, frame.dataUrl)
       }
     }
 
@@ -230,5 +253,10 @@ async function run(request: Request): Promise<void> {
 
 scope.onmessage = (event: MessageEvent<Request>) => {
   if (!event.data || !Array.isArray(event.data.frames)) return
-  void run(event.data)
+  void run(event.data).catch((err) => {
+    scope.postMessage({
+      type: 'error',
+      message: err instanceof Error ? err.message : String(err || '帧打分失败')
+    })
+  })
 }

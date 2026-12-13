@@ -702,13 +702,14 @@ export default function App() {
   const handleDownloadModel = async () => {
     setErrorMsg(null)
     setDownloadingPending(true)
-    setNoticeMsg('已开始下载 bge-base-zh-v1.5 本地向量模型…')
+    const activeModelName = status?.embeddingModelId || status?.model.modelId || 'bge-base-zh-v1.5'
+    setNoticeMsg(`已开始下载 ${activeModelName} 本地向量模型…`)
     try {
       const nextModel = await api.downloadModel()
       setStatus((prev) => (prev ? { ...prev, model: nextModel } : prev))
       await refreshStatus()
       if (nextModel.state === 'ready') {
-        setNoticeMsg('本地向量模型 bge-base-zh-v1.5 已就绪，正在后台补全向量索引')
+        setNoticeMsg(`本地向量模型 ${nextModel.modelId || activeModelName} 已就绪，正在后台补全向量索引`)
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -847,7 +848,9 @@ export default function App() {
           设置
           {status && !status.index.modelReady && (
             <span className="kb-tab-badge">
-              {status.embeddingMode === 'remote' ? '未就绪' : '未下模型'}
+              {(status.embeddingBackend ?? (status.embeddingMode === 'remote' ? 'cloud' : 'onnx')) === 'onnx'
+                ? '未下模型'
+                : '未就绪'}
             </span>
           )}
         </button>

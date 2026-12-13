@@ -438,6 +438,8 @@ export interface ExtractedFrameInfo {
   width?: number;
   bytes?: number;
   blur?: number;
+  /** 场景切点强度 0~1（来自 FFmpeg lavfi.scene_score） */
+  sceneScore?: number;
   selected?: boolean;
   score?: number;
   signals?: { ocrNovel?: boolean; dupOf?: string | null };
@@ -1746,6 +1748,7 @@ export interface KbModelStatus {
   progress: number;
   downloadedBytes: number;
   totalBytes: number;
+  modelId?: string;
   currentFile?: string;
   error?: string;
 }
@@ -1766,11 +1769,31 @@ export interface KbPendingEntry {
   snippet?: string;
 }
 
+export interface KbOllamaEmbeddingStatus {
+  configured: boolean;
+  online: boolean;
+  baseUrl: string;
+  model: string;
+  gpu?: {
+    loaded: boolean;
+    sizeBytes: number;
+    sizeVramBytes: number;
+    accelerator: 'gpu' | 'hybrid' | 'cpu' | 'unknown';
+  };
+  error?: string;
+}
+
 export interface KbStatusResponse {
   config: KbConfig;
   index: KbIndexStatus;
   model: KbModelStatus;
   embeddingMode: 'local' | 'remote';
+  embeddingBackend?: 'onnx' | 'ollama' | 'cloud';
+  embeddingModelId?: string;
+  embeddingModelLabel?: string;
+  embeddingDims?: number;
+  ollamaEmbedding?: KbOllamaEmbeddingStatus;
+  systemTotalMemoryBytes?: number;
   remoteEmbeddingConfigured: boolean;
   aiConfigured: boolean;
   visionConfigured: boolean;

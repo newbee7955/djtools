@@ -112,8 +112,9 @@ function publicRecord(data: Obj): boolean {
   const visibility = str(semantics.transcriptVisibility, semantics.transcript_visibility)?.toLowerCase()
   const origin = str(semantics.origin)?.toLowerCase()
   const kind = str(semantics.kind)?.toLowerCase()
+  const visibleAnswer = data.role === 'assistant' && kind === 'assistant_response' && visibility === 'visible'
   return !yes(data.hidden) && !yes(data.synthetic) && visibility !== 'hidden' && visibility !== 'private'
-    && !['agent_runtime', 'system', 'developer'].includes(origin ?? '')
+    && (origin !== 'agent_runtime' || visibleAnswer) && !['system', 'developer'].includes(origin ?? '')
     && !['todo_reminder', 'background_notification', 'compact_summary', 'context_summary'].includes(kind ?? '')
 }
 
@@ -148,7 +149,12 @@ function zcodeBody(db: DatabaseSync, row: AgentSourceRow): AgentEvent[] {
     const segments = parts.get(messageId) ?? []
     const finish = obj(message.time).completed || message.finish || message.error
       || segments.some(part => part.value.type === 'step-finish')
-    if (role === 'assistant' && !finish) throw new SourceError(incomplete)
+    if (role === 'assistant' && !finish) {
+      // An abandoned step-start with no public parts may precede a completed retry.
+      if (segments.length) throw new SourceError(incomplete)
+      awaitingReply = true
+      continue
+    }
     const calledTools = segments.some(part => part.value.type === 'tool')
     const phase = str(message.phase)?.toLowerCase()
     for (const { value, id, at } of segments) {

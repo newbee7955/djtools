@@ -9,7 +9,7 @@ import type {
 
 export const CIRCUIT_BREAKER_ERROR_MESSAGE = '索引进程连续异常退出，已暂停后台索引'
 
-export type KbEmbeddingMode = 'local' | 'remote' | 'none'
+export type KbEmbeddingMode = 'local' | 'ollama' | 'remote' | 'none'
 
 export interface KbWorkerInitParams {
   rootDir: string

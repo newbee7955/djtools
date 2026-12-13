@@ -3,9 +3,19 @@ import test from 'node:test'
 
 const scoring = await import('../../../plugins/video-analyzer/src/lib/scoring.ts')
 const prompt = await import('../../../plugins/video-analyzer/src/lib/prompt.ts')
+const sheets = await import('../../../plugins/video-analyzer/src/lib/sheets.ts')
 
 const { hammingDistance, normalize, textSimilarity, cosine, mmrSelect, similarity } = scoring
-const { formatClock, buildReportMessages, buildMessages, buildUserPromptText, DEFAULT_SYSTEM_PROMPT } = prompt
+const {
+  formatClock,
+  buildReportMessages,
+  buildMessages,
+  buildUserPromptText,
+  compactTranscript,
+  estimatePromptTokens,
+  DEFAULT_SYSTEM_PROMPT
+} = prompt
+const { computeSheetLayout, computeContainRect, formatTileBadge, sampleEvenly, defaultPerSheet } = sheets
 
 const candidate = (file, timestamp, signals, extra = {}) => ({
   file,
@@ -120,4 +130,70 @@ test('编辑后的提示词原样进入消息', () => {
   assert.ok(DEFAULT_SYSTEM_PROMPT.length > 10)
   assert.match(DEFAULT_SYSTEM_PROMPT, /mindmap/)
   assert.match(DEFAULT_SYSTEM_PROMPT, /思维导图/)
+  assert.match(userText, /#01 0:03/)
+})
+
+test('拼图布局自适应横屏/竖屏/方形并保持等比缩放', () => {
+  assert.deepEqual(computeSheetLayout(1920, 1080), { cols: 3, tileW: 480, tileH: 270, orientation: 'landscape' })
+  assert.deepEqual(computeSheetLayout(1080, 1920), { cols: 4, tileW: 270, tileH: 480, orientation: 'portrait' })
+  assert.deepEqual(computeSheetLayout(1080, 1080), { cols: 4, tileW: 360, tileH: 360, orientation: 'square' })
+  assert.equal(computeSheetLayout(0, 0).orientation, 'landscape')
+
+  // 9:16 帧放进 480x270 横框不应被横向拉宽
+  const rect = computeContainRect(1080, 1920, 0, 0, 480, 270)
+  assert.equal(rect.dh, 270)
+  assert.equal(rect.dw, 152)
+  assert.equal(rect.dx, Math.floor((480 - 152) / 2))
+
+  assert.equal(formatTileBadge(0, 12.9), '#01 0:12')
+  assert.equal(formatTileBadge(99, 3725), '#100 1:02:05')
+  assert.equal(defaultPerSheet(24, 'portrait'), 12)
+  assert.equal(defaultPerSheet(24, 'landscape'), 24)
+  assert.equal(defaultPerSheet(96, 'landscape'), 12)
+})
+
+test('均匀抽稀保留首尾并精确控制数量', () => {
+  const input = Array.from({ length: 10 }, (_, i) => i)
+  assert.deepEqual(sampleEvenly(input, 4), [0, 3, 6, 9])
+  assert.deepEqual(sampleEvenly(input, 10), input)
+  assert.deepEqual(sampleEvenly(input, 1), [0])
+  assert.deepEqual(sampleEvenly(input, 0), [])
+})
+
+test('转写压缩合并短句并折叠 Whisper 静音重复幻觉', () => {
+  const text = compactTranscript([
+    { start: 0, end: 1.2, text: '大家好' },
+    { start: 1.5, end: 3.0, text: '欢迎来到本期视频' },
+    { start: 10, end: 11, text: '谢谢观看' },
+    { start: 11.2, end: 12, text: '谢谢观看' },
+    { start: 12.2, end: 13, text: '谢谢观看' },
+    { start: 13.2, end: 14, text: '谢谢观看' }
+  ])
+  const lines = text.split('\n')
+  assert.equal(lines.length, 2)
+  assert.equal(lines[0], '[0:00] 大家好 欢迎来到本期视频')
+  assert.equal(lines[1], '[0:10] 谢谢观看 谢谢观看')
+})
+
+test('Prompt token 预估随文本和拼图数量增长', () => {
+  const base = estimatePromptTokens('系统', '短文本', 1)
+  const moreText = estimatePromptTokens('系统', '短文本'.repeat(100), 1)
+  const moreSheets = estimatePromptTokens('系统', '短文本', 4)
+  assert.ok(moreText > base)
+  assert.ok(moreSheets > base + 2000)
+})
+
+test('增量 MMR 与大候选集结果一致且快速完成', () => {
+  const items = Array.from({ length: 120 }, (_, i) =>
+    candidate(`f${i}.jpg`, i * 3, { scene: (i % 10) / 10, sharpness: ((i * 7) % 10) / 10 }, {
+      embedding: new Float32Array([Math.cos(i * 0.2), Math.sin(i * 0.2), (i % 5) / 5])
+    })
+  )
+  const t0 = Date.now()
+  const picked = mmrSelect(items, 40, 0.7)
+  assert.equal(picked.length, 40)
+  assert.ok(Date.now() - t0 < 500, '增量 MMR 应在毫秒级完成')
+  for (let i = 1; i < picked.length; i++) {
+    assert.ok(picked[i].timestamp >= picked[i - 1].timestamp)
+  }
 })

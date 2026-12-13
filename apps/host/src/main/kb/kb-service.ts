@@ -70,8 +70,16 @@ import {
   type KbTimelineResponse,
   type KbTopicEvolutionResponse
 } from '../../shared/kb.ts'
+import {
+  DEFAULT_LOCAL_EMBEDDING_MODEL_ID,
+  DEFAULT_OLLAMA_BASE_URL,
+  isValidLocalEmbeddingModelId,
+  type LocalEmbeddingModelId,
+  type OllamaGpuStatus
+} from '../../shared/ai-service.ts'
 import { AiService } from '../ai/ai-service.ts'
 import type { AiServiceCore } from '../ai/ai-service-core.ts'
+import { getOllamaModelRuntime } from '../ai/ollama-embed.ts'
 import { PluginViewContainerManager } from '../container/plugin-view.ts'
 import { ScreenshotService } from '../services/screenshot-service.ts'
 import { systemClipboard } from '../services/system-clipboard.ts'
@@ -81,7 +89,7 @@ import { CardWindowManager } from './card-window.ts'
 import { extractKbIngestArgs, IngestArgBatcher } from './capture-core.ts'
 import { KbChatStore } from './chat-store.ts'
 import { scanDirectoryForKbIngest, validateSafeTargetDirectory } from './directory-ingest.ts'
-import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager } from './embedding-models.ts'
+import { BGE_DIMS, BGE_MODEL_ID, EmbeddingModelManager, getLocalEmbeddingModelSpec } from './embedding-models.ts'
 import { normalizeParsedFrontMatter, parseEntryMarkdown } from './entry-writer.ts'
 import { detectImageMime, type ImageResizer } from './image-prep.ts'
 import { KbJobManager } from './jobs.ts'
@@ -135,6 +143,7 @@ const MAX_CLIPBOARD_TEXT_BYTES = 2 * 1024 * 1024
 const CONSENT_DECLINE_COOLDOWN_MS = 10_000
 const EMBEDDING_CONSENT_DECLINE_COOLDOWN_MS = 5 * 60_000
 const BATCH_INGEST_CONCURRENCY = 3
+const OLLAMA_PROBE_CACHE_TTL_MS = 15_000
 const MAX_ENTRY_PROBE_BYTES = 10 * 1024 * 1024
 const SEARCH_QUICK_HASH_MAX_BYTES = 2 * 1024 * 1024
 const APPROVED_INGEST_DIR_TTL_MS = 30 * 60 * 1000
@@ -345,7 +354,20 @@ export class KbService {
   private static instance: KbService | null = null
   private readonly configStore: KbConfigStore
   private readonly modelsBaseDir: string
-  private readonly modelManager: EmbeddingModelManager
+  private readonly modelManagers = new Map<LocalEmbeddingModelId, EmbeddingModelManager>()
+  private activeLocalModelId: LocalEmbeddingModelId = DEFAULT_LOCAL_EMBEDDING_MODEL_ID
+  private ollamaRuntimeCache: {
+    key: string
+    at: number
+    data: {
+      online: boolean
+      installed: boolean
+      canonicalName: string
+      digest: string
+      gpu?: OllamaGpuStatus
+      error?: string
+    }
+  } | null = null
   private readonly cardWindow = new CardWindowManager()
   private mainWindow: BrowserWindow | null = null
   private aiCore: AiServiceCore | null = null
@@ -372,6 +394,7 @@ export class KbService {
   private readonly progressListeners = new Set<(event: KbProgressEvent) => void>()
   private readonly activeRagRequests = new Map<string, AbortController>()
   private activeEmbeddingKey: string | null = null
+  private embeddingSyncQueue: Promise<void> = Promise.resolve()
   private workerEpoch = 0
   private workerStartPromise: Promise<void> | null = null
   private readonly pendingIndexPaths = new Set<string>()
@@ -391,12 +414,6 @@ export class KbService {
       defaultRootDir: getDefaultKbRootDir()
     })
     this.modelsBaseDir = join(userData, 'kb-embedding-models')
-    this.modelManager = new EmbeddingModelManager(this.modelsBaseDir, {
-      fetchImpl: (input, init) => net.fetch(input as any, init as any),
-      onProgress: (status) => {
-        this.emitProgress({ type: 'model', status })
-      }
-    })
     this.connectorStore = new KbConnectorStore({
       configPath: join(userData, 'kb-connectors.json'),
       encrypt: (plain) => {
@@ -483,6 +500,57 @@ export class KbService {
     return this.workerClient
   }
 
+  private getModelManager(modelId: LocalEmbeddingModelId = this.activeLocalModelId): EmbeddingModelManager {
+    let mgr = this.modelManagers.get(modelId)
+    if (!mgr) {
+      mgr = new EmbeddingModelManager(this.modelsBaseDir, {
+        modelId,
+        fetchImpl: (input, init) => net.fetch(input as any, init as any),
+        onProgress: (status) => {
+          if (modelId === this.activeLocalModelId) {
+            this.emitProgress({ type: 'model', status })
+          }
+        }
+      })
+      this.modelManagers.set(modelId, mgr)
+    }
+    return mgr
+  }
+
+  private async resolveActiveLocalModelId(): Promise<LocalEmbeddingModelId> {
+    const aiCore = this.aiCore ?? (await AiService.ready())
+    const status = await aiCore.getStatus()
+    const id = isValidLocalEmbeddingModelId(status.roles.localEmbeddingModelId)
+      ? status.roles.localEmbeddingModelId
+      : DEFAULT_LOCAL_EMBEDDING_MODEL_ID
+    this.activeLocalModelId = id
+    return id
+  }
+
+  private async inspectOllamaRuntime(
+    baseUrl: string,
+    model: string,
+    force = false
+  ): Promise<{
+    online: boolean
+    installed: boolean
+    canonicalName: string
+    digest: string
+    gpu?: OllamaGpuStatus
+    error?: string
+  }> {
+    const key = `${baseUrl}|${model}`
+    const now = Date.now()
+    if (!force && this.ollamaRuntimeCache && this.ollamaRuntimeCache.key === key && now - this.ollamaRuntimeCache.at < OLLAMA_PROBE_CACHE_TTL_MS) {
+      return this.ollamaRuntimeCache.data
+    }
+    const data = await getOllamaModelRuntime(baseUrl, model, {
+      fetchImpl: (input, init) => net.fetch(input as any, init as any)
+    })
+    this.ollamaRuntimeCache = { key, at: now, data }
+    return data
+  }
+
   private async resolveWorkerEmbeddingConfig(): Promise<{
     key: string
     params: {
@@ -494,6 +562,44 @@ export class KbService {
   }> {
     const aiCore = this.aiCore ?? (await AiService.ready())
     const status = await aiCore.getStatus()
+    if (status.roles.embeddingMode === 'ollama') {
+      const ollamaCfg = aiCore.resolveOllamaEmbeddingConfig()
+      if (!ollamaCfg) {
+        return {
+          key: 'none:ollama-unconfigured',
+          params: {
+            modelsBaseDir: this.modelsBaseDir,
+            embeddingMode: 'none',
+            embeddingModel: BGE_MODEL_ID,
+            dims: BGE_DIMS
+          }
+        }
+      }
+      const runtime = await this.inspectOllamaRuntime(ollamaCfg.baseUrl, ollamaCfg.model)
+      if (!runtime.online || !runtime.installed) {
+        return {
+          key: 'none:ollama-unavailable',
+          params: {
+            modelsBaseDir: this.modelsBaseDir,
+            embeddingMode: 'none',
+            embeddingModel: `ollama:${ollamaCfg.model}`,
+            dims: 0
+          }
+        }
+      }
+      const digestShort = runtime.digest.replace(/^sha256:/, '').slice(0, 12)
+      const modelKey = digestShort
+        ? `ollama:${runtime.canonicalName}@${digestShort}`
+        : `ollama:${runtime.canonicalName}`
+      return {
+        key: `ollama:${ollamaCfg.baseUrl}:${modelKey}`,
+        params: {
+          modelsBaseDir: this.modelsBaseDir,
+          embeddingMode: 'ollama',
+          embeddingModel: modelKey
+        }
+      }
+    }
     if (status.roles.embeddingMode === 'remote') {
       const provider = aiCore.resolveRemoteEmbeddingProvider()
       if (provider) {
@@ -516,13 +622,15 @@ export class KbService {
         }
       }
     }
+    const spec = getLocalEmbeddingModelSpec(status.roles.localEmbeddingModelId)
+    this.activeLocalModelId = spec.id
     return {
-      key: `local:${BGE_MODEL_ID}`,
+      key: `local:${spec.id}`,
       params: {
         modelsBaseDir: this.modelsBaseDir,
         embeddingMode: 'local',
-        embeddingModel: BGE_MODEL_ID,
-        dims: BGE_DIMS
+        embeddingModel: spec.id,
+        dims: spec.dims
       }
     }
   }
@@ -556,9 +664,9 @@ export class KbService {
 
       const client = new KbWorkerClient({
         requestTimeoutMs: 90_000,
-        remoteEmbed: async ({ texts }) => {
+        remoteEmbed: async ({ kind, texts }) => {
           const ai = await AiService.ready()
-          const result = await ai.embed(texts)
+          const result = await ai.embed(texts, { kind })
           return result.vectors
         }
       })
@@ -600,7 +708,19 @@ export class KbService {
   }
 
   private async syncWorkerEmbeddingModel(force = false): Promise<void> {
+    const run = this.embeddingSyncQueue.then(
+      () => this.runSyncWorkerEmbeddingModel(force),
+      () => this.runSyncWorkerEmbeddingModel(force)
+    )
+    this.embeddingSyncQueue = run.catch(() => {})
+    return run
+  }
+
+  private async runSyncWorkerEmbeddingModel(force = false): Promise<void> {
     if (this.disposed) return
+    if (force) {
+      this.ollamaRuntimeCache = null
+    }
     if (!this.workerClient) {
       await this.startWorker()
       return
@@ -652,6 +772,7 @@ export class KbService {
         ensureCloudConsent: (opts) => this.ensureCloudConsent(aiCore, opts?.isImage === true)
       },
       searchForRelations: (req) => this.searchRaw(req),
+      getRelationMinSimilarity: () => this.resolveRelationMinSimilarity(),
       confirmCard: (payload) => this.cardWindow.enqueueCard(payload),
       updateCard: (payload) => this.cardWindow.updateCard(payload),
       onEntryWritten: (relativePath) => {
@@ -686,8 +807,25 @@ export class KbService {
    * 50-query recall benchmark (kb-benchmark.test.mjs) with real user corpora.
    */
   private resolveRagMinScore(): number {
-    if (this.activeEmbeddingKey?.startsWith('remote:')) return 0.5
+    if (this.activeEmbeddingKey?.startsWith('local:')) {
+      const id = this.activeEmbeddingKey.slice('local:'.length)
+      return getLocalEmbeddingModelSpec(id).ragMinVectorScore
+    }
+    if (this.activeEmbeddingKey?.startsWith('ollama:') || this.activeEmbeddingKey?.startsWith('remote:')) {
+      return 0.5
+    }
     return RAG_MIN_VECTOR_SCORE
+  }
+
+  private resolveRelationMinSimilarity(): number {
+    if (this.activeEmbeddingKey?.startsWith('local:')) {
+      const id = this.activeEmbeddingKey.slice('local:'.length)
+      return getLocalEmbeddingModelSpec(id).relationMinSimilarity
+    }
+    if (this.activeEmbeddingKey?.startsWith('ollama:') || this.activeEmbeddingKey?.startsWith('remote:')) {
+      return 0.68
+    }
+    return 0.65
   }
 
   private buildRagAiClient(aiCore: AiServiceCore): RagAiClient {    return {
@@ -2443,16 +2581,79 @@ export class KbService {
           vectorBytes: 0,
           ...(workerError ? { error: workerError } : {})
         }
-    const model = await this.modelManager.getStatus()
     const aiCore = this.aiCore ?? (await AiService.ready())
     const aiStatus = await aiCore.getStatus()
+    const localModelId = isValidLocalEmbeddingModelId(aiStatus.roles.localEmbeddingModelId)
+      ? aiStatus.roles.localEmbeddingModelId
+      : DEFAULT_LOCAL_EMBEDDING_MODEL_ID
+    this.activeLocalModelId = localModelId
+    const model = await this.getModelManager(localModelId).getStatus()
     const cloudSyncWarning = detectCloudSyncWarning(config.rootDir)
+
+    let embeddingBackend: 'onnx' | 'ollama' | 'cloud' = 'onnx'
+    let embeddingModelId: string = localModelId
+    let embeddingModelLabel: string = getLocalEmbeddingModelSpec(localModelId).label
+    let embeddingDims = getLocalEmbeddingModelSpec(localModelId).dims
+    let remoteEmbeddingConfigured = false
+    let ollamaEmbedding: KbStatusResponse['ollamaEmbedding']
+
+    if (aiStatus.roles.embeddingMode === 'ollama') {
+      embeddingBackend = 'ollama'
+      const baseUrl = aiStatus.roles.ollamaEmbeddingBaseUrl || DEFAULT_OLLAMA_BASE_URL
+      const configuredModel = aiStatus.roles.ollamaEmbeddingModel?.trim() || ''
+      embeddingModelId = configuredModel
+      embeddingModelLabel = configuredModel ? `Ollama · ${configuredModel}` : '本机 Ollama（未选择模型）'
+      embeddingDims = index.dims
+      if (!configuredModel) {
+        const probe = await this.inspectOllamaRuntime(baseUrl, '')
+        ollamaEmbedding = {
+          configured: false,
+          online: probe.online,
+          baseUrl,
+          model: '',
+          error: probe.online
+            ? '尚未选择本机 Ollama 向量模型'
+            : probe.error || '未检测到运行中的本机 Ollama 服务'
+        }
+      } else {
+        const runtime = await this.inspectOllamaRuntime(baseUrl, configuredModel)
+        remoteEmbeddingConfigured = runtime.online && runtime.installed
+        ollamaEmbedding = {
+          configured: true,
+          online: runtime.online,
+          baseUrl,
+          model: runtime.installed ? runtime.canonicalName : configuredModel,
+          ...(runtime.gpu ? { gpu: runtime.gpu } : {}),
+          ...(!runtime.online
+            ? { error: runtime.error || '未检测到运行中的本机 Ollama 服务' }
+            : !runtime.installed
+              ? { error: `本机 Ollama 尚未安装模型 ${configuredModel}` }
+              : {})
+        }
+      }
+    } else if (aiStatus.roles.embeddingMode === 'remote') {
+      embeddingBackend = 'cloud'
+      const provider = aiCore.resolveRemoteEmbeddingProvider()
+      remoteEmbeddingConfigured = provider !== null
+      embeddingModelId = provider?.model ?? ''
+      embeddingModelLabel = provider ? `${provider.name} (${provider.model})` : '云端 Embedding（未配置）'
+      embeddingDims = index.dims
+    }
+
     return {
       config,
       index,
       model,
-      embeddingMode: aiStatus.roles.embeddingMode,
-      remoteEmbeddingConfigured: aiCore.resolveRemoteEmbeddingProvider() !== null,
+      embeddingMode: aiStatus.roles.embeddingMode === 'local' ? 'local' : 'remote',
+      embeddingBackend,
+      embeddingModelId,
+      embeddingModelLabel,
+      embeddingDims,
+      ...(ollamaEmbedding ? { ollamaEmbedding } : {}),
+      ...(aiStatus.systemTotalMemoryBytes !== undefined
+        ? { systemTotalMemoryBytes: aiStatus.systemTotalMemoryBytes }
+        : {}),
+      remoteEmbeddingConfigured,
       aiConfigured: aiCore.resolveChatProvider() !== null,
       visionConfigured: aiCore.resolveVisionProvider() !== null,
       shortcuts: this.getShortcutStatus(),
@@ -2741,6 +2942,7 @@ export class KbService {
 
   public async rebuildIndex(): Promise<void> {
     await this.ensureInitialized()
+    this.ollamaRuntimeCache = null
     await this.syncWorkerEmbeddingModel(false).catch(() => {})
     const client = await this.ensureWorkerStarted()
     await client.rebuildAll()
@@ -2761,25 +2963,29 @@ export class KbService {
 
   public async downloadModel(): Promise<KbModelStatus> {
     await this.ensureInitialized()
-    await this.modelManager.download()
+    const modelId = await this.resolveActiveLocalModelId()
+    const mgr = this.getModelManager(modelId)
+    await mgr.download()
     await this.syncWorkerEmbeddingModel(true).catch((err) => {
       console.warn('[KbService] 模型下载后重载索引模型失败:', err)
     })
-    return this.modelManager.getStatus()
+    return mgr.getStatus()
   }
 
   public cancelModelDownload(): void {
-    this.modelManager.cancel()
+    this.getModelManager(this.activeLocalModelId).cancel()
   }
 
   public async importModel(options?: KbModelImportOptions): Promise<KbModelImportResult> {
     await this.ensureInitialized()
+    const modelId = await this.resolveActiveLocalModelId()
+    const mgr = this.getModelManager(modelId)
     let sourcePath = typeof options?.path === 'string' ? options.path.trim() : ''
     if (!sourcePath) {
       const parentWin = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : undefined
       const isDir = options?.mode === 'directory'
       const dialogOpts: Electron.OpenDialogOptions = {
-        title: isDir ? '选择本地 Embedding 模型目录' : '选择本地 Embedding 模型压缩包 (.zip)',
+        title: isDir ? `选择 ${modelId} 本地模型目录` : `选择 ${modelId} 模型压缩包 (.zip)`,
         properties: isDir ? ['openDirectory'] : ['openFile'],
         ...(isDir ? {} : { filters: [{ name: '模型离线包 (ZIP)', extensions: ['zip'] }] })
       }
@@ -2791,13 +2997,13 @@ export class KbService {
       }
       sourcePath = res.filePaths[0]
     }
-    await this.modelManager.importLocal(sourcePath)
+    await mgr.importLocal(sourcePath)
     await this.syncWorkerEmbeddingModel(true).catch((err) => {
       console.warn('[KbService] 模型导入后重载索引模型失败:', err)
     })
     return {
       canceled: false,
-      status: await this.modelManager.getStatus()
+      status: await mgr.getStatus()
     }
   }
 
@@ -2816,7 +3022,9 @@ export class KbService {
     this.argBatcher?.dispose()
     this.argBatcher = null
     this.cardWindow.dispose()
-    this.modelManager.cancel()
+    for (const mgr of this.modelManagers.values()) {
+      mgr.cancel()
+    }
     this.unsubscribeWorkerProgress?.()
     this.unsubscribeWorkerProgress = null
     this.activeEmbeddingKey = null

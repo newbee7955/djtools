@@ -577,13 +577,20 @@ export function SearchTab({
   }, [status, taxonomy])
 
   const showFtsDegradationNotice = Boolean(status && !status.index.modelReady)
-  const isRemoteMode = status?.embeddingMode === 'remote'
-  const ftsBannerBody = isRemoteMode
-    ? status?.remoteEmbeddingConfigured
-      ? '远程 Embedding 模型暂未就绪或向量索引尚未完成，暂不支持语义召回，关键词检索仍可正常使用。'
-      : '尚未配置远程 Embedding 模型，语义混合检索暂未启用，关键词检索仍可正常使用。'
-    : '本地向量模型 bge-base-zh-v1.5 尚未就绪，暂不支持语义召回，关键词检索仍可正常使用。'
-  const ftsBannerActionLabel = isRemoteMode ? '前往设置检查模型配置' : '前往设置下载 bge-base-zh-v1.5'
+  const backend = status?.embeddingBackend ?? (status?.embeddingMode === 'remote' ? 'cloud' : 'onnx')
+  const activeModelId = status?.embeddingModelId || status?.model.modelId || 'bge-base-zh-v1.5'
+  const ftsBannerBody =
+    backend === 'ollama'
+      ? status?.ollamaEmbedding?.error
+        ? `${status.ollamaEmbedding.error}，暂不支持语义召回，关键词检索仍可正常使用。`
+        : '本机 Ollama 向量服务未就绪（请确认 Ollama 已启动并已拉取模型），关键词检索仍可正常使用。'
+      : backend === 'cloud'
+        ? status?.remoteEmbeddingConfigured
+          ? '远程 Embedding 模型暂未就绪或向量索引尚未完成，暂不支持语义召回，关键词检索仍可正常使用。'
+          : '尚未配置远程 Embedding 模型，语义混合检索暂未启用，关键词检索仍可正常使用。'
+        : `本地向量模型 ${activeModelId} 尚未就绪，暂不支持语义召回，关键词检索仍可正常使用。`
+  const ftsBannerActionLabel =
+    backend === 'onnx' ? `前往设置下载 ${activeModelId}` : '前往设置查看向量状态'
   const hasAnyFilter = Boolean(activeFilters)
   const showBrowseBreadcrumb = Boolean(response && (lastWasBrowse || hasAnyFilter) && browseBreadcrumbLabel)
 

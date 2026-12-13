@@ -10,6 +10,7 @@ import {
   affectedClaim, decisionsConflict, extractClaims, isReplacement, mergeClaims, recheckClaims, summarizeClaims
 } from './core-claims.ts'
 import { cleanMetadata, digest, prepareMaterial, sessionKey } from './core-material.ts'
+import { missingReply, SourceError } from './adapters/common.ts'
 import type { AgentMaterial } from './core-material.ts'
 
 type Privacy = 'private' | 'normal'
@@ -64,6 +65,8 @@ const SCHEMA = [
   'PRAGMA foreign_keys = ON',
   'PRAGMA busy_timeout = 5000',
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS antigravity_identity (native_hash TEXT PRIMARY KEY, instance TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS antigravity_duplicates (key TEXT PRIMARY KEY)',
   'CREATE TABLE IF NOT EXISTS sessions (' +
     'key TEXT PRIMARY KEY, revision INTEGER NOT NULL, hint TEXT NOT NULL, active INTEGER NOT NULL, ' +
     'unavailable TEXT, metadata TEXT NOT NULL, processed_hash TEXT, processed_mode TEXT, processed_revision INTEGER, event_range TEXT, ' +
@@ -83,10 +86,10 @@ function isoDate(value: string | undefined): string | undefined {
   return value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : undefined
 }
 
-function storedMetadata(row: AgentSourceRow): Metadata {
+function storedMetadata(row: AgentSourceRow, parent?: AgentSourceRow): Metadata {
   return {
     kind: row.kind, title: cleanMetadata(row.title) ?? '未命名会话',
-    project: cleanMetadata(row.project), parentId: row.parentId ? sessionKey(row, row.parentId) : undefined,
+    project: cleanMetadata(row.project), parentId: row.parentId ? sessionKey(parent ?? row, row.parentId) : undefined,
     startedAt: isoDate(row.startedAt), updatedAt: isoDate(row.updatedAt), archived: row.archived || undefined
   }
 }
@@ -124,15 +127,69 @@ export class AgentSessionService {
     this.salt = String(this.db.prepare("SELECT value FROM settings WHERE key = 'fingerprint-salt'").get()?.value)
   }
 
+  // A mirror may be index-only. Keep the existing ledger identity independent of
+  // which client has the best transcript, including after a client disappears.
+  private mergeAntigravity(rows: AgentSourceRow[]): Map<string, AgentSourceRow> {
+    const groups = new Map<string, AgentSourceRow[]>()
+    for (const row of rows) {
+      if (row.kind !== 'antigravity') continue
+      const group = groups.get(row.id) ?? []
+      group.push(row)
+      groups.set(row.id, group)
+    }
+    const merged = new Map<string, AgentSourceRow>()
+    if (!groups.size) return merged
+    const saved = this.db.prepare('SELECT instance FROM antigravity_identity WHERE native_hash = ?')
+    const remember = this.db.prepare('INSERT OR IGNORE INTO antigravity_identity VALUES (?, ?)')
+    const hide = this.db.prepare('INSERT OR IGNORE INTO antigravity_duplicates SELECT key FROM sessions WHERE key = ?')
+    const prior = this.db.prepare(
+      'SELECT CASE WHEN EXISTS (SELECT 1 FROM publications WHERE session_key = s.key) THEN 5 ' +
+      'WHEN ignored_always THEN 4 WHEN processed_hash IS NOT NULL THEN 3 ' +
+      'WHEN ignored_revision = revision THEN 2 ELSE 1 END AS priority FROM sessions s WHERE key = ?'
+    )
+    for (const [id, group] of groups) {
+      group.sort((a, b) => Number(!!a.unavailable) - Number(!!b.unavailable)
+        || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+        || Number(!!b.locator.full) - Number(!!a.locator.full)
+        || a.instance.localeCompare(b.instance))
+      const best = group[0]
+      const hash = digest([this.salt, id])
+      let instance = saved.get(hash)?.instance as string | undefined
+      if (!instance) {
+        let highest = -1
+        for (const candidate of group) {
+          const priority = Number(prior.get(sessionKey(candidate))?.priority ?? 0)
+          if (priority > highest) { highest = priority; instance = candidate.instance }
+        }
+        remember.run(hash, instance!)
+      }
+      for (const candidate of group) if (candidate.instance !== instance) hide.run(sessionKey(candidate))
+      const workspace = group.find(r => r.locator.projectPath) ?? best
+      merged.set(id, {
+        ...best, instance: instance!,
+        title: group.find(r => r.title && r.title !== id)?.title ?? best.title,
+        startedAt: group.find(r => r.startedAt)?.startedAt,
+        parentId: group.find(r => r.parentId)?.parentId,
+        project: workspace.project ?? group.find(r => r.project)?.project,
+        projectPaths: workspace.projectPaths,
+        locator: { ...best.locator, ...(workspace.locator.projectPath ? { projectPath: workspace.locator.projectPath } : {}) }
+      })
+    }
+    return merged
+  }
+
   discover(rows: AgentSourceRow[]): void {
     const discovered = new Map<string, AgentSourceRow>()
     for (const row of rows) {
+      if (row.kind === 'antigravity') continue
       const key = sessionKey(row)
       if (!discovered.has(key) || (!!discovered.get(key)?.unavailable && !row.unavailable)) {
         discovered.set(key, row)
       }
     }
     this.transaction(() => {
+      const merged = this.mergeAntigravity(rows)
+      for (const row of merged.values()) discovered.set(sessionKey(row), row)
       const missing = this.db.prepare('UPDATE sessions SET active = 0 WHERE key = ?')
       for (const { key } of this.db.prepare('SELECT key FROM sessions WHERE active = 1').all()) {
         if (!discovered.has(String(key))) missing.run(key)
@@ -147,7 +204,8 @@ export class AgentSessionService {
       )
       for (const [key, row] of discovered) {
         const hint = digest([row.hint, !!row.unavailable])
-        update.run(key, hint, cleanMetadata(row.unavailable) ?? null, JSON.stringify(storedMetadata(row)))
+        const parent = row.kind === 'antigravity' && row.parentId ? merged.get(row.parentId) : undefined
+        update.run(key, hint, cleanMetadata(row.unavailable) ?? null, JSON.stringify(storedMetadata(row, parent)))
       }
     })
     this.sources = discovered
@@ -157,7 +215,8 @@ export class AgentSessionService {
     // Listing thousands of tasks should never load the stored evidence or event fingerprints.
     const rows = this.db.prepare(
       'SELECT s.*, v.done FROM sessions s LEFT JOIN versions v ON ' +
-      'v.session_key = s.key AND v.hash = s.processed_hash AND v.mode = s.processed_mode'
+      'v.session_key = s.key AND v.hash = s.processed_hash AND v.mode = s.processed_mode ' +
+      'WHERE s.key NOT IN (SELECT key FROM antigravity_duplicates)'
     ).all() as unknown as SessionRow[]
     const counts = this.db.prepare(
       'SELECT session_key, COUNT(*) AS count FROM publications WHERE current = 1 AND suspended = 0 GROUP BY session_key'
@@ -329,6 +388,10 @@ export class AgentSessionService {
 
   private task(row: SessionRow, publishedCount = 0, suspended = false): KbAgentTask {
     const base = { ...JSON.parse(row.metadata) as Metadata, key: row.key, revision: row.revision, publishedCount }
+    // Paths are displayed only by the local picker. Never persist them in review metadata or model prompts.
+    const source = this.sources.get(row.key)
+    if (source?.locator.projectPath) base.projectPath = source.locator.projectPath
+    if (source?.projectPaths) base.projectPaths = source.projectPaths
     if (row.processed_revision === row.revision && row.event_range) {
       const [first, last] = JSON.parse(row.event_range)
       base.startedAt ??= first
@@ -338,7 +401,11 @@ export class AgentSessionService {
       return { ...base, state: 'unavailable', reason: row.unavailable ?? '本次扫描未找到来源。' }
     }
     if (row.ignored_always || row.ignored_revision === row.revision) return { ...base, state: 'ignored' }
-    if (row.failed_revision === row.revision) return { ...base, state: 'failed', reason: row.failure ?? undefined }
+    if (row.failed_revision === row.revision) {
+      const reason = row.failure === '无法读取完整的会话正文，请刷新来源后重试。'
+        ? '上次未能读取正文。请重新解析，检查最新的正文和来源状态。' : row.failure ?? undefined
+      return { ...base, state: row.failure === missingReply ? 'unavailable' : 'failed', reason }
+    }
     if (row.processed_revision === row.revision && row.processed_hash && row.processed_mode) {
       return {
         ...base, state: row.done ? 'done' : 'review',
@@ -385,7 +452,7 @@ export class AgentSessionService {
 
   private projectKey(key: string): string | null {
     const source = this.sources.get(key)
-    if (!source) return null
+    if (!source || source.projectPaths?.length) return null
     const path = source.locator.projectPath?.trim()
     if (path && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)) {
       return digest([this.salt, win32.normalize(path).replace(/[\\/]+$/, '').toLowerCase()])
@@ -454,7 +521,9 @@ export class AgentSessionService {
     let material: AgentMaterial
     try {
       material = prepareMaterial(source, await this.deps.read(source), this.salt)
-    } catch {
+    } catch (error) {
+      // Adapters expose fixed, path-free messages. Never forward native or parser errors.
+      if (error instanceof SourceError) throw error
       throw new Error('无法读取完整的会话正文，请刷新来源后重试。')
     }
     this.requireCurrent(ref)

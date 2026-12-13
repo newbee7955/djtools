@@ -45,23 +45,23 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.5.1",
+    "version": "1.6.3",
     "publisher": "doujiao-official",
     "name": "知识库",
-    "description": "AI 个人知识库：支持多入口自动归类收录、本地向量与中文全文混合检索、搜索 AI 总结、多轮 RAG 问答、新旧关系与时间线演变、源文件变更检测同步、Confluence/Jira 只读连接器增量同步",
+    "description": "AI 个人知识库，支持 AI 会话增量导入与审核、多入口自动归类收录、本地向量与中文全文混合检索、搜索总结、多轮问答、时间线、源文件和 Confluence/Jira 增量同步。",
     "icon": "📚",
-    "changelog": "1.5.1：连接器支持按页面 ID 子树同步与同步前差异预览（新增/待更新/无变化/源已删除分组勾选）；内网 http 地址显示明文传输警告。",
+    "changelog": "修复切换本地大模型（Qwen3-Embedding-0.6B / bge-m3）后触发重建时的并发释放异常、旧维度向量残留显示及 Worker 重建 RPC 超时问题；优化 Qwen3 单条推理吞吐与事件循环让出。",
     "permissions": [
       {
         "capability": "knowledge.base"
       }
     ],
     "engines": {
-      "doujiao": ">=1.5.2",
+      "doujiao": ">=1.6.5",
       "pluginApi": "^1.0.0"
     },
-    "size": 100071,
-    "sha256": "da7153d7ce49c432163ff10920ff7a132a16df92a834f1f2434960f4afb99a8b"
+    "size": 109114,
+    "sha256": "ead1810de429f8381a0bd4ac79efb888397f3f4a9b538e607d366942ebddd53d"
   },
   {
     "id": "lan-transfer",
@@ -246,12 +246,12 @@
   },
   {
     "id": "video-analyzer",
-    "version": "1.4.7",
+    "version": "1.4.8",
     "publisher": "doujiao-official",
     "name": "AI 视频分析",
     "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
     "icon": "🎞️",
-    "changelog": "修复帧数较多时生成报告报「AI 消息内容无效」：拼图超过 16 张时改为等间隔抽稀发送（磁盘保留全部帧）；遇到旧版宿主的 12 片段限制会自动退回 5 张拼图重试；宿主单条消息片段上限同步放宽到 64。",
+    "changelog": "拼图烧录 #序号 与源视频时间码并自适应横竖屏不拉伸；长视频全片场景抽帧与真实场景分；增量 MMR 与超预算跳过打分、8 路并发读帧、Worker 异常兜底；转写自动压缩与发送前 token 预估、流式渲染节流、Whisper 中文简体引导与批量自动确认。",
     "permissions": [
       {
         "capability": "media.convert"
@@ -319,8 +319,8 @@
       "doujiao": ">=1.6.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 1718960,
-    "sha256": "c712a98069b69397e6600ed376e6780487f831f1ae9a605e19c8dcaec3e66084"
+    "size": 1721066,
+    "sha256": "5829df9c5748621d9a3755f1057c82ad14b090d981c7571c0a7515f27d9c5759"
   },
   {
     "id": "video-downloader",

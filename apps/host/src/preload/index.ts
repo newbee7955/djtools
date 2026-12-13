@@ -45,6 +45,8 @@ const aiServiceAPI: AiServiceHostAPI = {
   aiServiceSetRoles: (roles) => ipcRenderer.invoke('host:ai-service:set-roles', roles),
   aiServiceTestConnection: (providerId) => ipcRenderer.invoke('host:ai-service:test-connection', providerId),
   aiServiceTestVision: (providerId) => ipcRenderer.invoke('host:ai-service:test-vision', providerId),
+  aiServiceTestEmbedding: (input) => ipcRenderer.invoke('host:ai-service:test-embedding', input),
+  aiServiceProbeOllama: (baseUrl) => ipcRenderer.invoke('host:ai-service:probe-ollama', baseUrl),
   aiServiceListModels: (input) => ipcRenderer.invoke('host:ai-service:list-models', input),
   aiServiceClearUsage: () => ipcRenderer.invoke('host:ai-service:clear-usage')
 }

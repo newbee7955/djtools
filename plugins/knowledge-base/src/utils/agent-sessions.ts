@@ -24,6 +24,7 @@ export interface AgentTaskFilters {
   state?: AgentStatusFilter
   kind?: KbAgentKind | ''
   project?: string
+  projectKey?: string
   query?: string
   archived?: 'archived' | 'active' | ''
   dateFrom?: string
@@ -40,6 +41,47 @@ export function isAgentPending(task: KbAgentTask): boolean {
   return task.state === 'new' || task.state === 'updated' || task.state === 'failed'
 }
 
+export interface AgentProject {
+  key: string
+  name: string
+  path?: string
+  count: number
+}
+
+function projectsOf(task: KbAgentTask): Omit<AgentProject, 'count'>[] {
+  const paths = task.projectPaths?.length ? task.projectPaths : task.projectPath ? [task.projectPath] : []
+  if (!paths.length) return [task.project
+    ? { key: 'name:' + task.project.toLowerCase(), name: task.project }
+    : { key: 'unknown', name: '未归属项目' }]
+  return paths.map((path) => {
+    const clean = path.replace(/\\/g, '/').replace(/\/+$/, '')
+    const key = /^[a-z]:|^\/\//i.test(clean) ? clean.toLowerCase() : clean
+    return { key: 'path:' + key, name: clean.split('/').pop() || path, path }
+  })
+}
+
+export function agentProjects(tasks: readonly KbAgentTask[], filters: AgentTaskFilters): AgentProject[] {
+  const groups = new Map<string, AgentProject>()
+  for (const task of filterAgentTasks(tasks, { ...filters, projectKey: undefined })) {
+    const seen = new Set<string>()
+    for (const project of projectsOf(task)) {
+      if (seen.has(project.key)) continue
+      seen.add(project.key)
+      const previous = groups.get(project.key)
+      if (previous) previous.count++
+      else groups.set(project.key, { ...project, count: 1 })
+    }
+  }
+  return [...groups.values()].sort((a, b) => Number(a.key === 'unknown') - Number(b.key === 'unknown')
+    || b.count - a.count || a.name.localeCompare(b.name, 'zh-CN') || a.key.localeCompare(b.key))
+}
+
+export function agentBatches<T>(items: T[]): T[][] {
+  const batches: T[][] = []
+  for (let i = 0; i < items.length; i += AGENT_BATCH_LIMIT) batches.push(items.slice(i, i + AGENT_BATCH_LIMIT))
+  return batches
+}
+
 export function filterAgentTasks(tasks: readonly KbAgentTask[], filters: AgentTaskFilters = {}): KbAgentTask[] {
   const state = filters.state ?? 'pending'
   const project = filters.project?.trim().toLowerCase()
@@ -52,7 +94,9 @@ export function filterAgentTasks(tasks: readonly KbAgentTask[], filters: AgentTa
     if (filters.kind && task.kind !== filters.kind) return false
     if (filters.includeChildren === false && task.parentId) return false
     if (project && !task.project?.toLowerCase().includes(project)) return false
-    if (query && !`${task.title} ${task.project ?? ''}`.toLowerCase().includes(query)) return false
+    if (filters.projectKey && !projectsOf(task).some(p => p.key === filters.projectKey)) return false
+    if (query && ![task.title, task.project, task.projectPath, ...(task.projectPaths ?? [])]
+      .join(' ').toLowerCase().includes(query)) return false
     if (filters.archived && Boolean(task.archived) !== (filters.archived === 'archived')) return false
     if (from !== undefined || to !== undefined) {
       const timestamp = Date.parse(task.updatedAt ?? task.startedAt ?? '')

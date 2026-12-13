@@ -5,6 +5,9 @@ export interface KbAgentTask extends KbAgentRef {
   kind: KbAgentKind
   title: string
   project?: string
+  /** Local workspace labels for the task picker only. */
+  projectPath?: string
+  projectPaths?: string[]
   parentId?: string
   startedAt?: string
   updatedAt?: string

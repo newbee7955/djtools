@@ -122,6 +122,8 @@ test('构建 whisper 参数并可选启用 VAD', () => {
     vadModelPath: 'C:/vad.bin'
   })
   assert.ok(vad.includes('--vad') && vad.includes('-vm'))
+  assert.ok(vad.includes('--prompt'), '中文模式应附加简体引导提示词')
+  assert.ok(!base.includes('--prompt'), '自动语言不附加中文提示词')
 })
 
 test('生成合法 SRT', () => {

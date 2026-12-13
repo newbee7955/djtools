@@ -1748,6 +1748,12 @@ button:disabled {
   margin: 0;
 }
 
+.kb-agent-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 100%;
+}
+
 .kb-agent-meta {
   color: var(--kb-text-secondary);
   font-size: 12px;

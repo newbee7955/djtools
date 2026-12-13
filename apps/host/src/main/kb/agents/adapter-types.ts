@@ -11,6 +11,7 @@ export interface AgentSourceRow {
   instance: string
   title: string
   project?: string
+  projectPaths?: string[]
   parentId?: string
   startedAt?: string
   updatedAt?: string

@@ -237,7 +237,7 @@ export class KbIndexCoordinator {
           this.embedder.syncDims?.(metaDims)
         }
       }
-      this.vectorCache = this.store.loadVectorCache()
+      this.vectorCache = this.store.loadVectorCache(this.dims)
       this.vectorCacheDirty = false
       this.processedSinceCacheLoad = 0
       this.needsRebuildFlag = this.store.needsRebuild({
@@ -317,8 +317,26 @@ export class KbIndexCoordinator {
   }
 
   /** Swap or initialize the active embedder and backfill missing vectors if needed. */
+  private clearMismatchedVectorsIfNeeded(): void {
+    if (!this.started) return
+    const meta = this.store.getMeta()
+    const storedDims = Number(meta.dims) || 0
+    const modelMismatch = Boolean(meta.embeddingModel) && meta.embeddingModel !== this.embeddingModel
+    const dimsMismatch =
+      this.dims > 0 &&
+      ((storedDims > 0 && storedDims !== this.dims) ||
+        (this.vectorCache.dims > 0 && this.vectorCache.dims !== this.dims))
+    if (modelMismatch || dimsMismatch) {
+      this.store.clearVectors()
+      this.vectorCache = createEmptyVectorCache(this.dims)
+      this.vectorCacheDirty = false
+      this.processedSinceCacheLoad = 0
+    }
+  }
+
   public async setEmbedder(embedder: EmbedderLike | null): Promise<void> {
     this.embedder = embedder
+    this.lastError = undefined
     if (embedder) {
       this.embeddingModel = embedder.modelId
       if (embedder.dims > 0) {
@@ -346,6 +364,7 @@ export class KbIndexCoordinator {
     }
 
     if (this.started && embedder) {
+      this.clearMismatchedVectorsIfNeeded()
       if (this.store.needsRebuild({ embeddingModel: this.embeddingModel, dims: this.dims })) {
         await this.rebuildAll()
       } else {
@@ -428,7 +447,7 @@ export class KbIndexCoordinator {
       }
     }
     const queued = this.queue.size + (this.inFlightRelPath ? 1 : 0)
-    const dims = this.vectorCache.dims > 0 ? this.vectorCache.dims : this.dims
+    const dims = this.dims > 0 ? this.dims : this.vectorCache.dims
     return {
       state: this.state,
       processed: this.processedCount,
@@ -568,7 +587,7 @@ export class KbIndexCoordinator {
         this.vectorCacheDirty = false
         this.processedSinceCacheLoad = 0
       } else {
-        this.vectorCache = this.store.loadVectorCache()
+        this.vectorCache = this.store.loadVectorCache(this.dims)
         this.vectorCacheDirty = false
         this.processedSinceCacheLoad = 0
       }
@@ -582,6 +601,8 @@ export class KbIndexCoordinator {
     if (this.stopped) return
     this.needsRebuildFlag = true
     this.rebuildHadEmbedError = false
+    this.lastError = undefined
+    this.clearMismatchedVectorsIfNeeded()
     const diskFiles = await this.scanMarkdownFiles()
 
     // Remove stale DB entries no longer present on disk
@@ -594,7 +615,7 @@ export class KbIndexCoordinator {
       }
     }
     if (deletedAny) {
-      this.vectorCache = this.store.loadVectorCache()
+      this.vectorCache = this.store.loadVectorCache(this.dims)
     }
 
     for (const relPath of diskFiles.keys()) {
@@ -653,7 +674,7 @@ export class KbIndexCoordinator {
         }
       }
       if (deletedAny) {
-        this.vectorCache = this.store.loadVectorCache()
+        this.vectorCache = this.store.loadVectorCache(this.dims)
       }
 
       const needsRebuild =
@@ -776,7 +797,7 @@ export class KbIndexCoordinator {
   /** Run hybrid (vector + FTS5) or FTS-only search, degrading gracefully if query embedding fails. */
   public async search(params: KbCoordinatorSearchParams): Promise<KbSearchResponse> {
     if (this.vectorCacheDirty && this.started) {
-      this.vectorCache = this.store.loadVectorCache()
+      this.vectorCache = this.store.loadVectorCache(this.dims)
       this.vectorCacheDirty = false
       this.processedSinceCacheLoad = 0
     }
@@ -1125,7 +1146,7 @@ export class KbIndexCoordinator {
           (this.vectorCacheDirty && (this.processedSinceCacheLoad >= 25 || !this.hasRunnableTasks()))
 
         if (shouldRefreshCache && this.started) {
-          this.vectorCache = this.store.loadVectorCache()
+          this.vectorCache = this.store.loadVectorCache(this.dims)
           this.vectorCacheDirty = false
           this.processedSinceCacheLoad = 0
         }
@@ -1156,7 +1177,7 @@ export class KbIndexCoordinator {
     }
 
     if (this.vectorCacheDirty && this.started) {
-      this.vectorCache = this.store.loadVectorCache()
+      this.vectorCache = this.store.loadVectorCache(this.dims)
       this.vectorCacheDirty = false
       this.processedSinceCacheLoad = 0
     }
@@ -1304,7 +1325,9 @@ export class KbIndexCoordinator {
     })
 
     const activeEmbedder = this.embedder
-    const skipRemotePrivateEmbedding = activeEmbedder?.isRemote === true &&
+    const isCloudEmbedder = activeEmbedder?.isCloud ?? (activeEmbedder?.isRemote === true)
+    const skipRemotePrivateEmbedding =
+      isCloudEmbedder &&
       (privacy === 'private' || (sourceType === 'agent' && (!agent || status !== 'active')))
     const reusableVectors =
       activeEmbedder && !forceReembed && !skipRemotePrivateEmbedding
@@ -1339,6 +1362,10 @@ export class KbIndexCoordinator {
         try {
           const rawVectors = await activeEmbedder.embedDocuments(missingTexts)
           if (this.stopped) return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+          if (this.embedder !== activeEmbedder) {
+            this.enqueueInternal(relPath, 'rebuild', true)
+            return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+          }
 
           const actualDims = rawVectors[0]?.length ?? 0
           if (actualDims > 0 && actualDims !== this.dims) {
@@ -1372,6 +1399,12 @@ export class KbIndexCoordinator {
           void missingIndices
           embeddedOk = true
         } catch (err) {
+          if (this.embedder !== activeEmbedder || this.stopped) {
+            if (!this.stopped) {
+              this.enqueueInternal(relPath, 'rebuild', true)
+            }
+            return { embeddedOk: false, vectorDirty: false, dimsChanged: false }
+          }
           embedError = err instanceof Error ? err.message : String(err)
           this.lastError = embedError
           // Graceful FTS-only fallback for failed chunks

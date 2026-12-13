@@ -25,6 +25,7 @@ import type {
   SubtitleExtractOptions
 } from '@doujiao/plugin-sdk'
 import { buildFFmpegExecutableCandidates } from './ffmpeg-paths'
+import { buildSceneSelectFilter, parseSceneMetadata } from './frame-extract-helpers'
 
 const execAsync = promisify(exec)
 
@@ -858,6 +859,7 @@ export class FFmpegManager {
     }
 
     const timestamps: number[] = []
+    const sceneScores: (number | undefined)[] = []
     let stderr = ''
     const start = Math.max(0, options.start ?? 0)
     const end = options.end !== undefined && options.end > start ? options.end : duration || 0
@@ -911,25 +913,27 @@ export class FFmpegManager {
     } else {
       const threshold = Math.min(0.9, Math.max(0.1, options.sceneThreshold ?? 0.3))
       const candidateCap = budget * 2
+      const effectiveSpan = span > 0 ? span : duration
+      // 配合最小时间间隔，放宽 -frames:v 仅作安全防线，确保长视频后半段也能覆盖到
+      const frameLimit = Math.min(1000, Math.ceil(candidateCap * 1.25))
       const args = ['-y']
       if (start > 0) args.push('-ss', String(start))
       if (span > 0 && end > start) args.push('-t', String(span))
       args.push(
         '-i', inputPath,
-        // setpts 重编号：select 挑出的帧时间戳可能非单调，image2 muxer 在部分构建上会因此 Conversion failed；
-        // showinfo 在重编号之前执行，记录的仍是源时间戳
-        '-vf', `select='gt(scene,${threshold})',showinfo,setpts=N/(30*TB),scale=${width}:-2`,
+        '-vf', buildSceneSelectFilter({ threshold, width, spanSeconds: effectiveSpan, candidateCap }),
         '-fps_mode', 'vfr',
         '-q:v', '3',
-        '-frames:v', String(candidateCap),
+        '-frames:v', String(frameLimit),
         join(escapePatternDir(outDir), 'raw_%04d.jpg')
       )
       // 允许部分失败：源文件个别帧损坏时已写出的帧仍可抢救（见 collect）
-      stderr = await this.runFFmpeg(status.path, args, taskId, span || duration, onProgress, { allowFailure: true })
-      const re = /pts_time:([0-9.]+)/g
-      let match: RegExpExecArray | null
-      // 输入端 -ss  seek 后时间戳从 0 附近重计，需加回起点才是源时间
-      while ((match = re.exec(stderr)) !== null) timestamps.push(start + Number(match[1]))
+      stderr = await this.runFFmpeg(status.path, args, taskId, effectiveSpan, onProgress, { allowFailure: true })
+      // 输入端 -ss seek 后时间戳从 0 附近重计，需加回起点才是源时间
+      for (const entry of parseSceneMetadata(stderr, start)) {
+        timestamps.push(entry.timestamp)
+        sceneScores.push(entry.sceneScore)
+      }
     }
 
     const collect = (offset = 0): ExtractedFrameInfo[] => {
@@ -950,7 +954,14 @@ export class FFmpegManager {
           continue
         }
         const info = statSync(finalPath)
-        collected.push({ file: finalName, timestamp: Number(stamp.toFixed(3)), width, bytes: info.size })
+        const sceneScore = sceneScores[index]
+        collected.push({
+          file: finalName,
+          timestamp: Number(stamp.toFixed(3)),
+          width,
+          bytes: info.size,
+          ...(sceneScore !== undefined ? { sceneScore } : {})
+        })
       }
       return collected
     }
@@ -959,6 +970,7 @@ export class FFmpegManager {
     if (effectiveMode === 'scene' && frames.length < Math.max(1, Math.floor(budget / 4))) {
       // 场景检测零产出或仅抢救到少量帧（损坏帧/滤镜失败）时用均匀采样补足
       timestamps.length = 0
+      sceneScores.length = 0
       effectiveMode = 'even'
       await runEvenSampling().catch(() => {})
       frames.push(...collect(frames.length))

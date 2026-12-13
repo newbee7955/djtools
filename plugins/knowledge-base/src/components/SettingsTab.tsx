@@ -964,116 +964,210 @@ export function SettingsTab({
         </div>
       </div>
 
-      {/* 4. 本地向量模型 (bge-base-zh-v1.5) */}
-      <div className="kb-card">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="!mb-0">本地向量模型 · bge-base-zh-v1.5</h2>
-            <span
-              className={`kb-badge ${
-                model.state === 'ready'
-                  ? 'kb-badge-ok'
-                  : model.state === 'downloading'
-                    ? 'kb-badge-info'
-                    : model.state === 'error'
-                      ? 'kb-badge-danger'
-                      : 'kb-badge-warn'
-              }`}
-            >
-              {model.state === 'ready'
-                ? '已就绪'
-                : model.state === 'downloading'
-                  ? '下载中'
-                  : model.state === 'error'
-                    ? '下载失败'
-                    : '未下载'}
-            </span>
-          </div>
-          <span className="kb-badge kb-badge-muted">
-            当前模式：{status.embeddingMode === 'remote' ? '远程 Embedding' : '本地 ONNX (768d)'}
-          </span>
-        </div>
+      {/* 4. 向量模型 */}
+      {(() => {
+        const backend = status.embeddingBackend ?? (status.embeddingMode === 'remote' ? 'cloud' : 'onnx')
+        const activeModelId = status.embeddingModelId || model.modelId || 'bge-base-zh-v1.5'
+        const activeDims = status.embeddingDims ?? (index.dims || (backend === 'onnx' ? (activeModelId === 'bge-base-zh-v1.5' ? 768 : 1024) : 0))
+        const dimsLabel = activeDims > 0 ? `${activeDims}d` : '待检测'
+        const isLargeLocalModel = backend === 'onnx' && activeModelId !== 'bge-base-zh-v1.5'
+        const lowRam =
+          isLargeLocalModel &&
+          typeof status.systemTotalMemoryBytes === 'number' &&
+          status.systemTotalMemoryBytes > 0 &&
+          status.systemTotalMemoryBytes < 8 * 1024 * 1024 * 1024
+        const ollamaInfo = status.ollamaEmbedding
+        const ollamaReady = Boolean(ollamaInfo?.configured && ollamaInfo.online && !ollamaInfo.error)
+        const gpuLabel =
+          ollamaInfo?.gpu?.accelerator === 'gpu'
+            ? `GPU 加速中（显存 ${Math.round(ollamaInfo.gpu.sizeVramBytes / 1024 / 1024)} MB）`
+            : ollamaInfo?.gpu?.accelerator === 'hybrid'
+              ? `GPU + CPU 混合（显存 ${Math.round(ollamaInfo.gpu.sizeVramBytes / 1024 / 1024)} MB）`
+              : ollamaInfo?.gpu?.accelerator === 'cpu'
+                ? 'CPU 运行（未命中 GPU）'
+                : null
 
-        {model.state === 'downloading' && (
-          <div className="kb-banner kb-banner-info">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span>正在下载 {model.currentFile || '模型文件'}…</span>
-                <span>
-                  {modelPct}%（{formatBytes(model.downloadedBytes)} / {formatBytes(model.totalBytes)}）
-                </span>
+        return (
+          <div className="kb-card">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="!mb-0">
+                  {backend === 'ollama'
+                    ? `本机 Ollama 向量 · ${activeModelId || '未选择'}`
+                    : backend === 'cloud'
+                      ? `云端 Embedding · ${activeModelId || '未配置'}`
+                      : `本地向量模型 · ${activeModelId}`}
+                </h2>
+                {backend === 'onnx' && (
+                  <span
+                    className={`kb-badge ${
+                      model.state === 'ready'
+                        ? 'kb-badge-ok'
+                        : model.state === 'downloading'
+                          ? 'kb-badge-info'
+                          : model.state === 'error'
+                            ? 'kb-badge-danger'
+                            : 'kb-badge-warn'
+                    }`}
+                  >
+                    {model.state === 'ready'
+                      ? '已就绪'
+                      : model.state === 'downloading'
+                        ? '下载中'
+                        : model.state === 'error'
+                          ? '下载失败'
+                          : '未下载'}
+                  </span>
+                )}
+                {backend === 'ollama' && (
+                  <span className={`kb-badge ${ollamaReady ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
+                    {ollamaReady ? '已就绪' : '未就绪'}
+                  </span>
+                )}
+                {backend === 'cloud' && (
+                  <span className={`kb-badge ${status.remoteEmbeddingConfigured ? 'kb-badge-ok' : 'kb-badge-warn'}`}>
+                    {status.remoteEmbeddingConfigured ? '已配置' : '未配置'}
+                  </span>
+                )}
               </div>
-              <div className="kb-bar-track mt-2">
-                <div className="kb-bar-fill" style={{ width: `${modelPct}%`, background: 'var(--kb-sky)' }} />
-              </div>
+              <span className="kb-badge kb-badge-muted">
+                当前模式：
+                {backend === 'ollama'
+                  ? `本机 Ollama (${dimsLabel})`
+                  : backend === 'cloud'
+                    ? `云端 Embedding (${dimsLabel})`
+                    : `本地 ONNX (${dimsLabel})`}
+              </span>
             </div>
-            <button className="kb-btn kb-btn-sm kb-btn-danger" onClick={() => void onCancelModelDownload()}>
-              取消下载
-            </button>
-          </div>
-        )}
 
-        {model.state === 'error' && model.error && (
-          <div className="kb-banner kb-banner-error">
-            <span>模型错误：{model.error}</span>
-          </div>
-        )}
+            {backend === 'onnx' && (
+              <>
+                {lowRam && (
+                  <div className="kb-banner kb-banner-warn">
+                    <span>
+                      当前系统内存不足 8 GB，运行 1024 维大模型（{activeModelId}）可能导致后台索引内存紧张，建议切换回 bge-base-zh-v1.5 或本机 Ollama。
+                    </span>
+                  </div>
+                )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            className="kb-btn kb-btn-primary"
-            disabled={busy || modelDownloading}
-            onClick={() => void onDownloadModel()}
-          >
-            {modelDownloading
-              ? '模型下载中…'
-              : model.state === 'ready'
-                ? '校验 / 重新下载模型'
-                : '下载 bge-base-zh-v1.5 模型'}
-          </button>
-          <button
-            className="kb-btn"
-            disabled={busy || modelDownloading}
-            onClick={() => void onImportModel('zip')}
-          >
-            导入离线模型 ZIP
-          </button>
-          <button
-            className="kb-btn"
-            disabled={busy || modelDownloading}
-            onClick={() => void onImportModel('directory')}
-          >
-            导入本地模型目录
-          </button>
-        </div>
-        <p className="mt-2 mb-0 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-          下载或导入完成后将自动重载索引进程，为尚未生成向量的文档补全 int8 量化向量索引。
-        </p>
-      </div>
+                {model.state === 'downloading' && (
+                  <div className="kb-banner kb-banner-info">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <span>正在下载 {model.currentFile || '模型文件'}…</span>
+                        <span>
+                          {modelPct}%（{formatBytes(model.downloadedBytes)} / {formatBytes(model.totalBytes)}）
+                        </span>
+                      </div>
+                      <div className="kb-bar-track mt-2">
+                        <div className="kb-bar-fill" style={{ width: `${modelPct}%`, background: 'var(--kb-sky)' }} />
+                      </div>
+                    </div>
+                    <button className="kb-btn kb-btn-sm kb-btn-danger" onClick={() => void onCancelModelDownload()}>
+                      取消下载
+                    </button>
+                  </div>
+                )}
+
+                {model.state === 'error' && model.error && (
+                  <div className="kb-banner kb-banner-error">
+                    <span>模型错误：{model.error}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    className="kb-btn kb-btn-primary"
+                    disabled={busy || modelDownloading}
+                    onClick={() => void onDownloadModel()}
+                  >
+                    {modelDownloading
+                      ? '模型下载中…'
+                      : model.state === 'ready'
+                        ? '校验 / 重新下载模型'
+                        : `下载 ${activeModelId} 模型`}
+                  </button>
+                  <button
+                    className="kb-btn"
+                    disabled={busy || modelDownloading}
+                    onClick={() => void onImportModel('zip')}
+                  >
+                    导入离线模型 ZIP
+                  </button>
+                  <button
+                    className="kb-btn"
+                    disabled={busy || modelDownloading}
+                    onClick={() => void onImportModel('directory')}
+                  >
+                    导入本地模型目录
+                  </button>
+                </div>
+                <p className="mt-2 mb-0 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                  可在豆角主界面「应用设置 → AI 服务」切换内置向量模型（bge-base-zh-v1.5 / bge-m3 / Qwen3-Embedding-0.6B）或本机 Ollama GPU 加速。
+                </p>
+              </>
+            )}
+
+            {backend === 'ollama' && (
+              <div className="space-y-2 text-xs">
+                <div className="kb-row">
+                  <div style={{ color: 'var(--kb-text-muted)' }}>
+                    服务地址：<span className="font-mono">{ollamaInfo?.baseUrl || 'http://127.0.0.1:11434'}</span>
+                    {gpuLabel && <span className="ml-2">· {gpuLabel}</span>}
+                  </div>
+                </div>
+                {ollamaInfo?.error && (
+                  <div className="kb-banner kb-banner-warn">
+                    <span>{ollamaInfo.error}</span>
+                  </div>
+                )}
+                <p className="m-0" style={{ color: 'var(--kb-text-muted)' }}>
+                  本机 Ollama 模式仅在本地回环地址运行，支持私密条目向量化；请在豆角主界面「应用设置 → AI 服务」中检测服务、切换模型或测试 GPU 加速。
+                </p>
+              </div>
+            )}
+
+            {backend === 'cloud' && (
+              <p className="m-0 text-xs" style={{ color: 'var(--kb-text-muted)' }}>
+                当前使用云端 OpenAI 兼容 /embeddings 接口（私密条目自动跳过云端向量化）。可在豆角主界面「应用设置 → AI 服务」切换模型或改回本地模式。
+              </p>
+            )}
+          </div>
+        )
+      })()}
 
       {/* 5. 索引统计与维护 */}
-      <div className="kb-card">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="!mb-0">索引统计与维护</h2>
-            <span className={`kb-badge ${indexMeta.cls}`}>{indexMeta.label}</span>
-            {index.needsRebuild && <span className="kb-badge kb-badge-warn">建议重建索引</span>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {index.state === 'paused' ? (
-              <button className="kb-btn kb-btn-sm kb-btn-primary" disabled={busy} onClick={() => void onResumeIndex()}>
-                恢复索引
-              </button>
-            ) : (
-              <button className="kb-btn kb-btn-sm" disabled={busy} onClick={() => void onPauseIndex()}>
-                暂停索引
-              </button>
-            )}
-            <button className="kb-btn kb-btn-sm kb-btn-warn" disabled={busy} onClick={() => void onRebuildIndex()}>
-              全量重建索引
-            </button>
-          </div>
-        </div>
+      {(() => {
+        const isRebuilding = index.state === 'indexing' || index.state === 'scanning'
+        return (
+          <div className="kb-card">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="!mb-0">索引统计与维护</h2>
+                <span className={`kb-badge ${indexMeta.cls}`}>{indexMeta.label}</span>
+                {index.needsRebuild && !isRebuilding && (
+                  <span className="kb-badge kb-badge-warn">建议重建索引</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {index.state === 'paused' ? (
+                  <button className="kb-btn kb-btn-sm kb-btn-primary" disabled={busy} onClick={() => void onResumeIndex()}>
+                    恢复索引
+                  </button>
+                ) : (
+                  <button className="kb-btn kb-btn-sm" disabled={busy} onClick={() => void onPauseIndex()}>
+                    暂停索引
+                  </button>
+                )}
+                <button
+                  className="kb-btn kb-btn-sm kb-btn-warn"
+                  disabled={busy || isRebuilding}
+                  onClick={() => void onRebuildIndex()}
+                >
+                  {isRebuilding ? '正在重建…' : '全量重建索引'}
+                </button>
+              </div>
+            </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="kb-row">
@@ -1121,7 +1215,9 @@ export function SettingsTab({
             索引异常：{index.error}
           </div>
         )}
-      </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

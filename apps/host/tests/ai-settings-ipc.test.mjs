@@ -33,6 +33,8 @@ test('AI settings IPC handlers deny untrusted senders and forward trusted calls'
       setRoleAssignments: async () => ({ providers: [] }),
       testConnection: async () => ({ ok: true, latencyMs: 12 }),
       testVision: async () => ({ ok: true, latencyMs: 25 }),
+      probeOllama: async () => ({ online: true, baseUrl: 'http://127.0.0.1:11434', models: [] }),
+      testEmbedding: async () => ({ ok: true, latencyMs: 18, dims: 1024 }),
       clearUsage: async () => ({ providers: [] })
     })
   })
@@ -43,6 +45,8 @@ test('AI settings IPC handlers deny untrusted senders and forward trusted calls'
   assert.equal(registered.has('host:ai-service:set-roles'), true)
   assert.equal(registered.has('host:ai-service:test-connection'), true)
   assert.equal(registered.has('host:ai-service:test-vision'), true)
+  assert.equal(registered.has('host:ai-service:probe-ollama'), true)
+  assert.equal(registered.has('host:ai-service:test-embedding'), true)
   assert.equal(registered.has('host:ai-service:clear-usage'), true)
 
   // Plugin / untrusted sender must be rejected
@@ -100,6 +104,14 @@ test('AI settings IPC handlers enforce frame, URL, and window liveness across al
           calls.push(['testVision', id])
           return { ok: true, latencyMs: 9 }
         },
+        probeOllama: async (baseUrl) => {
+          calls.push(['probeOllama', baseUrl])
+          return { online: true, baseUrl: baseUrl ?? 'http://127.0.0.1:11434', models: [] }
+        },
+        testEmbedding: async (input) => {
+          calls.push(['testEmbedding', input])
+          return { ok: true, latencyMs: 14, dims: 1024 }
+        },
         clearUsage: async () => {
           calls.push(['clearUsage'])
           return { ok: 'clearUsage' }
@@ -150,9 +162,15 @@ test('AI settings IPC handlers enforce frame, URL, and window liveness across al
   await registered.get('host:ai-service:set-roles')(trustedEvent, { chatProviderId: 'p2' })
   await registered.get('host:ai-service:test-connection')(trustedEvent, 'p2')
   await registered.get('host:ai-service:test-vision')(trustedEvent, 'p2')
+  await registered.get('host:ai-service:probe-ollama')(trustedEvent, 'http://127.0.0.1:11434')
+  await registered.get('host:ai-service:test-embedding')(trustedEvent, { mode: 'ollama', model: 'bge-m3' })
   await registered.get('host:ai-service:clear-usage')(trustedEvent)
 
   // Invalid payloads are rejected at IPC layer before forwarding to service
+  await assert.rejects(
+    registered.get('host:ai-service:test-embedding')(trustedEvent, null),
+    /参数无效/
+  )
   await assert.rejects(
     registered.get('host:ai-service:save-provider')(trustedEvent, null),
     /模型配置无效/
@@ -168,6 +186,8 @@ test('AI settings IPC handlers enforce frame, URL, and window liveness across al
     ['setRoleAssignments', { chatProviderId: 'p2' }],
     ['testConnection', 'p2'],
     ['testVision', 'p2'],
+    ['probeOllama', 'http://127.0.0.1:11434'],
+    ['testEmbedding', { mode: 'ollama', baseUrl: undefined, model: 'bge-m3', providerId: undefined }],
     ['clearUsage']
   ])
 })

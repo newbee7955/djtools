@@ -926,3 +926,230 @@ test('KbIndexCoordinator never sends private documents to a remote embedder', as
     rmSync(rootDir, { recursive: true, force: true })
   }
 })
+
+test('KbWorkerClientCore ollama mode indexes private documents, batches large docs across host-embed IPC, and rebuilds when digest changes', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-ollama-worker-'))
+  const embedBatches = []
+
+  const client = new KbWorkerClientCore({
+    workerEntryPath: 'unused-in-mock',
+    forkProcess: () => {
+      const proc = new EventEmitter()
+      const port = new EventEmitter()
+      let killed = false
+      port.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) proc.emit('message', msg)
+        })
+      }
+      proc.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) port.emit('message', { data: msg })
+        })
+      }
+      proc.kill = () => {
+        killed = true
+        return true
+      }
+      new KbWorkerRuntime(port)
+      return proc
+    },
+    remoteEmbed: async ({ kind, texts }) => {
+      embedBatches.push({ kind, count: texts.length, texts: [...texts] })
+      return texts.map((txt) => makeDeterministicVector(txt, 1024))
+    },
+    requestTimeoutMs: 5000
+  })
+
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    const privateMd = makeMd({
+      title: '私密本地向量条目',
+      space: '开发',
+      summary: '私密摘要内容',
+      sections: [{ heading: '详情', body: 'PRIVATE_OLLAMA_OK 本地显卡推理绝不出本机' }]
+    }).replace('privacy: normal', 'privacy: private')
+    writeFileSync(join(rootDir, '开发', 'private-ollama.md'), privateMd, 'utf8')
+
+    // Large document with >40 sections to force multiple host-embed batches (batchSize=16 in ollama mode)
+    const manySections = Array.from({ length: 42 }, (_, idx) => ({
+      heading: `第 ${idx + 1} 节`,
+      body: `这是第 ${idx + 1} 节的详细内容，用于验证分批向量请求避免单次超时。`.repeat(6)
+    }))
+    writeFileSync(
+      join(rootDir, '开发', 'large-doc.md'),
+      makeMd({ title: '超长分段文档', space: '开发', summary: '超长文档摘要', sections: manySections }),
+      'utf8'
+    )
+
+    await client.start({
+      rootDir,
+      embeddingMode: 'ollama',
+      embeddingModel: 'ollama:bge-m3:latest@aaa111222333',
+      debounceMs: 50
+    })
+
+    const deadline = Date.now() + 4000
+    let searchRes = null
+    while (Date.now() < deadline) {
+      const res = await client.search({ query: 'PRIVATE_OLLAMA_OK' })
+      if (res.mode === 'hybrid' && res.hits.some((h) => h.path === '开发/private-ollama.md')) {
+        searchRes = res
+        break
+      }
+      await delay(30)
+    }
+    assert.ok(searchRes, 'expected private document to be embedded and searchable in ollama mode')
+    assert.equal(searchRes.hits[0].privacy, 'private')
+
+    const docBatches = embedBatches.filter((b) => b.kind === 'documents')
+    assert.ok(docBatches.some((b) => b.count === 16), 'expected HostBridgedEmbedder to split large docs into batches of 16')
+    assert.ok(docBatches.every((b) => b.count <= 16), 'no single batch should exceed 16')
+    assert.ok(embedBatches.some((b) => b.kind === 'query'), 'query kind must propagate to host-embed')
+
+    // Changing Ollama model digest must trigger automatic rebuild
+    const batchesBeforeReload = embedBatches.length
+    await client.reloadModel({
+      embeddingMode: 'ollama',
+      embeddingModel: 'ollama:bge-m3:latest@bbb444555666'
+    })
+    const reloadDeadline = Date.now() + 4000
+    while (Date.now() < reloadDeadline) {
+      const st = await client.getStatus()
+      if (st.state === 'idle' && !st.needsRebuild && embedBatches.length > batchesBeforeReload) {
+        break
+      }
+      await delay(30)
+    }
+    assert.ok(embedBatches.length > batchesBeforeReload, 'digest change should re-embed documents')
+  } finally {
+    await client.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+test('KbWorkerClientCore switching 768d -> 1024d clears stale vectors immediately, handles overlapping reloadModel mid-rebuild without spurious error, and searches with 1024d', async () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'dj-kb-dims-switch-'))
+  let activeDims = 768
+  let embedDelayMs = 0
+
+  const client = new KbWorkerClientCore({
+    workerEntryPath: 'unused-in-mock',
+    forkProcess: () => {
+      const proc = new EventEmitter()
+      const port = new EventEmitter()
+      let killed = false
+      port.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) proc.emit('message', msg)
+        })
+      }
+      proc.postMessage = (msg) => {
+        queueMicrotask(() => {
+          if (!killed) port.emit('message', { data: msg })
+        })
+      }
+      proc.kill = () => {
+        killed = true
+        return true
+      }
+      new KbWorkerRuntime(port)
+      return proc
+    },
+    remoteEmbed: async ({ texts }) => {
+      const dims = activeDims
+      if (embedDelayMs > 0) {
+        await delay(embedDelayMs)
+      }
+      return texts.map((txt) => makeDeterministicVector(txt, dims))
+    },
+    requestTimeoutMs: 5000
+  })
+
+  try {
+    mkdirSync(join(rootDir, '开发'), { recursive: true })
+    writeFileSync(
+      join(rootDir, '开发', 'doc1.md'),
+      makeMd({
+        title: '维度迁移测试一',
+        space: '开发',
+        summary: '第一篇用于测试 768d 到 1024d 迁移',
+        sections: [{ heading: '章节一', body: '768 维旧向量需要在切换 1024 维模型时立即失效并清空。' }]
+      }),
+      'utf8'
+    )
+    writeFileSync(
+      join(rootDir, '开发', 'doc2.md'),
+      makeMd({
+        title: '维度迁移测试二',
+        space: '开发',
+        summary: '第二篇用于制造并发重建切换窗口',
+        sections: [{ heading: '章节二', body: '并发触发 reloadModel 时不应残留 Session disposed 或 HostBridgedEmbedder disposed 错误。' }]
+      }),
+      'utf8'
+    )
+
+    await client.start({
+      rootDir,
+      embeddingMode: 'ollama',
+      embeddingModel: 'ollama:nomic-embed-text:latest@v1',
+      dims: 768,
+      debounceMs: 40
+    })
+
+    const ready768Deadline = Date.now() + 4000
+    let st768 = null
+    while (Date.now() < ready768Deadline) {
+      const st = await client.getStatus()
+      if (st.state === 'idle' && !st.needsRebuild && st.vectorCount >= 2) {
+        st768 = st
+        break
+      }
+      await delay(25)
+    }
+    assert.ok(st768, 'expected initial 768d indexing to complete')
+    assert.equal(st768.dims, 768)
+
+    // Switch from 768d -> 1024d with an async delay so we can overlap a second reloadModel mid-rebuild
+    activeDims = 1024
+    embedDelayMs = 45
+    await client.reloadModel({
+      embeddingMode: 'ollama',
+      embeddingModel: 'ollama:qwen3-embedding:0.6b@v2',
+      dims: 1024
+    })
+    const stMidSwitch = await client.getStatus()
+    assert.equal(stMidSwitch.dims, 1024)
+    assert.equal(stMidSwitch.vectorCount, 0, 'stale 768d vectors must be cleared immediately on dimension switch')
+    assert.equal(stMidSwitch.error, undefined)
+
+    await delay(15)
+    // Overlap a second reload while the first rebuild has an embedder call in flight
+    await client.reloadModel({
+      embeddingMode: 'ollama',
+      embeddingModel: 'ollama:qwen3-embedding:0.6b@v3',
+      dims: 1024
+    })
+
+    const ready1024Deadline = Date.now() + 5000
+    let st1024 = null
+    while (Date.now() < ready1024Deadline) {
+      const st = await client.getStatus()
+      if (st.state === 'idle' && !st.needsRebuild && st.vectorCount >= 2) {
+        st1024 = st
+        break
+      }
+      await delay(30)
+    }
+    assert.ok(st1024, 'expected 1024d rebuild to finish cleanly')
+    assert.equal(st1024.dims, 1024)
+    assert.equal(st1024.error, undefined)
+
+    const searchRes = await client.search({ query: '维度迁移测试' })
+    assert.equal(searchRes.mode, 'hybrid')
+    assert.ok(searchRes.hits.some((h) => h.path === '开发/doc1.md'))
+  } finally {
+    await client.dispose()
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})

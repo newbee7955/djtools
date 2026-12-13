@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import { lstat, open, opendir } from 'node:fs/promises'
-import { basename, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, parse, relative, resolve, sep, win32 } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -12,6 +12,7 @@ export type Obj = Record<string, unknown>
 export const MiB = 1024 * 1024
 export const changed = '会话来源已变化，请刷新任务后重试'
 export const incomplete = '会话正文不完整或仍在写入，请稍后刷新'
+export const missingReply = '正文缺少最后一轮的最终答复，已跳过。来源补齐后重新扫描即可处理。'
 export const indexOnly = '仅索引，找不到可读取的会话正文'
 export const oversized = '会话来源超过读取上限'
 export const unsupported = '会话来源格式不受支持或已损坏'
@@ -70,10 +71,19 @@ export function project(value: unknown): string | undefined {
 
 export function absoluteProject(value: unknown): { projectPath: string } | Record<string, never> {
   let path = str(value)
-  if (path?.startsWith('file:')) {
-    try { path = fileURLToPath(path) } catch { return {} }
+  if (path && /^file:/i.test(path)) {
+    try {
+      const uri = new URL(path)
+      if (uri.search || uri.hash) return {}
+      path = fileURLToPath(uri, { windows: !!uri.hostname || /^\/[a-z](?::|%3a)\//i.test(uri.pathname) })
+    } catch { return {} }
   }
-  return path && !/[\u0000-\u001f]/.test(path) && isAbsolute(path) ? { projectPath: resolve(path) } : {}
+  if (!path || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(path)) return {}
+  path = path.replace(/^\\\\\?\\(?=[a-z]:)/i,'')
+  if (/^(?:[a-z]:[\\/]|\\\\[^?.])/i.test(path)) {
+    return { projectPath: win32.normalize(path).replace(/^[a-z]:/i, drive => drive.toUpperCase()) }
+  }
+  return isAbsolute(path) ? { projectPath: resolve(path) } : {}
 }
 
 export function safeId(value: unknown): string | undefined {

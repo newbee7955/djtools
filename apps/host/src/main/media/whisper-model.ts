@@ -153,6 +153,8 @@ export function parseWhisperJson(raw: unknown): { language: string; segments: { 
   return { language, segments }
 }
 
+export const DEFAULT_ZH_PROMPT = '以下是普通话的句子，使用简体中文和标点符号。'
+
 export function buildWhisperArgs(input: {
   modelPath: string
   wavPath: string
@@ -160,6 +162,7 @@ export function buildWhisperArgs(input: {
   language: string
   vadModelPath?: string | null
   threads?: number
+  prompt?: string
 }): string[] {
   const args = [
     '-m', input.modelPath,
@@ -173,6 +176,8 @@ export function buildWhisperArgs(input: {
     '-osrt',
     '-of', input.outBase
   ]
+  const prompt = input.prompt ?? (input.language === 'zh' ? DEFAULT_ZH_PROMPT : undefined)
+  if (prompt) args.push('--prompt', prompt)
   if (input.vadModelPath) args.push('--vad', '-vm', input.vadModelPath)
   return args
 }

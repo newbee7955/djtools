@@ -114,8 +114,9 @@ export function mmrSelect(
     index,
     score: relevance(candidate, weights)
   }))
+  // 维护每个候选与当前已选集合的最大相似度，把 MMR 复杂度从 O(K²·N·D) 降到 O(K·N·D)
+  const maxSimToChosen = new Float64Array(candidates.length)
   const chosen: SelectedFrame[] = []
-  const chosenItems: FrameCandidate[] = []
 
   while (chosen.length < limit && remaining.length > 0) {
     let bestIndex = 0
@@ -123,7 +124,7 @@ export function mmrSelect(
     let bestDiversity = 0
     for (let i = 0; i < remaining.length; i++) {
       const item = remaining[i]
-      const maxSim = chosenItems.reduce((max, picked) => Math.max(max, similarity(item.candidate, picked)), 0)
+      const maxSim = maxSimToChosen[item.index]
       const value = lambda * item.score - (1 - lambda) * maxSim
       if (value > bestValue) {
         bestValue = value
@@ -132,7 +133,6 @@ export function mmrSelect(
       }
     }
     const picked = remaining.splice(bestIndex, 1)[0]
-    chosenItems.push(picked.candidate)
     chosen.push({
       file: picked.candidate.file,
       timestamp: picked.candidate.timestamp,
@@ -140,6 +140,13 @@ export function mmrSelect(
       relevance: Number(picked.score.toFixed(4)),
       diversity: Number(Math.max(0, bestDiversity).toFixed(4))
     })
+    if (chosen.length < limit) {
+      for (let i = 0; i < remaining.length; i++) {
+        const item = remaining[i]
+        const sim = similarity(item.candidate, picked.candidate)
+        if (sim > maxSimToChosen[item.index]) maxSimToChosen[item.index] = sim
+      }
+    }
   }
   return chosen.sort((a, b) => a.timestamp - b.timestamp)
 }

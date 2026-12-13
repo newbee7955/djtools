@@ -108,9 +108,15 @@ test('ZCode joins exact IDs, omits deleted sessions, and keeps visible message p
     db.exec("INSERT INTO session VALUES ('native','parent','CLI title','project',10000,20000), ('deleted',NULL,'CLI title','project',10000,20000)")
     const message = db.prepare("INSERT INTO message VALUES (?,'native',?,?,?)")
     message.run('user',11000,11000,JSON.stringify({role:'user'}))
-    message.run('answer',12000,12000,JSON.stringify({role:'assistant',finish:'stop',time:{completed:13000}}))
+    message.run('abandoned',11100,11100,JSON.stringify({role:'assistant'}))
+    message.run('hidden',11500,11500,JSON.stringify({role:'assistant',finish:'stop',
+      semantics:{origin:'agent_runtime',kind:'assistant_response',transcriptVisibility:'hidden'}}))
+    message.run('answer',12000,12000,JSON.stringify({role:'assistant',finish:'stop',time:{completed:13000},
+      semantics:{origin:'agent_runtime',kind:'assistant_response',transcriptVisibility:'visible'}}))
     const part = db.prepare("INSERT INTO part VALUES (?,?,'native',?,?,?)")
     part.run('2','answer',13000,13000,JSON.stringify({type:'text',text:'Reply'}))
+    part.run('3','hidden',11500,11500,JSON.stringify({type:'text',text:'PRIVATE'}))
+    part.run('4','abandoned',11100,11100,JSON.stringify({type:'step-start'}))
     part.run('1','answer',12000,12000,JSON.stringify({type:'reasoning',text:'PRIVATE'}))
     part.run('0','user',11000,11000,JSON.stringify({type:'text',text:'Question'}))
   })
@@ -123,6 +129,27 @@ test('ZCode joins exact IDs, omits deleted sessions, and keeps visible message p
   assert.equal((await readAgentSession(row))[0].at, '1970-01-01T00:00:11.000Z')
   assert.deepEqual((await readAgentSession(row)).map(event => event.text), ['Question','Reply'])
   await assert.rejects(readAgentSession(rows.find(item => item.id === 'missing')), /仅索引/)
+})
+
+test('Antigravity decodes encoded drive letters, resolves unambiguous project IDs and keeps unknowns separate', async t => {
+  const root = await fixture(t, 'antigravity')
+  const { scanAgentRoot } = await adapter()
+  sqlite(join(root.path, 'conversation_summaries.db'), 'CREATE TABLE conversation_summaries(conversation_id TEXT, workspace_uris TEXT, project_id TEXT)', db => {
+    const add = db.prepare('INSERT INTO conversation_summaries VALUES(?,?,?)')
+    add.run('first',JSON.stringify(['file:///d%3A/work%20area/%E8%B1%86%E8%A7%92']), 'p')
+    add.run('second','', 'p')
+    add.run('missing','bad', 'q')
+    add.run('other','["https://example.com/work"]',null)
+    add.run('multi','["file:///d:/a","file:///d:/b"]','r')
+    add.run('ambiguous','', 'r')
+  })
+  const map = new Map((await scanAgentRoot(root)).map(r=>[r.id,r]))
+  for(const id of ['first','second']) {
+    assert.equal(map.get(id).project,'豆角')
+    assert.equal(map.get(id).locator.projectPath,'D:\\work area\\豆角')
+  }
+  for(const id of ['missing','other','ambiguous']) assert.equal(map.get(id).project,undefined)
+  assert.deepEqual(map.get('multi').projectPaths,['D:\\a','D:\\b'])
 })
 
 test('Antigravity checks the native transcript for truncation before yielding ordered public steps', async t => {
@@ -144,6 +171,24 @@ test('Antigravity checks the native transcript for truncation before yielding or
   assert.equal(second.parentId, 'first')
   assert.deepEqual((await readAgentSession(first)).map(event => event.text), ['Public input','Public reply'])
   await assert.rejects(readAgentSession(second), /截断/)
+})
+
+test('Antigravity tries the full transcript when the compact log ends in tool output', async t => {
+  const root = await fixture(t, 'antigravity')
+  const { scanAgentRoot, readAgentSession } = await adapter()
+  const dir = 'brain/task/.system_generated/logs/'
+  const steps = [
+    { type: 'USER_INPUT', content: 'Question', status: 'DONE' },
+    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command' }], status: 'DONE' },
+    { type: 'GENERIC', status: 'DONE', content: 'Command exited' }
+  ]
+  await save(root, dir + 'transcript.jsonl', jsonl(steps))
+  await save(root, dir + 'transcript_full.jsonl', jsonl(steps))
+  await assert.rejects(readAgentSession((await scanAgentRoot(root))[0]), /最终答复/)
+  await save(root, dir + 'transcript_full.jsonl', jsonl([...steps,
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: 'Final' }]))
+  const events = await readAgentSession((await scanAgentRoot(root))[0])
+  assert.equal(events.at(-1).text, 'Final')
 })
 
 test('Antigravity checks truncated fields on visible messages and ignores incomplete tool evidence', async t => {

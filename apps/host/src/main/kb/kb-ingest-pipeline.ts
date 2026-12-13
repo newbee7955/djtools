@@ -70,6 +70,7 @@ export interface KbIngestPipelineDeps {
   updateCard?: (payload: KbCardPayload) => boolean
   resizeImage?: ImageResizer
   searchForRelations?: (req: KbSearchRequest) => Promise<KbSearchResponse>
+  getRelationMinSimilarity?: () => number
   onOpenEntry?: (relativePath: string, heading?: string) => void | Promise<void>
   onEntryWritten?: (relativePath: string) => void | Promise<void>
   onEntriesChanged?: (relativePaths: string[]) => void | Promise<void>
@@ -1036,7 +1037,8 @@ export class KbIngestPipeline {
           const candidates = await findRelationCandidates(cfg.rootDir, this.deps.searchForRelations, {
             space: classification.space,
             title: classification.title,
-            summary: classification.summary
+            summary: classification.summary,
+            minSimilarity: this.deps.getRelationMinSimilarity?.()
           })
           if (candidates.length > 0) {
             const assessed = await assessKnowledgeRelations(

@@ -370,6 +370,7 @@ export interface KbModelStatus {
   progress: number
   downloadedBytes: number
   totalBytes: number
+  modelId?: string
   currentFile?: string
   error?: string
 }
@@ -390,11 +391,31 @@ export interface KbPendingEntry {
   snippet?: string
 }
 
+export interface KbOllamaEmbeddingStatus {
+  configured: boolean
+  online: boolean
+  baseUrl: string
+  model: string
+  gpu?: {
+    loaded: boolean
+    sizeBytes: number
+    sizeVramBytes: number
+    accelerator: 'gpu' | 'hybrid' | 'cpu' | 'unknown'
+  }
+  error?: string
+}
+
 export interface KbStatusResponse {
   config: KbConfig
   index: KbIndexStatus
   model: KbModelStatus
   embeddingMode: 'local' | 'remote'
+  embeddingBackend?: 'onnx' | 'ollama' | 'cloud'
+  embeddingModelId?: string
+  embeddingModelLabel?: string
+  embeddingDims?: number
+  ollamaEmbedding?: KbOllamaEmbeddingStatus
+  systemTotalMemoryBytes?: number
   remoteEmbeddingConfigured: boolean
   aiConfigured: boolean
   visionConfigured: boolean

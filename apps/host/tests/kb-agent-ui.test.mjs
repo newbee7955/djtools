@@ -45,6 +45,23 @@ test('status, client, project, keyword, archive and local date filters compose',
   }), [selected])
 })
 
+test('path dropdown groups clients, separates same names, scopes counts and selects all matching pages',async()=>{
+  const {agentProjects, filterAgentTasks, toggleAgentPage, agentBatches}=await ui()
+  const tasks=Array.from({length:202},(_,i)=>task('a'+i,'new',1,{project:'demo',projectPath:'D:\\A\\demo'}))
+  tasks.push(task('cli','updated',2,{kind:'antigravity',project:'demo',projectPath:'d:/a/Demo/'}),
+    task('b','failed',1,{project:'demo',projectPath:'E:\\A\\demo'}),task('none'),task('old','done'))
+  const projects=agentProjects(tasks,{})
+  assert.equal(projects.length,3)
+  assert.equal(agentProjects(tasks,{kind:'antigravity'})[0].count,1)
+  const key=projects.find(p=>p.count===203).key
+  const select=filterAgentTasks(tasks,{projectKey:key})
+  assert.equal(select.length,203)
+  assert.deepEqual(filterAgentTasks(tasks,{projectKey:'unknown'}).map(t=>t.key),['none'])
+  const checked=toggleAgentPage(new Map(),select,true)
+  assert.deepEqual(agentBatches([...checked.values()]).map(b=>b.length),[200,3])
+  assert.equal(checked.has('b'),false)
+})
+
 test('page selection preserves other pages and drops changed or unprocessable versions', async () => {
   const { toggleAgentPage, reconcileAgentSelection } = await ui()
   assert.equal(typeof toggleAgentPage, 'function')

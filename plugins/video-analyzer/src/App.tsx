@@ -11,7 +11,15 @@ import {
   BILI_QUALITY_OPTIONS
 } from '@doujiao/video-parsers/bilibili'
 import { parseDouyinInput, parseDouyin } from '@doujiao/video-parsers/douyin'
-import { formatClock, buildMessages, buildUserPromptText, DEFAULT_SYSTEM_PROMPT } from './lib/prompt'
+import {
+  formatClock,
+  buildMessages,
+  buildUserPromptText,
+  compactTranscript,
+  estimatePromptTokens,
+  DEFAULT_SYSTEM_PROMPT
+} from './lib/prompt'
+import { buildSheets, computeSheetLayout, defaultPerSheet, sampleEvenly } from './lib/sheets'
 import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
 import {
@@ -30,6 +38,10 @@ interface WorkItem {
   key: string
   title: string
   source: Source
+  bvid?: string
+  cid?: number
+  awemeId?: string
+  sourceUrl?: string
   videoPath?: string
   downloadUrl?: string
   audioUrl?: string
@@ -83,35 +95,32 @@ function stamp(): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`
 }
 
-async function buildSheets(dataUrls: string[], perSheet = 24): Promise<string[]> {
-  const cols = 3
-  const tileW = 480
-  const tileH = 270
-  const sheets: string[] = []
-  for (let start = 0; start < dataUrls.length; start += perSheet) {
-    const chunk = dataUrls.slice(start, start + perSheet)
-    const rows = Math.ceil(chunk.length / cols)
-    const canvas = document.createElement('canvas')
-    canvas.width = cols * tileW
-    canvas.height = rows * tileH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return sheets
-    ctx.fillStyle = '#0f172a'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    for (let i = 0; i < chunk.length; i++) {
-      try {
-        const bitmap = await createImageBitmap(await (await fetch(chunk[i])).blob())
-        const x = (i % cols) * tileW
-        const y = Math.floor(i / cols) * tileH
-        ctx.drawImage(bitmap, x, y, tileW, tileH)
-        bitmap.close?.()
-      } catch {
-        /* 单帧失败不影响整张拼图 */
-      }
+type TranscribeModelId = 'tiny-q5_1' | 'base-q5_1' | 'large-v3-turbo-q5_0'
+
+function loadTranscribeModel(): TranscribeModelId {
+  try {
+    const saved = localStorage.getItem('va-transcribe-model')
+    if (saved === 'tiny-q5_1' || saved === 'base-q5_1' || saved === 'large-v3-turbo-q5_0') return saved
+  } catch {}
+  return 'base-q5_1'
+}
+
+/** 受控并发映射，保持原顺序返回 */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++
+      results[idx] = await worker(items[idx], idx)
     }
-    sheets.push(canvas.toDataURL('image/jpeg', 0.82))
-  }
-  return sheets
+  })
+  await Promise.all(runners)
+  return results
 }
 
 export default function App(): JSX.Element {
@@ -125,7 +134,7 @@ export default function App(): JSX.Element {
   const [episodes, setEpisodes] = useState<EpisodeRef[]>([])
   const [linkTitle, setLinkTitle] = useState('')
   const [quality, setQuality] = useState(QUALITY_FOR_ANALYSIS)
-  const [modelId, setModelId] = useState<'tiny-q5_1' | 'base-q5_1' | 'large-v3-turbo-q5_0'>('base-q5_1')
+  const [modelId, setModelId] = useState<TranscribeModelId>(() => loadTranscribeModel())
   type TranscribeLang = 'auto' | 'zh' | 'en' | 'ja' | 'ko'
   const [transcribeLanguage, setTranscribeLanguage] = useState<TranscribeLang>(() => {
     try {
@@ -162,6 +171,10 @@ export default function App(): JSX.Element {
   const [aiGuide, setAiGuide] = useState(false)
   const [visionState, setVisionState] = useState<{ ocr: boolean; embedding: boolean } | null>(null)
   const [dragOver, setDragOver] = useState(false)
+  const [autoApproveRest, setAutoApproveRest] = useState(false)
+  const autoApproveRestRef = useRef(false)
+  const parsedDouyinRef = useRef<{ link: string; result: Awaited<ReturnType<typeof parseDouyin>> } | null>(null)
+  const itemSeqRef = useRef(0)
   const requestRef = useRef('')
   const itemsRef = useRef<WorkItem[]>([])
   const reportRef = useRef('')
@@ -188,7 +201,8 @@ export default function App(): JSX.Element {
   const [reportMode, setReportMode] = useState<'preview' | 'raw'>('preview')
   const reportPreviewRef = useRef<HTMLDivElement | null>(null)
   const sanitizedReportHtml = useMemo(() => {
-    if (!report) return ''
+    // 流式阶段只渲染纯文本原文，避免每个 token 都触发全文 marked + DOMPurify 解析
+    if (!report || streaming || reportMode !== 'preview') return ''
     try {
       const marked = new Marked({ breaks: true })
       const raw = marked.parse(report) as string
@@ -196,7 +210,7 @@ export default function App(): JSX.Element {
     } catch {
       return ''
     }
-  }, [report])
+  }, [report, streaming, reportMode])
 
   // 报告流式结束且处于预览模式时，把 mermaid 代码块渲染为 SVG 图（失败保留源码）
   useEffect(() => {
@@ -293,7 +307,7 @@ export default function App(): JSX.Element {
         const path = sdk.getPathForFile?.(file)
         if (!path) continue
         next.push({
-          key: `local-${path}-${Date.now()}`,
+          key: `local-${++itemSeqRef.current}-${Date.now()}`,
           title: file.name,
           source: 'local',
           videoPath: path,
@@ -321,6 +335,7 @@ export default function App(): JSX.Element {
     setNotice('')
     setEpisodes([])
     setLinkTitle('')
+    parsedDouyinRef.current = null
     try {
       const season = parseSeasonInput(text)
       if (season) {
@@ -366,6 +381,7 @@ export default function App(): JSX.Element {
       }
       const result = await parseDouyin(text, sdk)
       if (result.items.length === 0) throw new Error('未解析到可下载的视频')
+      parsedDouyinRef.current = { link: text, result }
       const list = episodesFromDouyin(result)
       setLinkTitle(result.title)
       setEpisodes(list)
@@ -385,20 +401,24 @@ export default function App(): JSX.Element {
     try {
       const next: WorkItem[] = []
       const failures: string[] = []
-      let douyinItems: Awaited<ReturnType<typeof parseDouyin>> | null = null
+      const trimmedLink = link.trim()
+      let douyinItems: Awaited<ReturnType<typeof parseDouyin>> | null =
+        parsedDouyinRef.current?.link === trimmedLink ? parsedDouyinRef.current.result : null
 
       for (const episode of picked) {
         try {
           if (episode.source === 'douyin') {
-            if (!douyinItems) douyinItems = await parseDouyin(link.trim(), sdk)
+            if (!douyinItems) douyinItems = await parseDouyin(trimmedLink, sdk)
             const item = douyinItems.items.find((entry) => entry.awemeId === episode.awemeId)
             if (!item) throw new Error('抖音作品已失效或不可见')
             const url = item.selectedQualityUrl || item.videoUrl
             if (!url) throw new Error('未取到播放地址')
             next.push({
-              key: `dy-${item.awemeId}`,
+              key: `dy-${item.awemeId}-${++itemSeqRef.current}`,
               title: item.title || item.desc || item.awemeId,
               source: 'douyin',
+              awemeId: item.awemeId,
+              sourceUrl: trimmedLink,
               downloadUrl: url,
               duration: item.duration,
               status: 'pending',
@@ -415,9 +435,11 @@ export default function App(): JSX.Element {
             const stream = await getPlayStream(episode.bvid, target.cid, quality, true)
             if (!stream?.videoUrl) throw new Error('未取到播放地址')
             next.push({
-              key: `bili-${episode.bvid}-${target.cid}`,
+              key: `bili-${episode.bvid}-${target.cid}-${++itemSeqRef.current}`,
               title: target.title,
               source: 'bilibili',
+              bvid: episode.bvid,
+              cid: target.cid,
               downloadUrl: stream.videoUrl,
               audioUrl: stream.audioUrl,
               videoAltUrl: stream.videoBackupUrl,
@@ -572,21 +594,35 @@ export default function App(): JSX.Element {
           // 继续走重新取流
         }
       }
-      // 签名地址过期/被拒时按 key 中的 BV+cid 重新取一次新鲜流地址再试一次
-      const match = item.source === 'bilibili' ? item.key.match(/^bili-(BV[0-9A-Za-z]{10})-(\d+)$/) : null
-      if (!match) throw err
-      patch(item.key, { detail: '地址已过期，正在重新获取', progress: 0 })
-      const stream = await getPlayStream(match[1], Number(match[2]), quality, true)
-      if (!stream?.videoUrl) throw err
-      const path = await attempt(stream.videoUrl, stream.audioUrl)
-      patch(item.key, { videoPath: path })
-      return path
+      // 签名地址过期/被拒时重新取一次新鲜流地址再试一次（B站 & 抖音均支持）
+      if (item.source === 'bilibili') {
+        const bvid = item.bvid ?? item.key.match(/^bili-(BV[0-9A-Za-z]{10})-(\d+)/)?.[1]
+        const cid = item.cid ?? Number(item.key.match(/^bili-(BV[0-9A-Za-z]{10})-(\d+)/)?.[2])
+        if (!bvid || !Number.isFinite(cid)) throw err
+        patch(item.key, { detail: '地址已过期，正在重新获取', progress: 0 })
+        const stream = await getPlayStream(bvid, cid, quality, true)
+        if (!stream?.videoUrl) throw err
+        const path = await attempt(stream.videoUrl, stream.audioUrl)
+        patch(item.key, { videoPath: path })
+        return path
+      }
+      if (item.source === 'douyin' && item.sourceUrl && item.awemeId) {
+        patch(item.key, { detail: '抖音地址已过期，正在重新获取', progress: 0 })
+        const refreshed = await parseDouyin(item.sourceUrl, sdk)
+        const target = refreshed.items.find((entry) => entry.awemeId === item.awemeId)
+        const freshUrl = target?.selectedQualityUrl || target?.videoUrl
+        if (!freshUrl) throw err
+        const path = await attempt(freshUrl)
+        patch(item.key, { videoPath: path })
+        return path
+      }
+      throw err
     }
   }
 
   const scoreFrames = async (
     key: string,
-    dataUrls: { file: string; dataUrl: string; timestamp: number }[],
+    dataUrls: { file: string; dataUrl: string; timestamp: number; sceneScore?: number }[],
     assetsUrl: string,
     budget: number,
     mode: 'full' | 'fast'
@@ -605,6 +641,12 @@ export default function App(): JSX.Element {
             : ''
           const skipped = data.skipped ? ` · 跳过重复 ${data.skipped}` : ''
           patch(key, { detail: `打分中 ${data.done}/${data.total}${eta}${skipped}` })
+          return
+        }
+        if (data?.type === 'error') {
+          window.clearTimeout(timer)
+          worker.terminate()
+          reject(new Error(data.message || '帧打分失败'))
           return
         }
         if (data?.type === 'done') {
@@ -626,7 +668,7 @@ export default function App(): JSX.Element {
           file: frame.file,
           timestamp: frame.timestamp,
           dataUrl: frame.dataUrl,
-          scene: index === 0 ? 1 : 0.5
+          scene: typeof frame.sceneScore === 'number' ? frame.sceneScore : index === 0 ? 1 : 0.5
         })),
         budget,
         assetsUrl,
@@ -729,19 +771,37 @@ export default function App(): JSX.Element {
       }
 
       patch(item.key, { detail: '读取候选帧' })
-      const loaded: { file: string; dataUrl: string; timestamp: number }[] = []
-      for (const frame of frames.frames) {
-        const read = await sdk.media?.readFrame?.(`${outDir}/${frame.file}`)
-        if (read?.dataUrl) loaded.push({ file: frame.file, dataUrl: read.dataUrl, timestamp: frame.timestamp })
-      }
+      const rawLoaded = await mapWithConcurrency(frames.frames, 8, async (frame) => {
+        const read = await sdk.media?.readFrame?.(`${outDir}/${frame.file}`).catch(() => undefined)
+        if (!read?.dataUrl) return null
+        return {
+          file: frame.file,
+          dataUrl: read.dataUrl,
+          timestamp: frame.timestamp,
+          sceneScore: frame.sceneScore
+        }
+      })
+      const loaded = rawLoaded.filter((entry): entry is NonNullable<typeof entry> => entry !== null)
 
-      stageRef.current = '智能帧打分'
-      patch(item.key, { detail: '智能帧打分', progress: 0 })
-      const models = await sdk.vision?.modelsStatus()
-      const scored =
-        loaded.length > 0
-          ? await scoreFrames(item.key, loaded, models?.assetsUrl ?? `doujiao-plugin://video-analyzer/album-assets/`, frameBudget, scoringMode)
-          : { selected: [] as string[], scores: [] as any[] }
+      let scored: { selected: string[]; scores: any[] }
+      if (loaded.length <= frameBudget) {
+        // 候选帧数未超预算（含「不限制 500 帧」场景），直接全选跳过耗时的 OCR/向量打分
+        scored = {
+          selected: loaded.map((f) => f.file),
+          scores: loaded.map((f) => ({ file: f.file, timestamp: f.timestamp, score: 1, selected: true }))
+        }
+      } else {
+        stageRef.current = '智能帧打分'
+        patch(item.key, { detail: '智能帧打分', progress: 0 })
+        const models = await sdk.vision?.modelsStatus()
+        scored = await scoreFrames(
+          item.key,
+          loaded,
+          models?.assetsUrl ?? `doujiao-plugin://video-analyzer/album-assets/`,
+          frameBudget,
+          scoringMode
+        )
+      }
 
       const selectedSet = new Set(scored.selected.length > 0 ? scored.selected : loaded.map((f) => f.file))
       const selectedFrames = loaded.filter((frame) => selectedSet.has(frame.file))
@@ -765,30 +825,24 @@ export default function App(): JSX.Element {
       )
 
       patch(item.key, { detail: '生成分镜拼图' })
-      // 帧数放开后可能远超单次请求上限：磁盘保留全部，发给 AI 的按需抽稀
+      // 宿主单条消息最多接受 64 个片段（含每张拼图的说明文字），限制在 16 张拼图；
+      // 超出时按均匀位置抽稀并保留首尾帧，磁盘仍保留全部帧；体积上限在编码后按真实拼图大小控制
       const MAX_SHEET_BYTES = 14 * 1024 * 1024
-      let framesForAi = selectedFrames
-      const totalBytes = framesForAi.reduce((sum, frame) => sum + frame.dataUrl.length, 0)
-      if (totalBytes > MAX_SHEET_BYTES) {
-        const step = Math.ceil(totalBytes / MAX_SHEET_BYTES)
-        framesForAi = selectedFrames.filter((_, index) => index % step === 0)
-        patch(item.key, {
-          detail: `帧图过大，按每 ${step} 帧取 1 帧发送（磁盘保留全部 ${selectedFrames.length} 帧）`
-        })
-      }
-      const perSheet = framesForAi.length > 48 ? 12 : 24
-      // 宿主单条消息最多接受 64 个片段（含每张拼图的说明文字），这里把拼图数量限制在 16 张，
-      // 超出时按固定间隔均匀抽稀，磁盘仍保留全部帧
       const MAX_SHEETS = 16
-      if (Math.ceil(framesForAi.length / perSheet) > MAX_SHEETS) {
-        const step = Math.ceil(framesForAi.length / (MAX_SHEETS * perSheet))
-        const before = framesForAi.length
-        framesForAi = framesForAi.filter((_, index) => index % step === 0)
+      const probeLayout = computeSheetLayout(probe?.width ?? 0, probe?.height ?? 0)
+      const perSheet = defaultPerSheet(selectedFrames.length, probeLayout.orientation)
+      const maxFramesForAi = MAX_SHEETS * perSheet
+      let framesForAi = selectedFrames
+      if (framesForAi.length > maxFramesForAi) {
+        framesForAi = sampleEvenly(selectedFrames, maxFramesForAi)
         patch(item.key, {
-          detail: `拼图超过 ${MAX_SHEETS} 张，按每 ${step} 帧取 1 帧发送（磁盘保留全部 ${selectedFrames.length} 帧，本次发送 ${framesForAi.length} 帧）`
+          detail: `拼图超过 ${MAX_SHEETS} 张，已均匀抽稀发送（磁盘保留全部 ${selectedFrames.length} 帧，本次发送 ${framesForAi.length} 帧）`
         })
       }
-      const sheets = await buildSheets(framesForAi.map((frame) => frame.dataUrl), perSheet)
+      const { sheets } = await buildSheets(
+        framesForAi.map((frame) => ({ dataUrl: frame.dataUrl, timestamp: frame.timestamp })),
+        { perSheet, maxBytes: MAX_SHEET_BYTES }
+      )
 
       // 拼图先落盘，用户在发送前确认页能看到真实文件再决定是否发给 AI
       const sheetRelPaths: string[] = []
@@ -807,7 +861,10 @@ export default function App(): JSX.Element {
         // 落盘失败不阻断分析，页面仍会展示内存拼图预览
       }
 
-      const transcriptText = segments.map((segment) => `[${formatClock(segment.start)}] ${segment.text}`).join('\n')
+      const transcriptRelPath = transcriptPath
+        ? `${relDir}/${transcriptPath.replace(/\\/g, '/').split('/').pop()}`
+        : `${relDir}/transcript.json`
+      const transcriptText = compactTranscript(segments)
       const frameTimes = framesForAi.map((frame) => ({
         timestamp: frame.timestamp,
         label: formatClock(frame.timestamp)
@@ -829,54 +886,61 @@ export default function App(): JSX.Element {
           return null
         }
       })()
-      setSystemDraft(savedSystem || DEFAULT_SYSTEM_PROMPT)
-      setUserDraft(defaultUser)
-      const previewLines = segments
-        .slice(0, 12)
-        .map((segment) => `[${formatClock(segment.start)}] ${segment.text}`)
-        .join('\n')
-      setPending({
-        key: item.key,
-        title: item.title,
-        workDirLabel: `${baseDir.replace(/[\\/]+$/, '')}/${relDir}`,
-        transcriptRelPath: transcriptPath
-          ? `${relDir}/${transcriptPath.split(/[\\/]/).pop()}`
-          : `${relDir}/transcript.json`,
-        transcriptMeta: transcriptMeta || `${segments.length} 段`,
-        transcriptPreview:
-          (previewLines || '（无转写内容）') + (segments.length > 12 ? `\n……共 ${segments.length} 段` : ''),
-        framesRelPath: `${relDir}/frames.json`,
-        candidateCount: frames.frames.length,
-        selectedFrames: framesForAi.map((frame) => ({ file: frame.file, label: formatClock(frame.timestamp) })),
-        sheetRelPaths,
-        sheetPreviews: sheets
-      })
-      patch(item.key, {
-        status: 'awaiting',
-        detail: `等待确认后发送 AI（选中 ${framesForAi.length} 帧 / 候选 ${frames.frames.length} 帧）`,
-        selectedCount: framesForAi.length,
-        candidateCount: frames.frames.length
-      })
-      const approved = await new Promise<boolean>((resolve) => {
-        analysisGateRef.current = { resolve }
-      })
-      analysisGateRef.current = null
-      setPending(null)
-      if (!approved) {
-        patch(item.key, {
-          status: 'done',
-          detail: '仅预处理完成',
-          progress: 100,
-          transcriptPath: `${relDir}/transcript.json`,
+
+      let prompts: { system: string; user: string }
+      if (autoApproveRestRef.current) {
+        prompts = {
+          system: approvedPromptsRef.current?.system || savedSystem || DEFAULT_SYSTEM_PROMPT,
+          user: defaultUser
+        }
+      } else {
+        setSystemDraft(savedSystem || DEFAULT_SYSTEM_PROMPT)
+        setUserDraft(defaultUser)
+        const previewLines = segments
+          .slice(0, 12)
+          .map((segment) => `[${formatClock(segment.start)}] ${segment.text}`)
+          .join('\n')
+        setPending({
+          key: item.key,
+          title: item.title,
+          workDirLabel: `${baseDir.replace(/[\\/]+$/, '')}/${relDir}`,
+          transcriptRelPath,
+          transcriptMeta: transcriptMeta || `${segments.length} 段`,
+          transcriptPreview:
+            (previewLines || '（无转写内容）') + (segments.length > 12 ? `\n……共 ${segments.length} 段` : ''),
+          framesRelPath: `${relDir}/frames.json`,
           candidateCount: frames.frames.length,
-          selectedCount: framesForAi.length
+          selectedFrames: framesForAi.map((frame) => ({ file: frame.file, label: formatClock(frame.timestamp) })),
+          sheetRelPaths,
+          sheetPreviews: sheets
         })
-        setNotice(`「${item.title}」预处理结果已保存，未调用 AI`)
-        return
-      }
-      const prompts = approvedPromptsRef.current ?? {
-        system: savedSystem || DEFAULT_SYSTEM_PROMPT,
-        user: defaultUser
+        patch(item.key, {
+          status: 'awaiting',
+          detail: `等待确认后发送 AI（选中 ${framesForAi.length} 帧 / 候选 ${frames.frames.length} 帧）`,
+          selectedCount: framesForAi.length,
+          candidateCount: frames.frames.length
+        })
+        const approved = await new Promise<boolean>((resolve) => {
+          analysisGateRef.current = { resolve }
+        })
+        analysisGateRef.current = null
+        setPending(null)
+        if (!approved) {
+          patch(item.key, {
+            status: 'done',
+            detail: '仅预处理完成',
+            progress: 100,
+            transcriptPath: transcriptPath ? transcriptRelPath : undefined,
+            candidateCount: frames.frames.length,
+            selectedCount: framesForAi.length
+          })
+          setNotice(`「${item.title}」预处理结果已保存，未调用 AI`)
+          return
+        }
+        prompts = approvedPromptsRef.current ?? {
+          system: savedSystem || DEFAULT_SYSTEM_PROMPT,
+          user: defaultUser
+        }
       }
       const messages = buildMessages(prompts.system, prompts.user, sheets)
 
@@ -884,11 +948,18 @@ export default function App(): JSX.Element {
       setStreaming(true)
       const requestId = `va-${Date.now()}`
       requestRef.current = requestId
+      let flushTimer = 0
+      const flushReport = () => {
+        flushTimer = 0
+        setReport(reportRef.current)
+      }
       const unsubscribe = sdk.ai?.onAiProgress?.((event) => {
         if (event.requestId !== requestId) return
         if (event.kind === 'delta' && event.delta) {
           reportRef.current += event.delta
-          setReport(reportRef.current)
+          if (!flushTimer) {
+            flushTimer = window.setTimeout(flushReport, 80)
+          }
         }
       })
       try {
@@ -898,8 +969,7 @@ export default function App(): JSX.Element {
           // 兼容旧宿主：1.6.1 及以前单条消息最多 12 个片段，16 张拼图（33 个片段）会被直接拒绝。
           // 自动退回 5 张均匀抽稀的拼图重试，避免用户必须升级宿主才能生成报告。
           if (sheets.length > 5 && /AI 消息内容无效/.test((err as Error).message)) {
-            const step = Math.ceil(sheets.length / 5)
-            const retrySheets = sheets.filter((_, index) => index % step === 0).slice(0, 5)
+            const retrySheets = sampleEvenly(sheets, 5)
             const retryUser = prompts.user.replace(
               /分镜拼图数量：\d+ 张/,
               `分镜拼图数量：${retrySheets.length} 张`
@@ -919,7 +989,9 @@ export default function App(): JSX.Element {
         if (/配置|视觉模型|AI 服务|大模型/.test((err as Error).message)) setAiGuide(true)
         throw err
       } finally {
+        if (flushTimer) window.clearTimeout(flushTimer)
         unsubscribe?.()
+        setReport(reportRef.current)
         setStreaming(false)
       }
       const finalReport = reportRef.current || '（模型未返回内容）'
@@ -930,7 +1002,7 @@ export default function App(): JSX.Element {
         detail: '已完成',
         progress: 100,
         reportPath: `${relDir}/report.md`,
-        transcriptPath: transcriptPath ? `${relDir}/transcript.json` : undefined
+        transcriptPath: transcriptPath ? transcriptRelPath : undefined
       })
       setNotice(`「${item.title}」分析完成`)
     } catch (err) {
@@ -946,12 +1018,16 @@ export default function App(): JSX.Element {
     if (queue.length === 0) return
     setBusy(true)
     setError('')
+    autoApproveRestRef.current = false
+    setAutoApproveRest(false)
     try {
       for (const item of queue) {
         const current = itemsRef.current.find((entry) => entry.key === item.key) ?? item
         await runItem(current)
       }
     } finally {
+      autoApproveRestRef.current = false
+      setAutoApproveRest(false)
       setBusy(false)
     }
   }
@@ -1021,8 +1097,14 @@ export default function App(): JSX.Element {
     }
   }
 
+  const estimatedTokens = useMemo(
+    () => (pending ? estimatePromptTokens(systemDraft, userDraft, pending.sheetPreviews.length) : 0),
+    [pending, systemDraft, userDraft]
+  )
+
   const approveAnalysis = (): void => {
     approvedPromptsRef.current = { system: systemDraft, user: userDraft }
+    autoApproveRestRef.current = autoApproveRest
     try {
       localStorage.setItem('va-system-prompt', systemDraft)
     } catch {}
@@ -1318,8 +1400,15 @@ export default function App(): JSX.Element {
             <span className="text-slate-400">转写模型</span>
             <select
               value={modelId}
-              onChange={(event) => setModelId(event.target.value as any)}
-              className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[11px]"
+              disabled={busy}
+              onChange={(event) => {
+                const value = event.target.value as TranscribeModelId
+                setModelId(value)
+                try {
+                  localStorage.setItem('va-transcribe-model', value)
+                } catch {}
+              }}
+              className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[11px] disabled:opacity-50"
             >
               <option value="base-q5_1">Base（默认）</option>
               <option value="tiny-q5_1">Tiny（最快）</option>
@@ -1496,8 +1585,9 @@ export default function App(): JSX.Element {
               </div>
               <div className="text-[11px] text-slate-400 break-all font-mono">{pending.framesRelPath}</div>
               <div className="max-h-44 overflow-auto space-y-1 text-[11px] text-slate-300">
-                {pending.selectedFrames.map((frame) => (
+                {pending.selectedFrames.map((frame, index) => (
                   <div key={frame.file} className="flex gap-2">
+                    <span className="text-slate-500 font-mono shrink-0">#{String(index + 1).padStart(2, '0')}</span>
                     <span className="text-amber-300 font-mono shrink-0">{frame.label}</span>
                     <span className="font-mono truncate">{frame.file}</span>
                   </div>
@@ -1548,10 +1638,29 @@ export default function App(): JSX.Element {
             />
           </label>
 
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-[11px] text-slate-500">
-              发送内容：编辑后的提示词 + 转写文字 + {pending.sheetPreviews.length} 张拼图（接收方为你在主程序「应用设置 → AI 服务」里配置的视觉模型）
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1 text-[11px]">
+              <p className="text-slate-400">
+                发送内容：编辑后的提示词 + 转写文字 + {pending.sheetPreviews.length} 张拼图 ·{' '}
+                <span className={estimatedTokens > 60_000 ? 'text-amber-300 font-medium' : 'text-slate-300'}>
+                  预估约 {(estimatedTokens / 1000).toFixed(1)}k tokens
+                </span>
+                {estimatedTokens > 60_000 && (
+                  <span className="text-amber-300/90 ml-1">（上下文较长，建议精简转写或降低关键帧档位）</span>
+                )}
+              </p>
+              {items.filter((entry) => entry.status === 'pending' || entry.status === 'ready').length > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="accent-emerald-500"
+                    checked={autoApproveRest}
+                    onChange={(event) => setAutoApproveRest(event.target.checked)}
+                  />
+                  <span>本批后续视频沿用本次系统提示词，不再逐个确认</span>
+                </label>
+              )}
+            </div>
             <div className="flex gap-2 shrink-0">
               <button
                 type="button"

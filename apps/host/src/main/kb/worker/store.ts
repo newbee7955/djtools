@@ -802,9 +802,11 @@ export class KbIndexStore {
   }
 
   /** Load all stored int8 vectors into contiguous typed arrays for fast similarity scanning. */
-  public loadVectorCache(): VectorMemoryCache {    const db = this.requireDb()
+  public loadVectorCache(expectedDims?: number): VectorMemoryCache {
+    const db = this.requireDb()
     const meta = this.getMeta()
     const metaDims = Number(meta.dims) || 0
+    const preferredDims = expectedDims && expectedDims > 0 ? expectedDims : metaDims
 
     const rows = db
       .prepare(
@@ -821,13 +823,13 @@ export class KbIndexStore {
         docIds: new Int32Array(0),
         scales: new Float32Array(0),
         matrix: new Int8Array(0),
-        dims: metaDims,
+        dims: preferredDims,
         count: 0,
         capacity: 0
       }
     }
 
-    const dims = metaDims > 0 ? metaDims : rows[0].data.byteLength
+    const dims = preferredDims > 0 ? preferredDims : rows[0].data.byteLength
     const capacity = rows.length
     const chunkIds = new Int32Array(capacity)
     const docIds = new Int32Array(capacity)

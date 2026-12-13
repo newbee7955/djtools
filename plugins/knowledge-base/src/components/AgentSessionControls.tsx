@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import type { KbAgentKind, KbAgentSettings, KbAgentSnapshot, KbAgentState } from '@doujiao/plugin-sdk'
-import { AGENT_KIND_LABELS, type AgentStatusFilter, type AgentTaskFilters } from '../utils/agent-sessions'
+import { AGENT_KIND_LABELS, type AgentProject, type AgentStatusFilter, type AgentTaskFilters } from '../utils/agent-sessions'
 import { formatDateTime } from '../utils/format'
 
 export const AGENT_STATE_META: Record<KbAgentState, { label: string; badge: string }> = {
@@ -98,12 +98,14 @@ export function AgentSessionSources({ snapshot, disabled, onSettings, onChooseRo
 }
 
 interface FiltersProps {
+  projects: AgentProject[]
   filters: AgentTaskFilters
   lastScan?: string
   onChange: (filters: AgentTaskFilters) => void
 }
 
-export function AgentSessionFilters({ filters, lastScan, onChange }: FiltersProps) {
+export function AgentSessionFilters({ filters, projects, lastScan, onChange }: FiltersProps) {
+  const current = projects.find(p => p.key === filters.projectKey)
   return (
     <div className="kb-agent-flow">
       <div className="kb-agent-topline">
@@ -129,7 +131,7 @@ export function AgentSessionFilters({ filters, lastScan, onChange }: FiltersProp
           <select
             className="kb-select"
             value={filters.kind ?? ''}
-            onChange={(event) => onChange({ ...filters, kind: event.currentTarget.value as KbAgentKind | '' })}
+            onChange={(event) => onChange({ ...filters, projectKey: undefined, kind: event.currentTarget.value as KbAgentKind | '' })}
           >
             <option value="">全部来源</option>
             {AGENT_KINDS.map((kind) => <option key={kind} value={kind}>{AGENT_KIND_LABELS[kind]}</option>)}
@@ -137,12 +139,18 @@ export function AgentSessionFilters({ filters, lastScan, onChange }: FiltersProp
         </label>
         <label className="kb-field">
           <span>项目</span>
-          <input className="kb-input" type="search" placeholder="输入项目名" value={filters.project ?? ''}
-            onChange={(event) => onChange({ ...filters, project: event.currentTarget.value })} />
+          <select className="kb-select" aria-label="项目" value={filters.projectKey ?? ''} title={current?.path ?? current?.name}
+            onChange={(event) => onChange({ ...filters, projectKey: event.currentTarget.value })}>
+            <option value="">全部项目</option>
+            {filters.projectKey && !current && <option value={filters.projectKey}>所选项目（0）</option>}
+            {projects.map(p => <option key={p.key} value={p.key}>
+              {p.name}（{p.count}）{p.path && ' · ' + p.path}
+            </option>)}
+          </select>
         </label>
         <label className="kb-field">
           <span>关键词</span>
-          <input className="kb-input" type="search" placeholder="搜索标题或项目" value={filters.query ?? ''}
+          <input className="kb-input" type="search" placeholder="搜索标题、项目或路径" value={filters.query ?? ''}
             onChange={(event) => onChange({ ...filters, query: event.currentTarget.value })} />
         </label>
         <label className="kb-field">

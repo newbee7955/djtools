@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -14,9 +14,11 @@ import {
   BGE_MODEL_FILES,
   BGE_MODEL_ID,
   BGE_QUERY_PREFIX,
-  EmbeddingModelManager
+  EmbeddingModelManager,
+  LOCAL_EMBEDDING_MODELS,
+  getLocalEmbeddingModelSpec
 } from '../src/main/kb/embedding-models.ts'
-import { LocalBgeEmbedder } from '../src/main/kb/worker/embedder.ts'
+import { LocalBgeEmbedder, LocalOnnxEmbedder } from '../src/main/kb/worker/embedder.ts'
 
 function sha256Hex(content) {
   return createHash('sha256').update(content).digest('hex')
@@ -376,4 +378,356 @@ test('LocalBgeEmbedder rejects mismatched output tensor lengths and aborts mid-b
   embedderRef = midDispose
   await assert.rejects(() => midDispose.embedDocuments(['one', 'two']), /disposed/i)
   assert.equal(batchCount, 1)
+})
+
+test('LOCAL_EMBEDDING_MODELS registry defines isolated directories, dims, and SHA-256 metadata for all 3 models', () => {
+  const bgeBase = getLocalEmbeddingModelSpec('bge-base-zh-v1.5')
+  const bgeM3 = getLocalEmbeddingModelSpec('bge-m3')
+  const qwen3 = getLocalEmbeddingModelSpec('qwen3-embedding-0.6b')
+  const fallback = getLocalEmbeddingModelSpec('unknown-model')
+
+  assert.equal(bgeBase.dims, 768)
+  assert.equal(bgeBase.pooling, 'cls')
+  assert.equal(bgeBase.queryPrefix, BGE_QUERY_PREFIX)
+  assert.equal(fallback.id, 'bge-base-zh-v1.5')
+
+  assert.equal(bgeM3.dims, 1024)
+  assert.equal(bgeM3.pooling, 'cls')
+  assert.equal(bgeM3.queryPrefix, '')
+  assert.equal(bgeM3.batchSize, 2)
+  assert.equal(bgeM3.maxInputTokens, 512)
+  assert.equal(bgeM3.assets.length, 4)
+  assert.ok(bgeM3.assets.every((a) => (a.expectedBytes ?? 0) > 0 && /^[a-f0-9]{64}$/.test(a.sha256 ?? '')))
+
+  assert.equal(qwen3.dims, 1024)
+  assert.equal(qwen3.pooling, 'last_token')
+  assert.equal(qwen3.paddingSide, 'left')
+  assert.equal(qwen3.ensureEosTokenId, 151643)
+  assert.match(qwen3.queryPrefix, /^Instruct:/)
+  assert.equal(qwen3.batchSize, 1)
+  assert.equal(qwen3.maxInputTokens, 512)
+  assert.equal(qwen3.assets.length, 4)
+  assert.ok(qwen3.assets.every((a) => (a.expectedBytes ?? 0) > 0 && /^[a-f0-9]{64}$/.test(a.sha256 ?? '')))
+
+  assert.equal(Object.keys(LOCAL_EMBEDDING_MODELS).length, 3)
+})
+
+test('EmbeddingModelManager persists .verified.json cache and re-verifies when mtime changes', async (t) => {
+  const root = await createTempDir(t)
+  const assets = makeTestAssets(SAMPLE_PAYLOADS, true)
+  const fetchImpl = async (url) => {
+    const relPath = BGE_MODEL_FILES.find((f) => String(url).endsWith('/' + f))
+    return new Response(SAMPLE_PAYLOADS[relPath], {
+      status: 200,
+      headers: { 'content-length': String(Buffer.byteLength(SAMPLE_PAYLOADS[relPath])) }
+    })
+  }
+
+  const manager1 = new EmbeddingModelManager(root, { modelId: 'bge-m3', fetchImpl, assets })
+  assert.equal(manager1.getModelDir(), join(root, 'bge-m3'))
+  await manager1.download()
+  assert.equal(await manager1.isReady(), true)
+  assert.equal((await manager1.getStatus()).modelId, 'bge-m3')
+
+  const manifestRaw = await readFile(join(manager1.getModelDir(), '.verified.json'), 'utf8')
+  const manifest = JSON.parse(manifestRaw)
+  assert.equal(manifest.version, 1)
+  assert.equal(manifest.modelId, 'bge-m3')
+  assert.equal(Object.keys(manifest.files).length, 4)
+
+  // Tamper with content while keeping exact byte length, and bump mtime so .verified.json is invalidated
+  const targetConfig = join(manager1.getModelDir(), 'config.json')
+  const tampered = 'X'.repeat(Buffer.byteLength(SAMPLE_PAYLOADS['config.json']))
+  await writeFile(targetConfig, tampered, 'utf8')
+  const future = new Date(Date.now() + 5000)
+  await utimes(targetConfig, future, future)
+
+  const manager2 = new EmbeddingModelManager(root, { modelId: 'bge-m3', fetchImpl, assets })
+  assert.equal(await manager2.isReady(), false)
+})
+
+test('EmbeddingModelManager supports HTTP Range resume, preserves .part on transient 503, and resets on 200/416', async (t) => {
+  const root = await createTempDir(t)
+  const bigContent = '0123456789abcdef'.repeat(100)
+  const payloads = {
+    ...SAMPLE_PAYLOADS,
+    'onnx/model_quantized.onnx': bigContent
+  }
+  const assets = makeTestAssets(payloads, true)
+  const rangeHeaders = []
+  let attempt = 0
+
+  const fetchImpl = async (url, init) => {
+    const relPath = BGE_MODEL_FILES.find((f) => String(url).endsWith('/' + f))
+    const full = Buffer.from(payloads[relPath], 'utf8')
+    if (relPath !== 'onnx/model_quantized.onnx') {
+      return new Response(full, {
+        status: 200,
+        headers: { 'content-length': String(full.byteLength) }
+      })
+    }
+
+    attempt += 1
+    const range = init?.headers?.Range ?? init?.headers?.range
+    rangeHeaders.push(range ?? null)
+
+    if (attempt === 1) {
+      // Simulate stream abort after sending the first 600 bytes on hf-mirror
+      const partial = full.subarray(0, 600)
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(partial)
+          await delay(20)
+          controller.error(new Error('socket reset mid-stream'))
+        }
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(full.byteLength) }
+      })
+    }
+
+    if (attempt === 2) {
+      // Fallback URL returns 503: .part must be kept for subsequent resume
+      return new Response('busy', { status: 503 })
+    }
+
+    // Next download attempt sends Range: bytes=600- and receives 206 Partial Content
+    const match = /^bytes=(\d+)-$/.exec(String(range ?? ''))
+    assert.ok(match, `expected Range header on resumed attempt, got ${range}`)
+    const start = Number(match[1])
+    assert.equal(start, 600)
+    const rest = full.subarray(start)
+    return new Response(rest, {
+      status: 206,
+      headers: {
+        'content-length': String(rest.byteLength),
+        'content-range': `bytes ${start}-${full.byteLength - 1}/${full.byteLength}`
+      }
+    })
+  }
+
+  const manager = new EmbeddingModelManager(root, { modelId: 'bge-m3', fetchImpl, assets })
+  await assert.rejects(() => manager.download(), /503/)
+  assert.equal(await exists(join(manager.getModelDir(), 'onnx/model_quantized.onnx.part')), true)
+
+  await manager.download()
+  assert.equal(await manager.isReady(), true)
+  assert.equal(rangeHeaders[1], 'bytes=600-')
+  assert.equal(rangeHeaders[2], 'bytes=600-')
+  assert.equal(await readFile(join(manager.getModelDir(), 'onnx/model_quantized.onnx'), 'utf8'), bigContent)
+
+  // Also verify 416 fallback restarts cleanly from byte 0
+  const root416 = await createTempDir(t)
+  const part416 = join(root416, 'bge-m3', 'onnx', 'model_quantized.onnx.part')
+  await mkdir(dirname(part416), { recursive: true })
+  await writeFile(part416, 'stale-partial-bytes', 'utf8')
+  let saw416Retry = false
+  const fetch416 = async (url, init) => {
+    const relPath = BGE_MODEL_FILES.find((f) => String(url).endsWith('/' + f))
+    const full = Buffer.from(payloads[relPath], 'utf8')
+    const range = init?.headers?.Range ?? init?.headers?.range
+    if (relPath === 'onnx/model_quantized.onnx' && range) {
+      return new Response('range not satisfiable', { status: 416 })
+    }
+    if (relPath === 'onnx/model_quantized.onnx' && !range) {
+      saw416Retry = true
+    }
+    return new Response(full, { status: 200, headers: { 'content-length': String(full.byteLength) } })
+  }
+  const manager416 = new EmbeddingModelManager(root416, { modelId: 'bge-m3', fetchImpl: fetch416, assets })
+  await manager416.download()
+  assert.equal(saw416Retry, true)
+  assert.equal(await manager416.isReady(), true)
+})
+
+test('LocalOnnxEmbedder supports bge-m3 (no query prefix, cls, 1024d) and qwen3-embedding-0.6b (left-pad + EOS + batch invariance)', async (t) => {
+  // 1. bge-m3: no prefix on query, cls pooling, batchSize=2, 1024 dims
+  const bgeM3Calls = []
+  const bgeM3 = new LocalOnnxEmbedder({
+    modelsBaseDir: join(tmpdir(), 'unused-models'),
+    modelId: 'bge-m3',
+    idleUnloadMs: 0,
+    pipelineFactory: async (_dir, modelId) => {
+      assert.equal(modelId, 'bge-m3')
+      return async (input, options) => {
+        bgeM3Calls.push({ input, options })
+        const arr = Array.isArray(input) ? input : [input]
+        const data = new Float32Array(arr.length * 1024)
+        for (let i = 0; i < arr.length; i += 1) data[i * 1024] = 1
+        return { data }
+      }
+    }
+  })
+  t.after(() => bgeM3.dispose())
+  const m3Docs = await bgeM3.embedDocuments(['1', '2', '3', '4', '5'])
+  const m3Query = await bgeM3.embedQuery('React concurrent')
+  assert.equal(m3Docs.length, 5)
+  assert.equal(m3Docs[0].length, 1024)
+  assert.equal(m3Query.length, 1024)
+  // batchSize=2 => doc batches of [2, 2, 1] + 1 query call = 4 calls
+  assert.equal(bgeM3Calls.length, 4)
+  assert.equal(bgeM3Calls[3].input, 'React concurrent')
+  assert.deepEqual(bgeM3Calls[3].options, { pooling: 'cls', normalize: true })
+
+  // 2. qwen3-embedding-0.6b: enforces left padding, auto-appends EOS when missing, and produces identical vectors solo vs batched
+  const qwenCalls = []
+  let probeTokenized = false
+  const fakeTokenize = (text) => {
+    const clean = text.replace('<|endoftext|>', '')
+    const tokens = Array.from(clean).map((_, i) => 100 + i)
+    if (text.endsWith('<|endoftext|>')) {
+      tokens.push(151643)
+    }
+    return tokens
+  }
+  const qwen3 = new LocalOnnxEmbedder({
+    modelsBaseDir: join(tmpdir(), 'unused-models'),
+    modelId: 'qwen3-embedding-0.6b',
+    batchSize: 4,
+    idleUnloadMs: 0,
+    pipelineFactory: async (_dir, modelId) => {
+      assert.equal(modelId, 'qwen3-embedding-0.6b')
+      const runner = async (input, options) => {
+        qwenCalls.push({ input, options, paddingSide: runner.tokenizer.padding_side })
+        const arr = Array.isArray(input) ? input : [input]
+        const tokenized = arr.map(fakeTokenize)
+        const maxLen = Math.max(...tokenized.map((t) => t.length))
+        // Simulate transformers.js left/right padding + last_token slice(null, -1)
+        const padded = tokenized.map((t) => {
+          const padCount = maxLen - t.length
+          const padArr = new Array(padCount).fill(0)
+          return runner.tokenizer.padding_side === 'left' ? [...padArr, ...t] : [...t, ...padArr]
+        })
+        const data = new Float32Array(arr.length * 1024)
+        for (let row = 0; row < arr.length; row += 1) {
+          const lastTok = padded[row][maxLen - 1]
+          assert.equal(options.pooling, 'last_token')
+          // Deterministic representation keyed on the last real token (must be EOS 151643, NOT pad 0!)
+          const nonPadCount = tokenized[row].length
+          data[row * 1024 + 0] = lastTok === 151643 ? 1 : 0.1
+          data[row * 1024 + 1] = (nonPadCount % 13) + 1
+        }
+        return { data }
+      }
+      runner.tokenizer = Object.assign(
+        (text) => {
+          probeTokenized = true
+          // Simulate tokenizer WITHOUT TemplateProcessing (no trailing 151643)
+          return { input_ids: { data: new BigInt64Array(fakeTokenize(text).map(BigInt)) } }
+        },
+        { padding_side: 'right' }
+      )
+      return runner
+    }
+  })
+  t.after(() => qwen3.dispose())
+
+  const soloVec = (await qwen3.embedDocuments(['短文本']))[0]
+  const batchVecs = await qwen3.embedDocuments(['短文本', '这是一段明显更长的测试文本用于验证左填充'])
+  const queryVec = await qwen3.embedQuery('如何配置向量模型')
+
+  assert.equal(probeTokenized, true)
+  assert.equal(qwenCalls[0].paddingSide, 'left')
+  assert.equal(qwenCalls[0].input[0], '短文本<|endoftext|>')
+  assert.match(qwenCalls[2].input, /^Instruct: Given a web search query/)
+  assert.ok(qwenCalls[2].input.endsWith('<|endoftext|>'))
+
+  // Solo vector and batched vector for the same short text must have cosine similarity ~ 1.0
+  let dot = 0
+  for (let d = 0; d < 1024; d += 1) {
+    dot += soloVec[d] * batchVecs[0][d]
+  }
+  assert.ok(dot > 0.9999, `expected solo vs batched cosine ~ 1.0, got ${dot}`)
+  assert.equal(queryVec.length, 1024)
+})
+
+test('LocalOnnxEmbedder defers runner disposal until in-flight inference finishes and truncates oversized inputs', async (t) => {
+  let resolveRun
+  const runStarted = new Promise((res) => {
+    resolveRun = res
+  })
+  let finishInference
+  let runnerDisposedCount = 0
+  let disposedWhileRunning = false
+  let inferredWhileDisposed = false
+  let runningCount = 0
+  const capturedInputs = []
+
+  const embedder = new LocalOnnxEmbedder({
+    modelsBaseDir: join(tmpdir(), 'unused-models'),
+    modelId: 'qwen3-embedding-0.6b',
+    idleUnloadMs: 0,
+    pipelineFactory: async () => {
+      const runner = async (input) => {
+        if (runnerDisposedCount > 0) {
+          inferredWhileDisposed = true
+        }
+        runningCount += 1
+        capturedInputs.push(Array.isArray(input) ? input[0] : input)
+        resolveRun()
+        await new Promise((res) => {
+          finishInference = res
+        })
+        runningCount -= 1
+        return { data: new Float32Array(1024).fill(1) }
+      }
+      runner.dispose = async () => {
+        if (runningCount > 0) {
+          disposedWhileRunning = true
+        }
+        runnerDisposedCount += 1
+      }
+      return runner
+    }
+  })
+
+  // Trigger in-flight inference, then dispose mid-flight
+  const pendingEmbed = embedder.embedDocuments(['hello world']).catch((err) => err)
+  await runStarted
+  const disposePromise = embedder.dispose()
+  // Immediately after dispose() starts, runner.dispose() MUST NOT have executed while runningCount > 0
+  assert.equal(runnerDisposedCount, 0)
+
+  finishInference()
+  const embedOutcome = await pendingEmbed
+  await disposePromise
+  assert.ok(embedOutcome instanceof Error)
+  assert.match(embedOutcome.message, /Embedder disposed/)
+  assert.equal(disposedWhileRunning, false)
+  assert.equal(inferredWhileDisposed, false)
+  assert.equal(runnerDisposedCount, 1)
+
+  // Verify oversized document chunk & oversized query are truncated cleanly while keeping prefix & EOS
+  const truncEmbedder = new LocalOnnxEmbedder({
+    modelsBaseDir: join(tmpdir(), 'unused-models'),
+    modelId: 'qwen3-embedding-0.6b',
+    idleUnloadMs: 0,
+    pipelineFactory: async () => {
+      const runner = async (input) => {
+        const arr = Array.isArray(input) ? input : [input]
+        capturedInputs.push(...arr)
+        return { data: new Float32Array(arr.length * 1024).fill(1) }
+      }
+      runner.tokenizer = Object.assign(
+        (text) => ({ input_ids: { data: new BigInt64Array(text.endsWith('<|endoftext|>') ? [1n, 151643n] : [1n, 2n]) } }),
+        { padding_side: 'right' }
+      )
+      return runner
+    }
+  })
+  t.after(() => truncEmbedder.dispose())
+
+  const hugeDoc = 'function test() { return 123; }\n'.repeat(300)
+  const hugeQuery = '如何排查索引重建超时 '.repeat(200)
+  await truncEmbedder.embedDocuments([hugeDoc])
+  await truncEmbedder.embedQuery(hugeQuery)
+
+  const docInput = capturedInputs[1]
+  const queryInput = capturedInputs[2]
+  assert.ok(docInput.endsWith('<|endoftext|>'))
+  assert.ok(docInput.length < hugeDoc.length, 'oversized document chunk must be truncated before ONNX run')
+  assert.match(queryInput, /^Instruct: Given a web search query/)
+  assert.ok(queryInput.endsWith('<|endoftext|>'))
+  assert.ok(queryInput.length < hugeQuery.length, 'oversized query must be truncated while retaining prefix and EOS')
 })

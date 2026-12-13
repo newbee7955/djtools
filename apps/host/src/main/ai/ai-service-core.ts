@@ -1,12 +1,19 @@
 import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { totalmem } from 'node:os'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  DEFAULT_LOCAL_EMBEDDING_MODEL_ID,
+  DEFAULT_OLLAMA_BASE_URL,
+  isValidLocalEmbeddingModelId,
   normalizeProviderInput,
   toPublicProvider,
   isLocalhostUrl,
   validateAiBaseUrl,
+  validateOllamaBaseUrl,
   type AiDiscoveredModel,
+  type AiEmbeddingMode,
+  type AiEmbeddingTestResult,
   type AiProviderInput,
   type AiProviderProfile,
   type AiRoleAssignments,
@@ -14,8 +21,14 @@ import {
   type AiTestResult,
   type AiUsagePurpose,
   type AiUsageRecord,
-  type AiUsageSummary
+  type AiUsageSummary,
+  type OllamaProbeResult
 } from '../../shared/ai-service.ts'
+import {
+  createOllamaEmbeddings,
+  probeOllama as probeOllamaService,
+  testOllamaEmbedding
+} from './ollama-embed.ts'
 import {
   AiClientError,
   chatComplete,
@@ -23,6 +36,7 @@ import {
   createEmbeddings,
   listRemoteModels,
   testChatConnection,
+  testEmbeddingConnection,
   testVisionConnection,
   type AiChatRequest,
   type AiChatResult,
@@ -57,12 +71,16 @@ export interface AiServiceDeps {
   encrypt: (plain: string) => string
   decrypt: (cipher: string) => string
   fetchImpl?: typeof fetch
+  getTotalMemoryBytes?: () => number
 }
 
 const DEFAULT_ROLES: AiRoleAssignments = {
   chatProviderId: null,
   visionProviderId: null,
   embeddingMode: 'local',
+  localEmbeddingModelId: DEFAULT_LOCAL_EMBEDDING_MODEL_ID,
+  ollamaEmbeddingBaseUrl: DEFAULT_OLLAMA_BASE_URL,
+  ollamaEmbeddingModel: '',
   remoteEmbeddingProviderId: null
 }
 
@@ -167,7 +185,11 @@ export class AiServiceCore {
     }
   }
 
-  private sanitizeRoles(providers: readonly AiProviderProfile[], roles: AiRoleAssignments): AiRoleAssignments {
+  private sanitizeRoles(
+    providers: readonly AiProviderProfile[],
+    roles: AiRoleAssignments,
+    options?: { strictOllamaUrl?: boolean }
+  ): AiRoleAssignments {
     const byId = new Map(providers.map((p) => [p.id, p]))
     const chatProviderId =
       roles.chatProviderId && byId.has(roles.chatProviderId)
@@ -179,11 +201,35 @@ export class AiServiceCore {
       roles.remoteEmbeddingProviderId && byId.has(roles.remoteEmbeddingProviderId)
         ? roles.remoteEmbeddingProviderId
         : null
-    const embeddingMode = roles.embeddingMode === 'local' || roles.embeddingMode === 'remote' ? roles.embeddingMode : 'local'
+    const embeddingMode: AiEmbeddingMode =
+      roles.embeddingMode === 'local' || roles.embeddingMode === 'ollama' || roles.embeddingMode === 'remote'
+        ? roles.embeddingMode
+        : 'local'
+    const localEmbeddingModelId = isValidLocalEmbeddingModelId(roles.localEmbeddingModelId)
+      ? roles.localEmbeddingModelId
+      : DEFAULT_LOCAL_EMBEDDING_MODEL_ID
+
+    let ollamaEmbeddingBaseUrl = DEFAULT_OLLAMA_BASE_URL
+    if (typeof roles.ollamaEmbeddingBaseUrl === 'string' && roles.ollamaEmbeddingBaseUrl.trim()) {
+      try {
+        ollamaEmbeddingBaseUrl = validateOllamaBaseUrl(roles.ollamaEmbeddingBaseUrl)
+      } catch (err) {
+        if (options?.strictOllamaUrl) throw err
+        ollamaEmbeddingBaseUrl = DEFAULT_OLLAMA_BASE_URL
+      }
+    }
+
+    const rawOllamaModel = typeof roles.ollamaEmbeddingModel === 'string' ? roles.ollamaEmbeddingModel.trim() : ''
+    const ollamaEmbeddingModel =
+      rawOllamaModel.length <= 160 && !/[\r\n]/.test(rawOllamaModel) ? rawOllamaModel : ''
+
     return {
       chatProviderId,
       visionProviderId,
       embeddingMode,
+      localEmbeddingModelId,
+      ollamaEmbeddingBaseUrl,
+      ollamaEmbeddingModel,
       remoteEmbeddingProviderId
     }
   }
@@ -232,9 +278,11 @@ export class AiServiceCore {
   private async commitConfig(
     nextProviders: AiProviderProfile[],
     nextRoles: AiRoleAssignments,
-    options?: { clearUnreadableFlag?: boolean }
+    options?: { clearUnreadableFlag?: boolean; strictOllamaUrl?: boolean }
   ): Promise<void> {
-    const sanitizedRoles = this.sanitizeRoles(nextProviders, nextRoles)
+    const sanitizedRoles = this.sanitizeRoles(nextProviders, nextRoles, {
+      strictOllamaUrl: options?.strictOllamaUrl
+    })
     await this.persistConfig(nextProviders, sanitizedRoles)
     this.providers = nextProviders
     this.roles = sanitizedRoles
@@ -311,14 +359,26 @@ export class AiServiceCore {
     return this.providers.find((p) => p.id === this.roles.remoteEmbeddingProviderId) ?? null
   }
 
+  public resolveOllamaEmbeddingConfig(): { baseUrl: string; model: string } | null {
+    if (this.roles.embeddingMode !== 'ollama') return null
+    const model = typeof this.roles.ollamaEmbeddingModel === 'string' ? this.roles.ollamaEmbeddingModel.trim() : ''
+    if (!model) return null
+    return {
+      baseUrl: this.roles.ollamaEmbeddingBaseUrl || DEFAULT_OLLAMA_BASE_URL,
+      model
+    }
+  }
+
   public async getStatus(): Promise<AiServiceStatus> {
+    const getTotalMem = this.deps.getTotalMemoryBytes ?? totalmem
     return {
       providers: this.providers.map(toPublicProvider),
       roles: { ...this.roles },
       effectiveVisionProviderId: this.resolveVisionProvider()?.id ?? null,
       recentUsage: [...this.usageRecords].reverse(),
       usageSummary: this.computeUsageSummary(),
-      encryptionAvailable: this.deps.isEncryptionAvailable()
+      encryptionAvailable: this.deps.isEncryptionAvailable(),
+      systemTotalMemoryBytes: getTotalMem()
     }
   }
 
@@ -367,7 +427,9 @@ export class AiServiceCore {
         ...this.roles,
         ...roles
       }
-      await this.commitConfig([...this.providers], nextRoles)
+      await this.commitConfig([...this.providers], nextRoles, {
+        strictOllamaUrl: typeof roles.ollamaEmbeddingBaseUrl === 'string'
+      })
       return this.getStatus()
     })
   }
@@ -501,7 +563,53 @@ export class AiServiceCore {
     )
   }
 
-  public async embed(texts: string[], options?: { signal?: AbortSignal }): Promise<AiEmbeddingResult> {
+  public async embed(
+    texts: string[],
+    options?: { signal?: AbortSignal; kind?: 'documents' | 'query' }
+  ): Promise<AiEmbeddingResult> {
+    if (this.roles.embeddingMode === 'ollama') {
+      const cfg = this.resolveOllamaEmbeddingConfig()
+      if (!cfg) {
+        throw new AiClientError('bad_request', '未配置本机 Ollama 向量模型', { retryable: false })
+      }
+      const start = Date.now()
+      try {
+        const result = await createOllamaEmbeddings(cfg, texts, {
+          kind: options?.kind,
+          signal: options?.signal,
+          fetchImpl: this.deps.fetchImpl
+        })
+        await this.recordUsage({
+          id: randomUUID(),
+          timestamp: Date.now(),
+          purpose: 'embedding',
+          providerId: 'ollama-local',
+          model: result.model,
+          promptTokens: result.usage.promptTokens,
+          completionTokens: 0,
+          totalTokens: result.usage.totalTokens,
+          latencyMs: Date.now() - start,
+          success: true
+        })
+        return result
+      } catch (err: unknown) {
+        await this.recordUsage({
+          id: randomUUID(),
+          timestamp: Date.now(),
+          purpose: 'embedding',
+          providerId: 'ollama-local',
+          model: cfg.model,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          latencyMs: Date.now() - start,
+          success: false,
+          errorKind: err instanceof AiClientError ? err.kind : 'network'
+        })
+        throw err
+      }
+    }
+
     const provider = this.resolveRemoteEmbeddingProvider()
     if (!provider) {
       throw new AiClientError('bad_request', '未配置云端 Embedding 模型', { retryable: false })
@@ -541,6 +649,71 @@ export class AiServiceCore {
       })
       throw err
     }
+  }
+
+  public async probeOllama(baseUrl?: string): Promise<OllamaProbeResult> {
+    const targetUrl =
+      typeof baseUrl === 'string' && baseUrl.trim()
+        ? baseUrl.trim()
+        : this.roles.ollamaEmbeddingBaseUrl || DEFAULT_OLLAMA_BASE_URL
+    return probeOllamaService(targetUrl, { fetchImpl: this.deps.fetchImpl })
+  }
+
+  public async testEmbedding(input: {
+    mode: 'ollama' | 'remote'
+    baseUrl?: string
+    model?: string
+    providerId?: string
+  }): Promise<AiEmbeddingTestResult> {
+    if (input.mode === 'ollama') {
+      const baseUrl =
+        typeof input.baseUrl === 'string' && input.baseUrl.trim()
+          ? input.baseUrl.trim()
+          : this.roles.ollamaEmbeddingBaseUrl || DEFAULT_OLLAMA_BASE_URL
+      const model =
+        typeof input.model === 'string' && input.model.trim()
+          ? input.model.trim()
+          : this.roles.ollamaEmbeddingModel || ''
+      const result = await testOllamaEmbedding(baseUrl, model, { fetchImpl: this.deps.fetchImpl })
+      await this.recordUsage({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        purpose: 'test-embedding',
+        providerId: 'ollama-local',
+        model: result.model ?? model,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        latencyMs: result.latencyMs,
+        success: result.ok,
+        errorKind: result.errorKind
+      })
+      return result
+    }
+
+    const targetId =
+      typeof input.providerId === 'string' && input.providerId.trim()
+        ? input.providerId.trim()
+        : this.roles.remoteEmbeddingProviderId
+    const provider = targetId ? this.providers.find((p) => p.id === targetId) : undefined
+    if (!provider) {
+      return { ok: false, latencyMs: 0, error: '未选择云端 Embedding 模型配置', errorKind: 'bad_request' }
+    }
+    const result = await testEmbeddingConnection(provider, { fetchImpl: this.deps.fetchImpl })
+    await this.recordUsage({
+      id: randomUUID(),
+      timestamp: Date.now(),
+      purpose: 'test-embedding',
+      providerId: provider.id,
+      model: result.model ?? provider.model,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      latencyMs: result.latencyMs,
+      success: result.ok,
+      errorKind: result.errorKind
+    })
+    return result
   }
 
   private async runConnectionTest(

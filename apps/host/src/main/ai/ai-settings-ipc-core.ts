@@ -38,6 +38,25 @@ export function createAiServiceIpcHandlers(deps: AiIpcWiringDeps): void {
   })
   handle('test-connection', (s, providerId: string) => s.testConnection(typeof providerId === 'string' ? providerId : ''))
   handle('test-vision', (s, providerId: string) => s.testVision(typeof providerId === 'string' ? providerId : ''))
+  handle('probe-ollama', (s, baseUrl?: string) => s.probeOllama(typeof baseUrl === 'string' ? baseUrl : undefined))
+  handle(
+    'test-embedding',
+    (
+      s,
+      input: { mode?: 'ollama' | 'remote'; baseUrl?: string; model?: string; providerId?: string }
+    ) => {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('Embedding 测试参数无效')
+      }
+      const mode = input.mode === 'remote' ? 'remote' : 'ollama'
+      return s.testEmbedding({
+        mode,
+        baseUrl: typeof input.baseUrl === 'string' ? input.baseUrl : undefined,
+        model: typeof input.model === 'string' ? input.model : undefined,
+        providerId: typeof input.providerId === 'string' ? input.providerId : undefined
+      })
+    }
+  )
   handle('list-models', (s, input: { providerId?: string; draft?: AiProviderInput }) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('模型列表参数无效')
     return s.listModels({

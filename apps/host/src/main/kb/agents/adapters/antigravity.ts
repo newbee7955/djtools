@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentEvent, AgentRoot, AgentSourceRow } from '../adapter-types.ts'
 import { absoluteProject, arr, assertMark, digest, event, fileMark, incomplete, indexOnly, iso, jsonLines, makeRow, num, obj,
-  oversized, project, readDb, safeId, safeStat, selectColumns, SourceError, status, str, tableColumns, toolEvent,
+  missingReply, oversized, project, readDb, safeId, safeStat, selectColumns, SourceError, status, str, tableColumns, toolEvent,
   unsupported, visibleText, yes, cleanVisible, type Obj } from './common.ts'
 
 const truncated = '会话正文明确标记为截断'
@@ -11,7 +11,24 @@ const SUMMARY_FIELDS = ['conversation_id', 'cascade_id', 'id', 'title', 'name', 
   'parent_cascade_id', 'parent_id', 'created_at', 'start_time', 'started_at', 'updated_at', 'last_modified',
   'last_modified_at', 'last_modified_time', 'last_user_input_time', 'modified_at', 'step_count', 'num_steps',
   'cwd', 'workspace_path', 'project', 'project_name', 'deleted', 'deleted_at', 'archived', 'is_archived',
-  'not_fully_idle', 'status', 'killed']
+  'workspace_uris', 'project_id', 'not_fully_idle', 'status', 'killed']
+
+function workspacePaths(meta: Obj): string[] {
+  let values: unknown = meta.workspace_uris
+  if (typeof values === 'string' && values.trim().startsWith('[')) {
+    try { values = JSON.parse(values) } catch { values = [] }
+  }
+  const paths = new Set<string>()
+  for (const value of Array.isArray(values) ? values : [values]) {
+    const path = absoluteProject(value).projectPath
+    if (path) paths.add(path)
+  }
+  if (!paths.size) {
+    const fallback = absoluteProject(str(meta.cwd, meta.workspace_path)).projectPath
+    if (fallback) paths.add(fallback)
+  }
+  return [...paths]
+}
 
 function summaries(db: DatabaseSync): Obj[] {
   const columns = tableColumns(db, 'conversation_summaries')
@@ -40,6 +57,14 @@ export async function scanAntigravity(root: AgentRoot): Promise<AgentSourceRow[]
   }
   if (dbProblem && !rows.size) throw new SourceError(unsupported)
   const output: AgentSourceRow[] = []
+  const byProject = new Map<string, Set<string>>()
+  for (const meta of rows.values()) {
+    const key = safeId(meta.project_id)
+    if (!key || yes(meta.deleted) || meta.deleted_at || meta.status === 'deleted') continue
+    const known = byProject.get(key) ?? new Set<string>()
+    for (const path of workspacePaths(meta)) known.add(path)
+    byProject.set(key, known)
+  }
   for (const [id, meta] of rows) {
     if (yes(meta.deleted) || meta.deleted_at || meta.status === 'deleted') continue
     const dir = join(brain, id, '.system_generated', 'logs')
@@ -54,16 +79,21 @@ export async function scanAntigravity(root: AgentRoot): Promise<AgentSourceRow[]
       ?? meta.modified_at ?? meta.last_user_input_time)
     const busy = yes(meta.not_fully_idle) || ['running', 'active', 'in_progress'].includes(str(meta.status)?.toLowerCase() ?? '')
     const count = num(meta.step_count ?? meta.num_steps)
+    const paths = workspacePaths(meta)
+    const known = byProject.get(safeId(meta.project_id) ?? '')
+    if (!paths.length && known?.size === 1) paths.push(...known)
+    const projectPath = paths[0]
     output.push(makeRow(root, id, {
       title: cleanVisible(str(meta.title, meta.name)).slice(0, 240) || id,
-      project: project(str(meta.cwd, meta.workspace_path, meta.project_name, meta.project)),
+      project: project(projectPath ?? str(meta.cwd, meta.workspace_path, meta.project_name, meta.project)),
+      projectPaths: paths.length > 1 ? paths : undefined,
       parentId: safeId(meta.parent_conversation_id ?? meta.parent_cascade_id ?? meta.parent_id),
       startedAt, updatedAt,
       archived: yes(meta.archived) || yes(meta.is_archived),
       unavailable: !mainMark && !fullMark ? indexOnly : busy ? incomplete : undefined,
       hint: digest([updatedAt, mainMark, fullMark, busy, count]),
       locator: {
-        ...absoluteProject(str(meta.cwd, meta.workspace_path)),
+        ...(projectPath ? { projectPath } : {}),
         ...(mainMark ? { transcript, mainMark } : {}),
         ...(fullMark ? { full, fullMark } : {}),
       },
@@ -135,7 +165,8 @@ async function readTranscript(row: AgentSourceRow, path: string, mark: string): 
     if (value) events.push(value)
   }
   if (!recognized) throw new SourceError(unsupported)
-  if (awaitingReply || partial) throw new SourceError(incomplete)
+  if (partial) throw new SourceError(incomplete)
+  if (awaitingReply) throw new SourceError(missingReply)
   return events
 }
 
@@ -145,7 +176,7 @@ export async function readAntigravity(row: AgentSourceRow): Promise<AgentEvent[]
     try {
       return await readTranscript(row, transcript, mainMark)
     } catch (error) {
-      if (!(error instanceof SourceError) || error.message !== truncated || !full) throw error
+      if (!(error instanceof SourceError) || ![truncated, missingReply, incomplete].includes(error.message) || !full) throw error
     }
   }
   if (full) return readTranscript(row, full, fullMark)

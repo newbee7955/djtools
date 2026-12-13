@@ -1,4 +1,9 @@
-import type { AiProviderProfile, AiRoleAssignments } from '../../shared/ai-service.ts'
+import {
+  DEFAULT_LOCAL_EMBEDDING_MODEL_ID,
+  DEFAULT_OLLAMA_BASE_URL,
+  type AiProviderProfile,
+  type AiRoleAssignments
+} from '../../shared/ai-service.ts'
 import type { KbBackupPayload } from '../kb/kb-config.ts'
 
 export type { KbBackupPayload }
@@ -54,6 +59,9 @@ const DEFAULT_AI_ROLES: AiRoleAssignments = {
   chatProviderId: null,
   visionProviderId: null,
   embeddingMode: 'local',
+  localEmbeddingModelId: DEFAULT_LOCAL_EMBEDDING_MODEL_ID,
+  ollamaEmbeddingBaseUrl: DEFAULT_OLLAMA_BASE_URL,
+  ollamaEmbeddingModel: '',
   remoteEmbeddingProviderId: null
 }
 

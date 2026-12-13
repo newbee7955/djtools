@@ -1,4 +1,4 @@
-import { validateAiBaseUrl, type AiTestResult } from '../../shared/ai-service.ts'
+import { validateAiBaseUrl, type AiEmbeddingTestResult, type AiTestResult } from '../../shared/ai-service.ts'
 
 export type AiErrorKind =
   | 'auth'
@@ -580,6 +580,30 @@ export async function testChatConnection(
       ok: false,
       latencyMs: Date.now() - start,
       error: scrubSecret(rawMsg, config.apiKey) || '连接测试失败',
+      errorKind: err instanceof AiClientError ? err.kind : 'network'
+    }
+  }
+}
+
+export async function testEmbeddingConnection(
+  config: AiEndpointConfig,
+  options?: AiRequestOptions
+): Promise<AiEmbeddingTestResult> {
+  const start = Date.now()
+  try {
+    const res = await createEmbeddings(config, ['豆角知识库向量连接测试'], options)
+    return {
+      ok: true,
+      latencyMs: Date.now() - start,
+      model: res.model,
+      dims: res.vectors[0]?.length ?? 0
+    }
+  } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : 'Embedding 连接测试失败'
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      error: scrubSecret(rawMsg, config.apiKey) || 'Embedding 连接测试失败',
       errorKind: err instanceof AiClientError ? err.kind : 'network'
     }
   }

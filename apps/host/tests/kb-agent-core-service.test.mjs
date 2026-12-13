@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { AgentSessionService } from '../src/main/kb/agents/session-service.ts'
+import { sessionKey } from '../src/main/kb/agents/core-material.ts'
+import { missingReply, SourceError } from '../src/main/kb/agents/adapters/common.ts'
 
 const row = (id, hint = 'a', overrides = {}) => ({
   id, hint, kind: 'codex', instance: 'synthetic', title: id, locator: { id }, ...overrides
@@ -105,6 +107,55 @@ test('a withdrawal invalidates an old decision without becoming a new decision i
   const claims = f.service.review(f.task('a')).claims
   assert.ok(claims.some(claim => claim.blockedReason))
   assert.equal(claims.filter(claim => !claim.blockedReason).length, 0)
+})
+
+test('Antigravity deduplicates clients, keeps a reviewed key across restarts and uses the readable body', async t => {
+  const f=fixture(t)
+  const app=row('a','full',{kind:'antigravity',instance:'desktop',project:'demo',locator:{projectPath:'D:\\work\\demo'}})
+  const cli={...app,instance:'cli',hint:'summary',unavailable:'仅索引',parentId:'parent',locator:{}}
+  f.material.set('a',[event('decision','将条数上限设为 150。')])
+  f.service.discover([app])
+  const original=f.task('a')
+  await f.service.parse(original,'local')
+  // Simulate an older ledger with separate desktop and CLI sessions.
+  const ledger = new DatabaseSync(f.dbPath)
+  ledger.exec('DELETE FROM antigravity_identity')
+  ledger.prepare('INSERT INTO sessions(key, revision, hint, active, metadata) SELECT ?, 1, hint, 1, metadata FROM sessions WHERE key = ?')
+    .run(sessionKey(cli), original.key)
+  ledger.close()
+  f.restart()
+  f.service.discover([cli,app])
+  assert.equal(f.service.list().length,1)
+  assert.equal(f.task('a').key,original.key)
+  assert.equal(f.task('a').state,'review')
+  assert.ok(f.task('a').parentId)
+  assert.equal(f.task('a').projectPath,app.locator.projectPath)
+  assert.equal(JSON.stringify(f.service.review(original)).includes('work'),false)
+  f.service.discover([{...app,instance:'cli'}])
+  assert.equal(f.service.list().length,1)
+  assert.equal(f.task('a').state,'review')
+  assert.equal(f.task('a').key,original.key)
+  f.service.discover([cli,app,row('a','other',{kind:'codex',title:'different'})])
+  assert.equal(f.service.list().length,2)
+})
+
+test('missing final answer stays out of pending batches until the transcript changes', async t => {
+  const f = fixture(t)
+  const session = row('unfinished', 'partial', { kind: 'antigravity' })
+  f.service.discover([session])
+  f.material.set(session.id, new SourceError(missingReply))
+  await assert.rejects(f.service.parse(f.task(session.id), 'ai'), /最终答复/)
+  assert.equal(f.prompts.length, 0)
+  assert.equal(f.publications.length, 0)
+  f.restart()
+  f.service.discover([session])
+  assert.equal(f.task(session.id).state, 'unavailable')
+  assert.equal(f.task(session.id).reason, missingReply)
+  f.service.discover([{ ...session, hint: 'complete' }])
+  assert.equal(f.task(session.id).state, 'new')
+  f.material.set(session.id, [event('decision', '将条数上限设为 120。'), event('answer', '已确认。', 'assistant')])
+  await f.service.parse(f.task(session.id), 'local')
+  assert.equal(f.task(session.id).state, 'review')
 })
 
 test('processing a selected task leaves unselected work and durable review intact', async (t) => {
