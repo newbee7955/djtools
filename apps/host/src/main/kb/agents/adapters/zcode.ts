@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentEvent, AgentRoot, AgentSourceRow } from '../adapter-types.ts'
+import { safeModelText } from '../model-excerpts.ts'
 import { absoluteProject, changed, cleanVisible, coveringIndex, digest, event, existingColumn, incomplete, indexOnly, iso, makeRow, MiB, obj, oversized,
   parseObj, project, readDb, safeId, selectColumns, SourceError, status, str, tableColumns, toolEvent, unsupported, yes,
   type Obj } from './common.ts'
@@ -157,9 +158,14 @@ function zcodeBody(db: DatabaseSync, row: AgentSourceRow): AgentEvent[] {
     }
     const calledTools = segments.some(part => part.value.type === 'tool')
     const phase = str(message.phase)?.toLowerCase()
+    const visibleSegments = segments.filter(part => part.value.type === 'text')
+    const safeText = visibleSegments.length < 2 || safeModelText(
+      visibleSegments.map(part => str(part.value.text) ?? '').join('\n')
+    )
     for (const { value, id, at } of segments) {
       const time = at ?? messageTime
       if (value.type === 'text') {
+        if (!safeText) continue
         if (role === 'user' && workflow) continue
         if (role === 'assistant' && (calledTools || message.finish === 'tool-calls' || message.error
           || (phase && !['final', 'final_answer'].includes(phase)))) continue

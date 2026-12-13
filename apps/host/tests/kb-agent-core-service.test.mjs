@@ -298,7 +298,7 @@ test('credential and confidential material never reach summarization or durable 
   assert.equal(readFileSync(f.dbPath).includes(Buffer.from(password)), false)
 })
 
-test('AI summarizes a design in new words, binds all evidence and drops a save instruction on independent review', async t => {
+test('AI summarizes a design in new words, binds evidence and drops a save instruction before extraction', async t => {
   const f = fixture(t)
   const design = '详情列表按页查询，修改的样品一次提交。'
   const instruction = '把改造方案保存在 @[docs/design] 目录下'
@@ -309,22 +309,25 @@ test('AI summarizes a design in new words, binds all evidence and drops a save i
   const calls = []
   f.deps.summarize = async prompt => {
     calls.push(prompt)
+    assert.ok(!prompt.includes(instruction))
     if (calls.length === 1) return JSON.stringify({claims: [
       {kind:'proposal',text:'大订单详情拟分页加载并批量保存样品修改。',evidenceIds:[evidenceId(prompt,design),evidenceId(prompt,requirement)]},
-      {kind:'decision',text:instruction,evidenceIds:[evidenceId(prompt,instruction)]},
       {kind:'decision',text:'千条及以上采用新流程。',evidenceIds:[evidenceId(prompt,requirement)]}
     ]})
+    if (prompt.startsWith('综合归纳')) return JSON.stringify({claims:[
+      {kind:'proposal',text:'大订单详情拟分页加载并批量保存样品修改。',sourceIds:['d1']},
+      {kind:'decision',text:'千条及以上采用新流程。',sourceIds:['d2']}
+    ]})
     assert.match(prompt, /独立复核/)
-    assert.ok(prompt.includes(design) && prompt.includes(instruction))
+    assert.ok(prompt.includes(design))
     return JSON.stringify({reviews:[
       {candidateId:'c1',verdict:'supported',reason:'会话提出了该方案。'},
-      {candidateId:'c2',verdict:'reject',reason:'仅为文件保存指令。'},
-      {candidateId:'c3',verdict:'uncertain',reason:'边界条件未明确。'}
+      {candidateId:'c2',verdict:'uncertain',reason:'边界条件未明确。'}
     ]})
   }
   await f.service.parse(task,'ai')
   const review = f.service.review(task)
-  assert.equal(calls.length,2)
+  assert.equal(calls.length,3)
   assert.equal(review.claims.length,2)
   const [plan,uncertain] = review.claims
   assert.equal(plan.kind,'proposal')
@@ -349,7 +352,7 @@ test('linked design Markdown requires explicit consent, is redacted and checked 
   f.service.discover([row('docs','v1',{locator:{projectPath}})])
   const task = f.task('docs')
   await f.service.parse(task,'ai')
-  assert.doesNotMatch(f.prompts[0], /订单拟/)
+  assert.equal(f.prompts.length,0, 'a save-only message needs no model call')
   f.setResponse(prompt => {
     const doc = prompt.split('\n').filter(l=>l.startsWith('{')).map(l=>JSON.parse(l)).find(e=>e.role==='document')
     return {claims: [{kind:'proposal',text:'订单可按批次保存。',evidenceIds:[doc.id]}]}
@@ -357,7 +360,7 @@ test('linked design Markdown requires explicit consent, is redacted and checked 
   await f.service.parse({...task,reanalyze:true,includeDesignDocs:true},'ai')
   const review = f.service.review(task)
   assert.equal(review.claims[0].evidence[0].role,'document')
-  assert.match(f.prompts[1], /订单拟/)
+  assert.match(f.prompts[0], /订单拟/)
   for(const prompt of f.prompts) assert.doesNotMatch(prompt,/OUTSIDE|UNRELATED|13800138000|private_schema|DB_HOST/)
   writeFileSync(file, '方案作废。')
   await assert.rejects(f.service.publish(task,[review.claims[0].id],'private'),/文档/)
@@ -717,7 +720,7 @@ test('known PII, paths and IP addresses are redacted before either persistence o
   await f.service.parse(f.task('a'), 'ai')
   assert.equal(f.prompts.length, 1)
   for (const value of values) assert.equal(f.prompts[0].includes(value), false)
-  assert.match(f.prompts[0], /\[已脱敏\]/)
+  assert.deepEqual(f.prompts[0].split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line).text), ['将条数上限设为 200。'])
 })
 
 function evidenceId(prompt, text) {

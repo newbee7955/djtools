@@ -13,6 +13,19 @@ import {
 
 const workerPath = fileURLToPath(new URL('../src/main/kb/agents/agent-worker.ts', import.meta.url))
 
+test('streaming progress counts output without exposing reasoning or model text', async () => {
+  const counts = []
+  await summarizeAgentSessionPrompt({
+    chatStream: async (_, __, delta, options) => {
+      options.onReasoning('hidden thinking')
+      delta('hello')
+      delta('world')
+      return {content:'helloworld'}
+    }
+  }, 'fixture', undefined, count => counts.push(count))
+  assert.deepEqual(counts,[5,10])
+})
+
 test('summarizeAgentSessionPrompt prefers streaming with at least 300s timeout', async () => {
   const calls = []
   const out = await summarizeAgentSessionPrompt(

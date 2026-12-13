@@ -24,7 +24,7 @@ interface Options {
   model?(): string | undefined
   modelIdentity?(): string | undefined
   authorizeModel(): Promise<boolean>
-  summarize(prompt: string, signal: AbortSignal): Promise<string>
+  summarize(prompt: string, signal: AbortSignal, received: (characters: number) => void): Promise<string>
 }
 
 interface Pending {
@@ -63,9 +63,13 @@ export class AgentClient {
     }
     worker.once('error', failed)
     worker.once('exit', failed)
+    let current: KbAgentProgress | undefined
     worker.on('message', (msg: AgentWorkerMessage) => {
       if (this.worker !== worker) return
-      if (msg.type === 'progress') return this.options.progress(msg.event)
+      if (msg.type === 'progress') {
+        current = msg.event
+        return this.options.progress(msg.event)
+      }
       if (msg.type === 'index') return this.options.changed(msg.path)
       if (msg.type === 'summarize') {
         const call = new AbortController()
@@ -82,7 +86,15 @@ export class AgentClient {
             if (this.approved === approval) this.approved = undefined
             return undefined
           }
-          return this.options.summarize(msg.prompt, call.signal)
+          const stage = current
+          let lastUpdate = 0
+          return this.options.summarize(msg.prompt, call.signal, receivedChars => {
+            if (stage?.action !== 'parse' || this.modelCall !== call || call.signal.aborted) return
+            const now = Date.now()
+            if (now - lastUpdate < 250) return
+            lastUpdate = now
+            this.options.progress({ ...stage, receivedChars })
+          })
         }).then(
           (answer) => reply(answer),
           (err) => reply(undefined, mapAgentSummarizeError(err))

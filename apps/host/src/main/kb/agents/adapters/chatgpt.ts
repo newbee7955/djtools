@@ -232,9 +232,9 @@ function chatEvents(data: Obj): AgentEvent[] {
     if (message.recipient && message.recipient !== 'all') continue
     const content = obj(message.content)
     if (!['text', 'multimodal_text'].includes(String(content.content_type))) continue
-    const text = arr(content.parts).map(part => typeof part === 'string'
-      ? cleanVisible(part)
-      : obj(part).content_type === 'text' ? cleanVisible(obj(part).text) : '').filter(Boolean).join('\n')
+    const text = cleanVisible(arr(content.parts).map(part => typeof part === 'string'
+      ? part
+      : obj(part).content_type === 'text' ? str(obj(part).text) : '').filter(Boolean).join('\n'))
     if (!text) continue
     if (role === 'assistant' && (message.end_turn === false
       || message.status && message.status !== 'finished_successfully')) {

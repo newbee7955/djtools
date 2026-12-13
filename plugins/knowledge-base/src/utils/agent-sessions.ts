@@ -136,7 +136,7 @@ export function reconcileAgentSelection(
 }
 
 export function canPublishAgentClaim(claim: KbAgentClaim): boolean {
-  return claim.kind !== 'unverified' && !claim.blockedReason && claim.evidence.length > 0
+  return !claim.autoPublished && claim.kind !== 'unverified' && !claim.blockedReason && claim.evidence.length > 0
 }
 
 export function getAgentPublishItems(

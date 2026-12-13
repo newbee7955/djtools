@@ -1422,7 +1422,7 @@ export class KbService {
         return p ? JSON.stringify([p.id, p.baseUrl, p.model, p.name, p.presetId, p.sessionId]) : undefined
       },
       authorizeModel: () => this.ensureCloudConsent(ai, false),
-      summarize: async (prompt, signal) => await summarizeAgentSessionPrompt(ai, prompt, signal)
+      summarize: (prompt, signal, received) => summarizeAgentSessionPrompt(ai, prompt, signal, received)
     })
     return this.agentClient
   }

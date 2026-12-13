@@ -62,3 +62,21 @@ test('published agent knowledge survives indexing, retries and suspension withou
   assert.equal((await read(path)).supersededBy,updated)
   assert.deepEqual((await read(updated)).supersedes,[path])
 })
+
+test('model-reviewed experiences keep provenance and can be restored as manually reviewed', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dj-agent-auto-'))
+  t.after(() => rm(root, {recursive:true, force:true}))
+  const {publishAgentClaim, suspendAgentEntries} = await import('../src/main/kb/agents/publication.ts')
+  const experience = {...claim, kind:'experience', modelReviewed:true, autoPublished:true,
+    evidence:[...claim.evidence,{...claim.evidence[0], id:'e-124', role:'assistant'}]}
+  await assert.rejects(publishAgentClaim(root,task,experience,'normal',[]))
+  const path = await publishAgentClaim(root,task,experience,'private',[])
+  const read = async () => writer.normalizeParsedFrontMatter(writer.parseEntryMarkdown(await readFile(join(root,path),'utf8')).frontMatter)
+  assert.equal((await read()).source.agent.claimKind, 'experience')
+  assert.equal((await read()).source.agent.reviewMode, 'model')
+  assert.doesNotMatch(await readFile(join(root,path),'utf8'), /已人工审核/)
+  await suspendAgentEntries(root,[path])
+  assert.equal(await publishAgentClaim(root,task,{...experience,autoPublished:false,restorePublication:true},'private',[]),path)
+  assert.equal((await read()).status, 'active')
+  assert.equal((await read()).source.agent.reviewMode, 'manual')
+})

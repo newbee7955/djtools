@@ -680,6 +680,7 @@ const sdk: DoujiaoSDK = {
       chooseRoot: (kind, mode) => ipcRenderer.invoke('plugin:kb:agent-choose-root', kind, mode),
       parse: (refs, mode, modelToken) => ipcRenderer.invoke('plugin:kb:agent-parse', refs, mode, modelToken),
       review: (ref) => ipcRenderer.invoke('plugin:kb:agent-review', ref),
+      undo: (ref) => ipcRenderer.invoke('plugin:kb:agent-undo', ref),
       publish: (items, privacy) => ipcRenderer.invoke('plugin:kb:agent-publish', items, privacy),
       ignore: (refs, mode) => ipcRenderer.invoke('plugin:kb:agent-ignore', refs, mode),
       cancel: () => ipcRenderer.invoke('plugin:kb:agent-cancel'),

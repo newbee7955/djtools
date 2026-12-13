@@ -196,6 +196,10 @@ test('Antigravity checks the native transcript for truncation before yielding or
     {type:'assistant',step_index:2,created_at:'2026-10-01T08:00:00+08:00',text:'Public reply'},
     {type:'user',step_index:1,text:'Public input'},
     {type:'thinking',step_index:3,text:'PRIVATE'},
+    {type:'assistant',step_index:4,thought:true,text:'PRIVATE'},
+    {type:'assistant',step_index:5,hidden:true,text:'PRIVATE'},
+    {type:'assistant',step_index:6,channel:'analysis',text:'PRIVATE'},
+    {type:'assistant',step_index:7,tool_call:{name:'fixture'},text:'PRIVATE'},
   ]))
   await save(root, 'brain/second/.system_generated/logs/transcript.jsonl', jsonl([{type:'user',step_index:1,text:'Input',truncated:true}]))
   const rows = await scanAgentRoot(root)

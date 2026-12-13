@@ -97,12 +97,13 @@ export function cleanAgentSource(raw: unknown): KbSourceMeta['agent'] {
   const id = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,160}$/.test(v)
   const time = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v))
   if (!isKbAgentKind(a.kind) || !id(a.key) || !Number.isSafeInteger(a.revision) || Number(a.revision) < 1 ||
-      !id(a.claimId) || (a.claimKind !== 'decision' && a.claimKind !== 'fact' && a.claimKind !== 'proposal') || !time(a.reviewedAt) ||
+      !id(a.claimId) || (a.claimKind !== 'decision' && a.claimKind !== 'fact' && a.claimKind !== 'proposal' && a.claimKind !== 'experience') || !time(a.reviewedAt) ||
       !Array.isArray(a.evidenceIds) || !a.evidenceIds.length || a.evidenceIds.length > 500 || !a.evidenceIds.every(id)) return
   const out: NonNullable<KbSourceMeta['agent']> = {
     kind: a.kind, key: a.key, revision: Number(a.revision), claimId: a.claimId,
     claimKind: a.claimKind, reviewedAt: a.reviewedAt, evidenceIds: [...a.evidenceIds]
   }
+  if (a.reviewMode === 'model' || a.reviewMode === 'manual') out.reviewMode = a.reviewMode
   for (const field of ['startedAt', 'lastActivityAt', 'occurredAt'] as const) {
     const value = a[field]
     if (time(value)) out[field] = value
@@ -436,6 +437,7 @@ export interface WriteKbEntryParams {
   ai: KbAiMeta
   capturedAt?: string
   entryTypes?: KbEntryTypeConfig[]
+  restoreAgentPublication?: boolean
 }
 
 /** Metadata returned after persisting a knowledge base entry and its optional attachment. */
@@ -460,6 +462,7 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
   await mkdir(targetDirAbs, { recursive: true })
 
   let candidateRel = `${dirRel}/${datePrefix}-${safeTitle}.md`
+  let restored: KbFrontMatter | undefined
   // Session revisions can be retried after a crash between the file write and the review DB commit.
   if (params.source.type === 'agent') {
     const agent = cleanAgentSource(params.source.agent)
@@ -468,14 +471,21 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
     const existing = workspaceChild(rootDir, candidateRel, false)
     if (existsSync(existing)) {
       const fm = normalizeParsedFrontMatter(parseEntryMarkdown(await readFile(existing, 'utf8')).frontMatter)
-      if (fm.source.agent?.key !== agent.key || fm.source.agent.claimId !== agent.claimId ||
-          fm.source.sha256 !== params.source.sha256 || fm.privacy !== params.privacy || fm.status !== 'active')
+      if (fm.source.agent?.key !== agent.key || fm.source.agent.claimId !== agent.claimId || fm.source.sha256 !== params.source.sha256)
         throw Error('已有条目与审核结果不一致，请检查后重试')
-      return { relativePath: candidateRel, absPath: existing, contentHash: fm.contentHash, frontMatter: fm }
+      if (fm.status === 'active' && fm.privacy === params.privacy &&
+          (fm.source.agent.reviewMode ?? 'manual') === (agent.reviewMode ?? 'manual')) {
+        return { relativePath: candidateRel, absPath: existing, contentHash: fm.contentHash, frontMatter: fm }
+      }
+      if (!params.restoreAgentPublication || fm.status !== 'superseded' || fm.supersededBy ||
+          fm.source.agent.reviewMode !== 'model' || agent.reviewMode !== 'manual') {
+        throw Error('已有条目与审核结果不一致，请检查后重试')
+      }
+      restored = fm
     }
   }
   let suffix = 2
-  while (existsSync(workspaceChild(rootDir, candidateRel, false))) {
+  while (!restored && existsSync(workspaceChild(rootDir, candidateRel, false))) {
     candidateRel = `${dirRel}/${datePrefix}-${safeTitle}-${suffix}.md`
     suffix += 1
   }
@@ -520,12 +530,12 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
     tags: params.tags.slice(0, 5),
     privacy: params.privacy,
     status: 'active',
-    supersedes: [],
+    supersedes: restored?.supersedes ?? [],
     supersededBy: null,
-    related: [],
+    related: restored?.related ?? [],
     source: cleanSourceMeta(params.source),
     ...(attachmentFromEntry ? { attachment: attachmentFromEntry } : {}),
-    capturedAt,
+    capturedAt: restored?.capturedAt ?? capturedAt,
     updatedAt: capturedAt,
     ai: cleanAiMeta(params.ai),
     contentHash

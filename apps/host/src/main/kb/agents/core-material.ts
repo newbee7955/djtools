@@ -3,6 +3,7 @@ import type { KbAgentEvidence } from '@doujiao/plugin-sdk'
 import { sanitizePromptText } from '../prompt-safety.ts'
 import { detectSensitiveContent } from '../sensitive.ts'
 import type { AgentEvent, AgentSourceRow } from './adapter-types.ts'
+import { containsPrivateBlock, safeModelText } from './model-excerpts.ts'
 
 export interface MaterialEvent extends KbAgentEvidence {
   sequence: number
@@ -127,6 +128,7 @@ export function prepareMaterial(source: AgentSourceRow, events: AgentEvent[], sa
   const evidence: MaterialEvent[] = []
   const fingerprints: string[] = []
   const seen = new Set<string>()
+  const privateBlocks: string[] = []
   const key = sessionKey(source)
   for (const event of events) {
     const text = event.text.normalize('NFC').replace(/\r\n/g, '\n').trim()
@@ -139,6 +141,10 @@ export function prepareMaterial(source: AgentSourceRow, events: AgentEvent[], sa
     const cleaned = cleanMaterialText(text, text.length + 64, event.role === 'document')
     restricted ||= cleaned.restricted
     redacted ||= cleaned.redacted
+    if (event.role !== 'tool' && (containsPrivateBlock(text, privateBlocks) || !safeModelText(text))) {
+      redacted = true
+      continue
+    }
     const excerpt = event.role === 'tool'
       ? toolExcerpt(cleaned.text) || (event.status === 'failed' ? '工具返回失败。' : '')
       : cleaned.text

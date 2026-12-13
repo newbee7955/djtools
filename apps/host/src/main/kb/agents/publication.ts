@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import type { KbAgentClaim, KbAgentTask } from '@doujiao/plugin-sdk'
+import type { KbAgentClaim, KbAgentSource, KbAgentTask } from '@doujiao/plugin-sdk'
 import type { KbPrivacy } from '../../../shared/kb.ts'
 import {
   normalizeParsedFrontMatter, parseEntryMarkdown, updateEntryFrontMatterAtomic,
@@ -20,24 +20,29 @@ export async function suspendAgentEntries(root: string, paths: string[]): Promis
 
 /** Only approved statements go into indexed Markdown. Evidence excerpts stay in the local review database. */
 export async function publishAgentClaim(
-  root: string, task: KbAgentTask, claim: KbAgentClaim, privacy: KbPrivacy, previous: string[]
+  root: string, task: KbAgentTask, claim: KbAgentClaim & { restorePublication?: boolean }, privacy: KbPrivacy, previous: string[]
 ): Promise<string> {
+  const auto = claim.autoPublished === true
+  if (auto && (privacy !== 'private' || !claim.modelReviewed || previous.length ||
+      (claim.kind !== 'decision' && claim.kind !== 'experience'))) throw Error('此结论需要人工审核')
   if (claim.blockedReason || claim.kind === 'unverified' || !claim.text.trim() ||
+      (claim.kind === 'experience' && !claim.evidence.some(e => e.role === 'assistant')) ||
       !claim.evidence.length || !claim.evidence.some(e => claim.kind === 'proposal'
         ? e.role === 'user' || e.role === 'assistant' || e.role === 'document'
-        : e.role === (claim.kind === 'decision' ? 'user' : 'tool'))) {
+        : e.role === (claim.kind === 'fact' ? 'tool' : 'user'))) {
     throw Error('结论缺少可核验证据')
   }
   const text = claim.text.replace(/[\r\n\t]+/g, ' ').trim()
   if (detectSensitiveContent(text).sensitive) throw Error('结论包含敏感信息，无法收录')
-  const label = claim.kind === 'proposal' ? '设计方案（实施状态未核实）' : claim.kind === 'decision' ? '用户决策' : '执行记录'
+  const labels = { proposal: '设计方案（实施状态未核实）', decision: '用户决策', experience: '实践经验', fact: '执行记录' }
+  const label = labels[claim.kind]
   const at = claim.at ?? claim.evidence.find(e => e.at)?.at
   const sha256 = createHash('sha256').update(JSON.stringify([task.key, claim.id])).digest('hex')
-  const agent = {
+  const agent: KbAgentSource = {
     kind: task.kind, key: task.key, revision: task.revision,
     claimId: claim.id, claimKind: claim.kind, evidenceIds: claim.evidence.map(e => e.id),
     startedAt: task.startedAt, lastActivityAt: task.updatedAt,
-    occurredAt: at, reviewedAt: new Date().toISOString()
+    occurredAt: at, reviewedAt: new Date().toISOString(), reviewMode: auto ? 'model' : 'manual'
   }
   for (const path of previous) {
     const { absPath } = validateEditableEntryPath(root, path)
@@ -49,9 +54,10 @@ export async function publishAgentClaim(
     space: 'AI 会话', category: task.kind, type: 'knowledge', privacy,
     title: label + ' · ' + text.slice(0, 54), summary: text,
     tags: [task.kind, label], source: { type: 'agent', name: task.kind, sha256, agent },
-    maxAttachmentBytes: 0, ai: { status: 'skipped', reason: '已人工审核' },
+    maxAttachmentBytes: 0, ai: { status: 'skipped', reason: auto ? '已模型复核' : '已人工审核' },
+    restoreAgentPublication: !auto && claim.restorePublication,
     rawContent: [label + ' · ' + (at || '来源时间未知'), '', text, '',
-      '来源 ' + task.kind + ' · 已审核 ' + claim.evidence.length + ' 条证据'].join('\n')
+      '来源 ' + task.kind + ' · ' + (auto ? '模型复核 ' : '已审核 ') + claim.evidence.length + ' 条证据'].join('\n')
   })
   for (const path of previous) {
     if (path !== result.relativePath) await markEntrySuperseded(root, path, result.relativePath)

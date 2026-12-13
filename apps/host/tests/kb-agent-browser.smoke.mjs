@@ -27,23 +27,34 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
   const dist = resolve(import.meta.dirname, '../../../plugins/knowledge-base/dist')
   const workerPath = resolve(import.meta.dirname, '../out/main/kbAgentWorker.js')
   const calls = [], prompts = [], published = [], errors = []
+  let browser, page, modelGate
   const seed = limit => writeFile(file, JSON.stringify([conversation('A', limit), conversation('B', 300)]))
   const client = new AgentClient({ rootDir: kb, storageDir: join(root, 'metadata'), workerPath,
     model: () => '测试模型', modelIdentity: () => 'fixture', authorizeModel: async () => true,
-    progress: () => {}, changed: path => published.push(path),
-    summarize: async prompt => {
+    progress: event => {
+      void page?.evaluate(event => window.dispatchEvent(new CustomEvent('kb-fixture-progress', { detail: event })), event)
+        .catch(() => {})
+    },
+    changed: path => published.push(path),
+    summarize: async (prompt, _signal, received) => {
       prompts.push(prompt)
       if (prompt.startsWith('独立复核')) return JSON.stringify({reviews:[
         {candidateId:'c1',verdict:'supported',reason:'用户明确提出上限。'}
       ]})
-      const proof = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line)).find(e => e.role === 'user')
-      return JSON.stringify({ claims: [
+      const proof = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+        .find(e => e.role === 'user' && !e.historical)
+      if (modelGate) {
+        received(28)
+        await modelGate
+      }
+      return JSON.stringify({ claims: prompts.length > 4
+        ? [{ kind: 'decision', text: proof.text, evidenceIds: [proof.id] }]
+        : [
         { kind: 'decision', text: prompts.length > 2 ? '用户要求将条数上限设为 200。' : proof.text, evidenceIds: [proof.id] },
         { kind: 'fact', text: '虚构结论', evidenceIds: [proof.id] }
       ] })
     }
   })
-  let browser
   t.after(async () => {
     await browser?.close()
     await client.close()
@@ -52,7 +63,7 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
   await mkdir(kb)
   await seed(200)
   browser = await chromium.launch({ headless: true, executablePath: process.env.AI_UI_CHROMIUM || process.env.CHROMIUM_PATH })
-  const page = await browser.newPage({ viewport: { width: 360, height: 860 } })
+  page = await browser.newPage({ viewport: { width: 360, height: 860 } })
   page.setDefaultTimeout(6500)
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', route => {
@@ -71,8 +82,12 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
   })
   await page.addInitScript(() => {
     const empty = async () => []
-    const agents = { onProgress: () => () => {} }
-    for (const op of ['list', 'chooseRoot', 'scan', 'review', 'publish', 'parse']) {
+    const agents = { onProgress: receive => {
+      const handler = event => receive(event.detail)
+      window.addEventListener('kb-fixture-progress', handler)
+      return () => window.removeEventListener('kb-fixture-progress', handler)
+    } }
+    for (const op of ['list', 'chooseRoot', 'scan', 'review', 'publish', 'parse', 'undo', 'cancel']) {
       agents[op] = (...args) => window.invokeAgent(op === 'chooseRoot' ? 'choose-root' : op, args)
     }
     window.doujiaoSDK = { lifecycle: {}, kb: {
@@ -93,6 +108,7 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     await button('使用配置模型').click()
     assert.equal(await button('确认并开始解析').isDisabled(), true)
     assert.equal(calls.includes('parse'), false)
+    await page.getByLabel('处理方式').selectOption('manual')
     await check('同意为这批会话发送脱敏内容').check()
     await button('确认并开始解析').click()
     await button(/查看待审核/).click()
@@ -100,9 +116,11 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     const approve = check('已核实这条结论')
     await approve.waitFor()
     assert.equal(await approve.count(), 1)
+    assert.equal(await page.locator('.kb-agent-claim details[open]').count(), 0)
     assert.deepEqual(await readdir(kb), [])
     assert.equal(prompts.length, 2)
     await button('用模型重新分析').click()
+    await page.getByLabel('处理方式').selectOption('manual')
     await check('同意为这批会话发送脱敏内容').check()
     await button('确认并开始解析').click()
     await button('核对结论').click()
@@ -145,6 +163,61 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     await check('任务 B').waitFor()
     assert.equal(await button('本地解析').count(), 0)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+    // Reanalysing A after the edit may have suspended its old entry. The
+    // index callback also reports status changes, not just new publications.
+    const beforeSummary = published.length
+    const existingContent = await readFile(join(kb, published[0]), 'utf8')
+    await check('任务 B').check()
+    await button('使用配置模型').click()
+    assert.equal(await page.getByLabel('处理方式').inputValue(), 'auto')
+    await page.getByLabel('处理方式').selectOption('summary')
+    await check('同意为这批会话发送脱敏内容').check()
+    let releaseModel
+    modelGate = new Promise(resolve => { releaseModel = resolve })
+    try {
+      await button('确认并开始解析').click()
+      const progress = page.locator('.kb-agent-operation')
+      await progress.getByText('任务 B', { exact: true }).waitFor()
+      await progress.getByText(/提炼候选/).waitFor()
+      await progress.getByText(/分段 1\/1/).waitFor()
+      await progress.getByText(/累计 0\/1/).waitFor()
+      await progress.getByText(/等待更新/).waitFor()
+      await progress.getByText(/已接收 28 字符/).waitFor()
+      assert.ok(await progress.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight))
+      assert.equal(await button('取消').isEnabled(), true)
+    } finally {
+      modelGate = undefined
+      releaseModel()
+    }
+    await page.getByText(/仅摘要 1 个/).waitFor()
+    await button(/查看已完成/).click()
+    await button('查看摘要').click()
+    await page.locator('.kb-agent-excerpt').filter({ hasText: '将条数上限设为 300。' }).first().waitFor()
+    assert.equal(await approve.count(), 0)
+    assert.equal(published.length, beforeSummary)
+
+    await button('重置筛选').click()
+    await page.getByPlaceholder('搜索标题、项目、路径或 UUID').fill('任务 extra-20')
+    await check('任务 extra-20').check()
+    await button('使用配置模型').click()
+    assert.equal(await page.getByLabel('处理方式').inputValue(), 'auto')
+    await check('同意为这批会话发送脱敏内容').check()
+    await button('确认并开始解析').click()
+    await page.getByText(/自动私密入库 1 条.*已完成/).waitFor()
+    await button(/查看已完成/).click()
+    await button('查看摘要').click()
+    await page.getByText('已自动私密入库', { exact: true }).waitFor()
+    assert.equal(await approve.count(), 0)
+    assert.equal(published.length, beforeSummary + 1)
+    const added = join(kb, published[beforeSummary])
+    assert.match(await readFile(added, 'utf8'), /privacy: private/)
+    await button('撤销自动入库').click()
+    await page.getByRole('dialog').getByText(/当前版本的 1 条自动入库记录/).waitFor()
+    await button('确认撤销').click()
+    await page.getByText('已撤销当前版本的自动入库。').waitFor()
+    assert.match(await readFile(added, 'utf8'), /status: superseded/)
+    assert.equal(await readFile(join(kb, published[0]), 'utf8'), existingContent)
     assert.deepEqual(errors, [])
   } catch (error) {
     t.diagnostic(JSON.stringify({ errors, calls, visible: (await page.locator('body').innerText()).slice(-900) }))

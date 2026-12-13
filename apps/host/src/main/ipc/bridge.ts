@@ -1724,6 +1724,7 @@ export function registerPluginIpcBridge(): void {
   handle('plugin:kb:agent-settings', async (_, input) => (await sessions()).request('settings', input))
   handle('plugin:kb:agent-parse', async (_, refs, mode, modelToken) => (await sessions()).request('parse', refs, mode, modelToken))
   handle('plugin:kb:agent-review', async (_, ref) => (await sessions()).request('review', ref))
+  handle('plugin:kb:agent-undo', async (_, ref) => (await sessions()).request('undo', ref))
   handle('plugin:kb:agent-publish', async (_, items, privacy) => (await sessions()).request('publish', items, privacy))
   handle('plugin:kb:agent-ignore', async (_, refs, mode) => (await sessions()).request('ignore', refs, mode))
   handle('plugin:kb:agent-cancel', async () => (await sessions()).request('cancel'))

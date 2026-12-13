@@ -167,15 +167,22 @@ async function execute(req: AgentRequest) {
     for (const ref of req.args[0]) service.ignore(ref,req.args[1])
     return snapshot()
   }
+  if (req.op === 'parse') send({ type:'progress', event:{action:'parse', done:0, total:req.args[0].length, stage:'prepare'} })
   await scan()
+  if (req.op === 'undo') {
+    if (!cancelled) await service.undo(req.args[0])
+    return snapshot()
+  }
   if (req.op === 'parse' || req.op === 'publish') {
     const total = req.args[0].length
     let done = 0
     for (let i = 0; i < total && !cancelled; i++) {
       const item = req.args[0][i]
-      send({ type: 'progress', event: { action: req.op, done, total } })
+      send({ type: 'progress', event: { action: req.op, key: item.key, done, total } })
       try {
-        if (req.op === 'parse') await service.parse(item, req.args[1])
+        if (req.op === 'parse') await service.parse(item, req.args[1], detail => {
+          send({type: 'progress', event: {action: 'parse', done, total, key: item.key, ...detail}})
+        }, () => cancelled)
         else await service.publish(item, req.args[0][i].claimIds, req.args[1])
       } catch (e) {
         // Service messages are deliberately free of raw source text and storage paths.
@@ -185,7 +192,7 @@ async function execute(req: AgentRequest) {
       }
       done++
     }
-    send({ type: 'progress', event: { action: req.op, done, total } })
+    send({ type: 'progress', event: { action: req.op, done, total, stage: 'complete' } })
   }
   if (cancelled) warnings.push('已停止，未处理项会保留在列表中。')
   return snapshot()

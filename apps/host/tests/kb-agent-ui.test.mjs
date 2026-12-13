@@ -86,13 +86,14 @@ test('publication sends only explicitly approved eligible claims from unchanged 
   const claims = [
     { id: 'valid', kind: 'decision', text: '使用 200 条', evidence },
     { id: 'unchecked', kind: 'decision', text: '使用 201 条', evidence },
+    { id: 'automatic', kind: 'experience', text: '已自动入库', evidence, autoPublished: true },
     { id: 'blocked', kind: 'decision', text: '使用 2 条', evidence, blockedReason: '已被更正' },
     { id: 'unverified', kind: 'unverified', text: '已上线', evidence },
     { id: 'no-evidence', kind: 'fact', text: '测试通过', evidence: [] }
   ]
   const makeDraft = (key) => [key, {
     review: { key, revision: 1, claims, warnings: [] },
-    approved: new Set(['valid', 'blocked', 'unverified', 'no-evidence'])
+    approved: new Set(['valid', 'automatic', 'blocked', 'unverified', 'no-evidence'])
   }]
   const drafts = new Map(['ready', 'changed', 'published'].map(makeDraft))
   const tasks = [task('ready', 'review'), task('changed', 'review', 2), task('published', 'done')]

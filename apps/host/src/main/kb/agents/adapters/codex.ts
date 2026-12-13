@@ -161,6 +161,9 @@ export async function scanCodex(root: AgentRoot): Promise<AgentSourceRow[]> {
 }
 
 function codexEvent(item: Obj, type: string, id: string, at?: string): AgentEvent | undefined {
+  if (yes(item.hidden) || yes(item.synthetic) || yes(item.thought) ||
+      item.tool_call || item.function_call || (Array.isArray(item.tool_calls) && item.tool_calls.length) ||
+      ['analysis', 'commentary', 'reasoning', 'tool'].includes(str(item.channel)?.toLowerCase() ?? '')) return
   if (type === 'userMessage' || type === 'user_message') {
     return event(id, 'user', visibleText(item.content ?? item.text ?? item.message), at)
   }

@@ -186,6 +186,8 @@ async function readTranscript(row: AgentSourceRow, path: string, mark: string): 
   await assertMark(root, path, mark)
   const steps: Array<{ record: Obj; order: number; seq: number }> = []
   for await (const record of jsonLines(root, path)) {
+    if (yes(record.hidden) || yes(record.synthetic) || yes(record.thought) ||
+        record.tool_call || record.function_call || ['analysis', 'commentary', 'reasoning', 'tool'].includes(str(record.channel)?.toLowerCase() ?? '')) continue
     const type = str(record.step_type, record.type, record.role)?.toLowerCase() ?? ''
     const tool = ['generic', 'tool', 'tool_result', 'run_command'].includes(type)
     if (isTruncated(record, tool)) {

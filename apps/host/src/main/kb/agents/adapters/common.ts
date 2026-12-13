@@ -294,7 +294,7 @@ export async function readDb<T>(root: string, path: string, query: (db: Database
 export function cleanVisible(value: unknown): string {
   if (typeof value !== 'string') return ''
   return value
-    .replace(/<(system-reminder|system_prompt|thinking|analysis|command-name|command-message|command-args|local-command-caveat|local-command-stdout|local-command-stderr|environment_context|instructions|skills_instructions|permissions instructions|app-context|collaboration_mode|developer_message)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/<(system-reminder|system_prompt|thinking|analysis|command-name|command-message|command-args|local-command-caveat|local-command-stdout|local-command-stderr|environment_context|instructions|skills_instructions|permissions instructions|app-context|collaboration_mode|developer_message)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>[\s\S]*$/i, '$1')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
     .trim()
@@ -302,12 +302,12 @@ export function cleanVisible(value: unknown): string {
 
 export function visibleText(value: unknown): string {
   if (typeof value === 'string') return cleanVisible(value)
-  return arr(value).map(raw => {
+  return cleanVisible(arr(value).map(raw => {
     const block = obj(raw)
     if (!['text', 'input_text', 'output_text'].includes(String(block.type))) return ''
     if (yes(block.synthetic) || yes(block.hidden) || yes(block.thought)) return ''
-    return cleanVisible(block.text)
-  }).filter(Boolean).join('\n')
+    return typeof block.text === 'string' ? block.text : ''
+  }).filter(Boolean).join('\n'))
 }
 
 export function event(id: string, role: AgentEvent['role'], text: string, at?: string): AgentEvent | undefined {

@@ -1776,6 +1776,16 @@ button:disabled {
   accent-color: var(--kb-sky);
 }
 
+.kb-agent-operation {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  display: grid;
+  gap: 8px;
+  background: var(--kb-surface);
+  box-shadow: var(--kb-shadow);
+}
+
 .kb-agent-batch {
   position: sticky;
   z-index: 1;

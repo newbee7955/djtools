@@ -65,23 +65,23 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.6.6",
+    "version": "1.7.0",
     "publisher": "doujiao-official",
     "name": "知识库",
     "description": "AI 个人知识库，支持 AI 会话增量导入与审核、多入口自动归类收录、本地向量与中文全文混合检索、搜索总结、多轮问答、时间线、源文件和 Confluence/Jira 增量同步。",
     "icon": "📚",
-    "changelog": "修复引用超过 96 KB 的设计文档导致会话解析失败的问题。长文档脱敏后分段提炼并复核，超出数量、大小或模型输入总长度时整份跳过并提示。修复表结构中的服务名被误判为认证信息的问题。",
+    "changelog": "AI 会话在本机筛选脱敏片段，过滤思考过程、工具调用和输出。按主题合并并复核，支持自动私密入库、手动审核和仅生成摘要。显示实时处理进度，可按会话版本撤销自动入库。",
     "permissions": [
       {
         "capability": "knowledge.base"
       }
     ],
     "engines": {
-      "doujiao": ">=1.6.9",
+      "doujiao": ">=1.7.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 109864,
-    "sha256": "7f3553092149f1f0fef65fa4193683e20e4abe281268af6cd2173b0cce6599dd"
+    "size": 111257,
+    "sha256": "e8d8ee0a74fada2420b93c819d16fe91ca08ccab22b81154e48144503eeecd35"
   },
   {
     "id": "lan-transfer",

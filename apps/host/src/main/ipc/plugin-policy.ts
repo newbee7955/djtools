@@ -93,7 +93,7 @@ register(
 )
 // knowledge.base is restricted to official knowledge-base; knowledge.base.ingest only exposes text/image ingest.
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
-register('kb', 'agent-list agent-scan agent-settings agent-choose-root agent-parse agent-review agent-publish agent-ignore agent-cancel', 'knowledge.base')
+register('kb', 'agent-list agent-scan agent-settings agent-choose-root agent-parse agent-review agent-undo agent-publish agent-ignore agent-cancel', 'knowledge.base')
 register(
   'kb',
   'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag connector-list connector-save connector-delete connector-test connector-remote-spaces connector-remote-projects connector-import-preview connector-import-selected connector-import-url connector-sync connector-sync-entry connector-cancel connector-status connector-full-reconcile connector-plan connector-execute-plan',
@@ -318,7 +318,7 @@ shape('kb', {
   'connector-execute-plan': 's v v',
   'agent-list agent-scan agent-cancel': '',
   'agent-choose-root': 's s',
-  'agent-settings agent-review': 'o',
+  'agent-settings agent-review agent-undo': 'o',
   'agent-parse': 'a s s?',
   'agent-ignore agent-publish': 'a s',
   'connector-status': 's?'
@@ -492,7 +492,7 @@ function validateAgentArguments(channel: string, [input, mode, modelToken]: unkn
   }
   if (input === undefined) return
   const publishing = channel === 'plugin:kb:agent-publish'
-  const reviewing = channel === 'plugin:kb:agent-review'
+  const reviewing = channel === 'plugin:kb:agent-review' || channel === 'plugin:kb:agent-undo'
   const allowed = publishing ? ['private', 'normal'] :
     channel === 'plugin:kb:agent-ignore' ? ['revision', 'always', 'restore'] : ['local', 'ai']
   if (!reviewing && (typeof mode !== 'string' || !allowed.includes(mode))) throw Error(invalid)
@@ -508,7 +508,8 @@ function validateAgentArguments(channel: string, [input, mode, modelToken]: unkn
   for (const ref of refs) {
     if (!isPlainRecord(ref)) throw Error(invalid)
     const ai = channel === 'plugin:kb:agent-parse' && mode === 'ai'
-    assertKeys(ref, publishing ? ['key', 'revision', 'claimIds'] : ai ? ['key', 'revision', 'reanalyze', 'includeDesignDocs'] : ['key', 'revision'], invalid)
+    assertKeys(ref, publishing ? ['key', 'revision', 'claimIds'] : ai ? ['key', 'revision', 'reanalyze', 'includeDesignDocs', 'ingestion'] : ['key', 'revision'], invalid)
+    if (ref.ingestion !== undefined && !['auto', 'manual', 'summary'].some(value => value === ref.ingestion)) throw Error(invalid)
     if (ref.includeDesignDocs !== undefined && (ref.includeDesignDocs !== true || refs.length !== 1)) throw Error(invalid)
     if (ref.reanalyze !== undefined && ref.reanalyze !== true) throw Error(invalid)
     if (!id(ref.key) || seen.has(ref.key) || !Number.isSafeInteger(ref.revision) || Number(ref.revision) < 1)

@@ -46,7 +46,8 @@ export function mapAgentSummarizeError(err: unknown): string | undefined {
 export async function summarizeAgentSessionPrompt(
   ai: AgentSummarizeAiClient,
   prompt: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  received?: (characters: number) => void
 ): Promise<string> {
   const providerTimeout = ai.resolveChatProvider?.()?.timeoutMs ?? 0
   const timeoutMsOverride = Math.max(
@@ -63,7 +64,11 @@ export async function summarizeAgentSessionPrompt(
   }
 
   try {
-    const streamed = await ai.chatStream('classify', request, () => {}, {
+    let characters = 0
+    const streamed = await ai.chatStream('classify', request, delta => {
+      characters += delta.length
+      if (!signal?.aborted) received?.(characters)
+    }, {
       signal,
       timeoutMsOverride,
       onReasoning: () => {}

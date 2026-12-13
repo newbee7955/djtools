@@ -8,12 +8,17 @@ import { buildGlobalTimeline } from '../src/main/kb/timeline.ts'
 
 const ref = {key: 'a'.repeat(64), revision: 3}
 test('only approved identifiers and bounded batches can enter agent IPC', () => {
-  for(const op of ['list','scan','parse','publish','ignore','review','choose-root','settings','cancel']) {
+  for(const op of ['list','scan','parse','publish','ignore','review','undo','choose-root','settings','cancel']) {
     assert.deepEqual(requiredCapabilities('plugin:kb:agent-'+op),['knowledge.base'])
   }
   const args = (op,...input) => validatePluginArguments('plugin:kb:agent-'+op, input)
   args('parse',[ref],'local')
   args('parse',[ref],'ai','f'.repeat(64))
+  for (const ingestion of ['auto','manual','summary']) args('parse',[{...ref,ingestion}],'ai','f'.repeat(64))
+  assert.throws(()=>args('parse',[{...ref,ingestion:'publish'}],'ai','f'.repeat(64)))
+  assert.throws(()=>args('parse',[{...ref,ingestion:'auto'}],'local'))
+  args('undo',ref)
+  assert.throws(()=>args('undo',{...ref,path:'arbitrary'}))
   args('parse',[{...ref,reanalyze:true}],'ai','f'.repeat(64))
   args('parse',[{...ref,includeDesignDocs:true}],'ai','f'.repeat(64))
   assert.throws(()=>args('parse',[{...ref,includeDesignDocs:'/tmp/test.md'}],'ai','f'.repeat(64)))

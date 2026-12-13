@@ -14,6 +14,7 @@ const KB_MANAGEMENT_CHANNELS = [
   'plugin:kb:agent-scan',
   'plugin:kb:agent-parse',
   'plugin:kb:agent-review',
+  'plugin:kb:agent-undo',
   'plugin:kb:agent-publish',
   'plugin:kb:agent-ignore',
   'plugin:kb:agent-cancel',
