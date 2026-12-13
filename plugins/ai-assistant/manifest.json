@@ -1,0 +1,21 @@
+{
+  "$schema": "https://doujiao.app/schemas/plugin-manifest.v2.json",
+  "id": "ai-assistant",
+  "publisher": "doujiao-official",
+  "name": "智能助手",
+  "version": "1.0.0",
+  "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
+  "icon": "🤖",
+  "engines": {
+    "doujiao": ">=1.6.6",
+    "pluginApi": "^1.0.0"
+  },
+  "entrypoints": {
+    "ui": "dist/index.html"
+  },
+  "permissions": [
+    {
+      "capability": "ai.assistant"
+    }
+  ]
+}
