@@ -58,8 +58,13 @@ export interface AiTokenUsage {
 
 export interface AiChatResult {
   content: string
+  reasoning?: string
   model: string
   usage: AiTokenUsage
+}
+
+export interface AiChatStreamOptions extends AiRequestOptions {
+  onReasoning?: (delta: string) => void
 }
 
 export interface AiEmbeddingResult {
@@ -442,11 +447,155 @@ function mapStreamChunkError(rawError: unknown, apiKey: string): AiClientError {
   return new AiClientError('server', `流式响应错误：${safeMsg}`, { status, retryable: true })
 }
 
+export interface ThinkTagSplitter {
+  push: (chunk: string) => void
+  flush: () => void
+  disable: () => void
+}
+
+const THINK_OPEN = '<think>'
+const THINK_CLOSE = '</think>'
+
+/**
+ * 流式分离正文开头的 `<think>...</think>` 思考段，正常正文零延迟透传。
+ */
+export function createThinkTagSplitter(
+  onContent: (delta: string) => void,
+  onReasoning: (delta: string) => void
+): ThinkTagSplitter {
+  let state: 'init' | 'in_think' | 'content' = 'init'
+  let buffer = ''
+  let pendingLeadingNewline = false
+  let pendingCr = false
+
+  const emitBody = (text: string) => {
+    if (!text) return
+    let rest = text
+    if (pendingLeadingNewline) {
+      if (pendingCr) {
+        pendingCr = false
+        pendingLeadingNewline = false
+        if (rest.startsWith('\n')) rest = rest.slice(1)
+      } else if (rest.startsWith('\r\n')) {
+        pendingLeadingNewline = false
+        rest = rest.slice(2)
+      } else if (rest === '\r') {
+        pendingCr = true
+        return
+      } else if (rest.startsWith('\n')) {
+        pendingLeadingNewline = false
+        rest = rest.slice(1)
+      } else {
+        pendingLeadingNewline = false
+      }
+    }
+    if (rest) onContent(rest)
+  }
+
+  const processInThink = () => {
+    if (!buffer) return
+    const lower = buffer.toLowerCase()
+    const closeIdx = lower.indexOf(THINK_CLOSE)
+    if (closeIdx !== -1) {
+      const thought = buffer.slice(0, closeIdx)
+      const rest = buffer.slice(closeIdx + THINK_CLOSE.length)
+      buffer = ''
+      if (thought) onReasoning(thought)
+      state = 'content'
+      pendingLeadingNewline = true
+      emitBody(rest)
+      return
+    }
+    const maxHold = Math.min(buffer.length, THINK_CLOSE.length - 1)
+    let holdLen = 0
+    for (let len = maxHold; len >= 1; len--) {
+      if (lower.endsWith(THINK_CLOSE.slice(0, len))) {
+        holdLen = len
+        break
+      }
+    }
+    const emitLen = buffer.length - holdLen
+    if (emitLen > 0) {
+      const head = buffer.slice(0, emitLen)
+      buffer = buffer.slice(emitLen)
+      onReasoning(head)
+    }
+  }
+
+  return {
+    push(chunk: string) {
+      if (!chunk) return
+      if (state === 'content') {
+        emitBody(chunk)
+        return
+      }
+      if (state === 'in_think') {
+        buffer += chunk
+        processInThink()
+        return
+      }
+      buffer += chunk
+      const trimmed = buffer.replace(/^\s+/, '')
+      if (!trimmed) return
+      const lowerTrimmed = trimmed.toLowerCase()
+      if (trimmed.length < THINK_OPEN.length) {
+        if (!THINK_OPEN.startsWith(lowerTrimmed)) {
+          const raw = buffer
+          buffer = ''
+          state = 'content'
+          emitBody(raw)
+        }
+        return
+      }
+      if (lowerTrimmed.startsWith(THINK_OPEN)) {
+        buffer = trimmed.slice(THINK_OPEN.length)
+        state = 'in_think'
+        processInThink()
+        return
+      }
+      const raw = buffer
+      buffer = ''
+      state = 'content'
+      emitBody(raw)
+    },
+    disable() {
+      if (state === 'init') {
+        const raw = buffer
+        buffer = ''
+        state = 'content'
+        if (raw) emitBody(raw)
+      }
+    },
+    flush() {
+      if (!buffer) return
+      const raw = buffer
+      buffer = ''
+      if (state === 'in_think') {
+        onReasoning(raw)
+      } else {
+        state = 'content'
+        emitBody(raw)
+      }
+    }
+  }
+}
+
+function extractReasoningDelta(deltaObj: Record<string, unknown> | undefined): string {
+  if (!deltaObj) return ''
+  for (const key of ['reasoning_content', 'reasoning', 'thinking'] as const) {
+    const value = deltaObj[key]
+    if (typeof value === 'string' && value.length > 0) {
+      return value
+    }
+  }
+  return ''
+}
+
 export async function chatStream(
   config: AiEndpointConfig,
   request: AiChatRequest,
   onDelta: (delta: string) => void,
-  options?: AiRequestOptions
+  options?: AiChatStreamOptions
 ): Promise<AiChatResult> {
   const payload = buildChatPayload(config, request, true)
   return await executeRequest(config, '/chat/completions', payload, options, async (res, signal) => {
@@ -458,8 +607,21 @@ export async function chatStream(
     const decoder = new TextDecoder()
     let buffer = ''
     let fullContent = ''
+    let fullReasoning = ''
     let model = config.model
     let usage: AiTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+
+    const emitContent = (text: string) => {
+      if (!text) return
+      fullContent += text
+      onDelta(text)
+    }
+    const emitReasoning = (text: string) => {
+      if (!text) return
+      fullReasoning += text
+      options?.onReasoning?.(text)
+    }
+    const thinkSplitter = options?.onReasoning ? createThinkTagSplitter(emitContent, emitReasoning) : null
 
     const processLine = (rawLine: string) => {
       const line = rawLine.trim()
@@ -477,10 +639,19 @@ export async function chatStream(
       }
       if (typeof chunk?.model === 'string') model = chunk.model
       if (chunk?.usage) usage = parseUsage(chunk.usage)
-      const delta = chunk?.choices?.[0]?.delta?.content
-      if (typeof delta === 'string' && delta.length > 0) {
-        fullContent += delta
-        onDelta(delta)
+      const deltaObj = chunk?.choices?.[0]?.delta as Record<string, unknown> | undefined
+      const reasoningDelta = extractReasoningDelta(deltaObj)
+      if (reasoningDelta) {
+        thinkSplitter?.disable()
+        emitReasoning(reasoningDelta)
+      }
+      const contentDelta = deltaObj?.content
+      if (typeof contentDelta === 'string' && contentDelta.length > 0) {
+        if (thinkSplitter) {
+          thinkSplitter.push(contentDelta)
+        } else {
+          emitContent(contentDelta)
+        }
       }
     }
 
@@ -503,6 +674,7 @@ export async function chatStream(
         throwIfAborted(signal)
         processLine(buffer)
       }
+      thinkSplitter?.flush()
       completed = true
     } finally {
       if (!completed) {
@@ -511,7 +683,12 @@ export async function chatStream(
       reader.releaseLock()
     }
 
-    return { content: fullContent, model, usage }
+    return {
+      content: fullContent,
+      ...(fullReasoning ? { reasoning: fullReasoning } : {}),
+      model,
+      usage
+    }
   })
 }
 

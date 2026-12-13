@@ -770,3 +770,61 @@ test('usageQueue serializes concurrent recordUsage and clearUsage cleanly', asyn
   }
 })
 
+test('AiServiceCore.chatStream forwards onReasoning and supports AbortSignal cancellation', async () => {
+  const abortController = new AbortController()
+  const mockFetch = async (_url, init) => {
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n\n'))
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"回答"}}]}\n\n'))
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      }
+    })
+    if (init?.signal?.aborted) {
+      throw new Error('aborted')
+    }
+    return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+  }
+
+  const h = createHarness(mockFetch)
+  try {
+    await h.service.init()
+    await h.service.saveProvider({
+      name: 'Reasoner',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-reasoner',
+      apiKey: 'sk-reasoner-1234',
+      supportsVision: true
+    })
+
+    const reasonings = []
+    const deltas = []
+    const res = await h.service.chatStream(
+      'video-analyzer',
+      { messages: [{ role: 'user', content: 'hi' }] },
+      (d) => deltas.push(d),
+      { onReasoning: (r) => reasonings.push(r) }
+    )
+    assert.deepEqual(reasonings, ['思考中'])
+    assert.deepEqual(deltas, ['回答'])
+    assert.equal(res.reasoning, '思考中')
+    assert.equal(res.content, '回答')
+
+    abortController.abort(new Error('user-cancel'))
+    await assert.rejects(
+      () =>
+        h.service.chatStream(
+          'video-analyzer',
+          { messages: [{ role: 'user', content: 'hi' }] },
+          () => {},
+          { signal: abortController.signal }
+        ),
+      /请求已取消/
+    )
+  } finally {
+    h.cleanup()
+  }
+})
+

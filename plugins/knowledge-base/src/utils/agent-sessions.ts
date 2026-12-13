@@ -95,7 +95,7 @@ export function filterAgentTasks(tasks: readonly KbAgentTask[], filters: AgentTa
     if (filters.includeChildren === false && task.parentId) return false
     if (project && !task.project?.toLowerCase().includes(project)) return false
     if (filters.projectKey && !projectsOf(task).some(p => p.key === filters.projectKey)) return false
-    if (query && ![task.title, task.project, task.projectPath, ...(task.projectPaths ?? [])]
+    if (query && ![task.title, task.project, task.projectPath, task.conversationId, ...(task.projectPaths ?? [])]
       .join(' ').toLowerCase().includes(query)) return false
     if (filters.archived && Boolean(task.archived) !== (filters.archived === 'archived')) return false
     if (from !== undefined || to !== undefined) {

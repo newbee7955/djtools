@@ -33,9 +33,12 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     progress: () => {}, changed: path => published.push(path),
     summarize: async prompt => {
       prompts.push(prompt)
+      if (prompt.startsWith('独立复核')) return JSON.stringify({reviews:[
+        {candidateId:'c1',verdict:'supported',reason:'用户明确提出上限。'}
+      ]})
       const proof = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line)).find(e => e.role === 'user')
       return JSON.stringify({ claims: [
-        { kind: 'decision', text: proof.text, evidenceIds: [proof.id] },
+        { kind: 'decision', text: prompts.length > 2 ? '用户要求将条数上限设为 200。' : proof.text, evidenceIds: [proof.id] },
         { kind: 'fact', text: '虚构结论', evidenceIds: [proof.id] }
       ] })
     }
@@ -98,7 +101,13 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     await approve.waitFor()
     assert.equal(await approve.count(), 1)
     assert.deepEqual(await readdir(kb), [])
-    assert.equal(prompts.length, 1)
+    assert.equal(prompts.length, 2)
+    await button('用模型重新分析').click()
+    await check('同意为这批会话发送脱敏内容').check()
+    await button('确认并开始解析').click()
+    await button('核对结论').click()
+    await page.getByText('用户要求将条数上限设为 200。',{exact:true}).waitFor()
+    assert.equal(prompts.length,4)
     assert.doesNotMatch(prompts[0], /300。/)
     await approve.check()
     await button('批量入库').click()
@@ -119,7 +128,7 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     await check('任务 A').check()
     await button('本地解析').click()
     await button(/查看待审核/).waitFor()
-    assert.equal(prompts.length, 1)
+    assert.equal(prompts.length, 4)
     await writeFile(file, JSON.stringify([conversation('A', 400), conversation('B', 300),
       ...Array.from({ length: 21 }, (_, i) => conversation('extra-' + i, 500 + i))]))
     await button('重置筛选').click()
@@ -132,7 +141,7 @@ test('built plugin selects, confirms, reviews, publishes and rescans a changed e
     assert.ok(await check('选择本页待处理').isChecked())
     await check('选择本页待处理').uncheck()
     await page.getByText('已选 20 个会话').waitFor()
-    await page.getByPlaceholder('搜索标题、项目或路径').fill('任务 B')
+    await page.getByPlaceholder('搜索标题、项目、路径或 UUID').fill('任务 B')
     await check('任务 B').waitFor()
     assert.equal(await button('本地解析').count(), 0)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

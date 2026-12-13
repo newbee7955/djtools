@@ -523,3 +523,117 @@ test('chatStream throws AiClientError on in-stream SSE error payload and scrubs 
     (err) => err instanceof AiClientError && err.kind === 'bad_request' && err.retryable === false
   )
 })
+
+test('chatStream extracts reasoning_content and reasoning without duplicating fields', async () => {
+  const sse = [
+    'data: {"choices":[{"delta":{"reasoning_content":"先分析转写"}}]}\n\n',
+    'data: {"choices":[{"delta":{"reasoning":"；再看画面"}}]}\n\n',
+    'data: {"choices":[{"delta":{"reasoning_content":"主字段","reasoning":"重复字段"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"报告正文"}}]}\n\n',
+    'data: [DONE]\n\n'
+  ].join('')
+
+  const reasoningDeltas = []
+  const contentDeltas = []
+  const res = await chatStream(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'deepseek-reasoner', timeoutMs: 5000 },
+    { messages: [{ role: 'user', content: 'analyze' }] },
+    (d) => contentDeltas.push(d),
+    {
+      onReasoning: (r) => reasoningDeltas.push(r),
+      fetchImpl: async () =>
+        new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+  )
+
+  assert.deepEqual(reasoningDeltas, ['先分析转写', '；再看画面', '主字段'])
+  assert.deepEqual(contentDeltas, ['报告正文'])
+  assert.equal(res.reasoning, '先分析转写；再看画面主字段')
+  assert.equal(res.content, '报告正文')
+})
+
+test('chatStream splits leading <think>...</think> across chunks when onReasoning is provided', async () => {
+  const chunks = [
+    'data: {"choices":[{"delta":{"content":"  <thi"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"nk>第一步思考"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"；第二步</th"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"ink>\\n\\n最终结论"}}]}\n\n',
+    'data: [DONE]\n\n'
+  ]
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const line of chunks) controller.enqueue(encoder.encode(line))
+      controller.close()
+    }
+  })
+
+  const reasoningDeltas = []
+  const contentDeltas = []
+  const res = await chatStream(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'qwen3', timeoutMs: 5000 },
+    { messages: [{ role: 'user', content: 'analyze' }] },
+    (d) => contentDeltas.push(d),
+    {
+      onReasoning: (r) => reasoningDeltas.push(r),
+      fetchImpl: async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+  )
+
+  assert.equal(reasoningDeltas.join(''), '第一步思考；第二步')
+  assert.equal(contentDeltas.join(''), '\n最终结论')
+  assert.equal(res.reasoning, '第一步思考；第二步')
+  assert.equal(res.content, '\n最终结论')
+
+  // Unclosed <think> flushes to onReasoning; normal content passes straight through; omitted onReasoning leaves <think> untouched
+  const normalContent = []
+  const normalRes = await chatStream(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'gpt-4o', timeoutMs: 5000 },
+    { messages: [{ role: 'user', content: 'hi' }] },
+    (d) => normalContent.push(d),
+    {
+      onReasoning: () => {},
+      fetchImpl: async () =>
+        new Response('data: {"choices":[{"delta":{"content":"普通正文"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' }
+        })
+    }
+  )
+  assert.equal(normalRes.content, '普通正文')
+  assert.equal(normalRes.reasoning, undefined)
+
+  const unclosedReasoning = []
+  const unclosedContent = []
+  const unclosedRes = await chatStream(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'qwen3', timeoutMs: 5000 },
+    { messages: [{ role: 'user', content: 'hi' }] },
+    (d) => unclosedContent.push(d),
+    {
+      onReasoning: (r) => unclosedReasoning.push(r),
+      fetchImpl: async () =>
+        new Response('data: {"choices":[{"delta":{"content":"<think>未闭合思考"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' }
+        })
+    }
+  )
+  assert.equal(unclosedReasoning.join(''), '未闭合思考')
+  assert.equal(unclosedContent.length, 0)
+  assert.equal(unclosedRes.content, '')
+  assert.equal(unclosedRes.reasoning, '未闭合思考')
+
+  const rawRes = await chatStream(
+    { baseUrl: 'https://example.com/v1', apiKey: 'sk-stream', model: 'qwen3', timeoutMs: 5000 },
+    { messages: [{ role: 'user', content: 'hi' }] },
+    () => {},
+    {
+      fetchImpl: async () =>
+        new Response('data: {"choices":[{"delta":{"content":"<think>保持原样</think>答案"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' }
+        })
+    }
+  )
+  assert.equal(rawRes.content, '<think>保持原样</think>答案')
+})

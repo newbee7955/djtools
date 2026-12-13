@@ -1,6 +1,6 @@
 {
   "name": "@doujiao/plugin-video-analyzer",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "private": true,
   "type": "module",
   "scripts": {

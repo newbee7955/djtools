@@ -46,6 +46,7 @@ export function registerPluginIpcBridge(): void {
   const clipboardSubscribers = new Map<Electron.WebContents, Electron.WebFrameMain>()
   const endpointApprovals = new WeakMap<Electron.WebFrameMain, Set<string>>()
   const mediaTasks = new Map<string, Electron.WebFrameMain>()
+  const aiStreams = new Map<string, { controller: AbortController; frame: Electron.WebFrameMain }>()
   const handle = pluginHandler
   handle('plugin:lifecycle:set-album-analysis-active', (event, active: boolean) =>
     setAlbumAnalysisActive(event.sender, active))
@@ -517,11 +518,44 @@ export function registerPluginIpcBridge(): void {
     if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
     const { AiService } = await import('../ai/ai-service')
     const aiCore = await AiService.ready()
-    if (!aiCore.resolveVisionProvider()) {
-      throw new Error('请先在「应用设置 → AI 服务」配置支持图片输入的视觉模型')
+    const hasImages =
+      Array.isArray(request.messages) &&
+      request.messages.some(
+        (m: any) => Array.isArray(m?.content) && m.content.some((part: any) => part?.type === 'image_url')
+      )
+    const provider = hasImages
+      ? aiCore.resolveVisionProvider()
+      : (aiCore.resolveVisionProvider() ?? aiCore.resolveChatProvider())
+    if (!provider) {
+      throw new Error(
+        hasImages
+          ? '请先在「应用设置 → AI 服务」配置支持图片输入的视觉模型'
+          : '请先在「应用设置 → AI 服务」配置 AI 模型'
+      )
     }
     const sender = event.sender
     const frame = event.senderFrame!
+    const existing = aiStreams.get(request.requestId)
+    if (existing) {
+      if (existing.frame !== frame) {
+        throw new Error('AI 请求 ID 冲突')
+      }
+      try {
+        existing.controller.abort(new Error('superseded'))
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    const controller = new AbortController()
+    aiStreams.set(request.requestId, { controller, frame })
+    const onDestroyed = () => {
+      try {
+        controller.abort(new Error('sender-destroyed'))
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    sender.once('destroyed', onDestroyed)
     const send = (payload: any) => {
       if (!sender.isDestroyed() && sender.mainFrame === frame && canDeliver(sender, 'plugin:ai:chat-stream')) {
         sender.send('plugin:ai:progress', payload)
@@ -536,14 +570,50 @@ export function registerPluginIpcBridge(): void {
         (delta: string) => {
           send({ requestId: request.requestId, kind: 'delta', delta })
         },
-        { timeoutMsOverride: 600_000 }
+        {
+          providerId: provider.id,
+          signal: controller.signal,
+          timeoutMsOverride: 600_000,
+          onReasoning: (delta: string) => {
+            send({ requestId: request.requestId, kind: 'reasoning', delta })
+          }
+        }
       )
       send({ requestId: request.requestId, kind: 'done' })
-      return { accepted: true, content: result.content, usage: result.usage }
+      return { accepted: true, content: result.content, reasoning: result.reasoning, usage: result.usage }
     } catch (error) {
-      send({ requestId: request.requestId, kind: 'error', error: (error as Error).message })
+      if (controller.signal.aborted) {
+        send({ requestId: request.requestId, kind: 'canceled' })
+      } else {
+        send({ requestId: request.requestId, kind: 'error', error: (error as Error).message })
+      }
       throw error
+    } finally {
+      if (!sender.isDestroyed()) {
+        sender.off('destroyed', onDestroyed)
+      }
+      if (aiStreams.get(request.requestId)?.controller === controller) {
+        aiStreams.delete(request.requestId)
+      }
     }
+  })
+
+  // 6.14.1 取消进行中的 AI 流式请求
+  handle('plugin:ai:cancel-chat', async (event, requestId: string) => {
+    const pluginId = containerManager.getPluginIdByWebContentsId(event.sender.id)
+    if (!pluginId) throw new Error('[Security] 未经授权的调用来源')
+    const entry = aiStreams.get(requestId)
+    if (!entry) return { canceled: false }
+    if (entry.frame !== event.senderFrame) {
+      throw new Error('AI 任务未获授权')
+    }
+    aiStreams.delete(requestId)
+    try {
+      entry.controller.abort(new Error('user-cancel'))
+    } catch {
+      // Ignore abort errors
+    }
+    return { canceled: true }
   })
 
   // 6.15 共享视觉模型池状态（vision.models）

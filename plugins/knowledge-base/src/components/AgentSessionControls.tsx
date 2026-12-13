@@ -150,7 +150,7 @@ export function AgentSessionFilters({ filters, projects, lastScan, onChange }: F
         </label>
         <label className="kb-field">
           <span>关键词</span>
-          <input className="kb-input" type="search" placeholder="搜索标题、项目或路径" value={filters.query ?? ''}
+          <input className="kb-input" type="search" placeholder="搜索标题、项目、路径或 UUID" value={filters.query ?? ''}
             onChange={(event) => onChange({ ...filters, query: event.currentTarget.value })} />
         </label>
         <label className="kb-field">

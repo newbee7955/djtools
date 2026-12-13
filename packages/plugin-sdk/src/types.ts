@@ -510,7 +510,7 @@ export interface AiChatMessage {
 
 export interface AiProgressEvent {
   requestId: string;
-  kind: 'start' | 'delta' | 'done' | 'error';
+  kind: 'start' | 'reasoning' | 'delta' | 'done' | 'canceled' | 'error';
   delta?: string;
   error?: string;
 }
@@ -642,7 +642,13 @@ export interface DoujiaoSDK {
     importTranscribe?(): Promise<{ installed: boolean }>;
     whisperExclusion?(): Promise<{ excluded: boolean; detail?: string }>;
     openVcRedist?(): Promise<boolean>;
-    chatStream?(request: { requestId: string; messages: AiChatMessage[] }): Promise<{ accepted: boolean }>;
+    chatStream?(request: { requestId: string; messages: AiChatMessage[] }): Promise<{
+      accepted: boolean;
+      content?: string;
+      reasoning?: string;
+      usage?: { promptTokens: number; completionTokens: number; totalTokens: number };
+    }>;
+    cancelChat?(requestId: string): Promise<{ canceled: boolean }>;
     onAiProgress?(callback: (event: AiProgressEvent) => void): () => void;
   };
 

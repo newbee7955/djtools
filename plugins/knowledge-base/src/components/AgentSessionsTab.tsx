@@ -165,13 +165,29 @@ export function AgentSessionsTab({ api, active, onPublished }: {
     })
   }
 
-  const parse = (refs: KbAgentRef[], mode: KbAgentMode, modelToken?: string) => {
-    runBatches('parse', refs, batch => api.parse(batch.map(agentRef), mode, modelToken))
+  const parse = (tasks: KbAgentTask[], mode: KbAgentMode, modelToken?: string, includeDocs = false) => {
+    runBatches('parse', tasks, async batch => {
+      const refresh = batch.filter(task => task.state === 'review')
+      const result = await api.parse(batch.map(task => ({
+        ...agentRef(task),
+        ...(task.state === 'review' && { reanalyze: true as const }),
+        ...(includeDocs && { includeDesignDocs: true as const })
+      })), mode, modelToken)
+      if (refresh.length) {
+        setOpened(null)
+        setDrafts(prev => {
+          const next = new Map(prev)
+          refresh.forEach(task => next.delete(task.key))
+          return next
+        })
+      }
+      return result
+    })
   }
 
-  const startAi = () => {
-    if (!snapshot?.model || !snapshot.modelToken || !checkedTasks.length) return
-    setConfirmation({ type: 'ai', model: snapshot.model, modelToken: snapshot.modelToken, tasks: checkedTasks })
+  const startAi = (tasks: KbAgentTask[]) => {
+    if (!snapshot?.model || !snapshot.modelToken || !tasks.length) return
+    setConfirmation({ type: 'ai', model: snapshot.model, modelToken: snapshot.modelToken, tasks })
   }
 
   const startPublish = () => {
@@ -186,7 +202,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
     })
   }
 
-  const confirm = (privacy: KbPrivacy) => {
+  const confirm = (privacy: KbPrivacy, includeDocs: boolean) => {
     if (!confirmation || !snapshot) return
     setConfirmation(null)
     const current = new Map(snapshot.tasks.map((task) => [task.key, task]))
@@ -198,7 +214,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
       return
     }
     if (confirmation.type === 'ai') {
-      if (modelCurrent) parse(confirmation.tasks, 'ai', confirmation.modelToken)
+      if (modelCurrent) parse(confirmation.tasks, 'ai', confirmation.modelToken, includeDocs)
     } else {
       runBatches('publish', confirmation.items, batch => api.publish(batch, confirmation.privateOnly ? 'private' : privacy))
     }
@@ -359,10 +375,17 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                   {task.publishedCount !== undefined && task.publishedCount > 0 && <span>已入库 {task.publishedCount} 条</span>}
                 </div>
                 {task.projectPath && <div className="kb-agent-meta kb-agent-path">{task.projectPaths?.join(' · ') || task.projectPath}</div>}
+                {task.conversationId && <details className="kb-agent-meta">
+                  <summary>会话详情</summary>
+                  <div className="kb-agent-path">会话 UUID · <code>{task.conversationId}</code></div>
+                </details>}
                 {task.reason && <p className="kb-card-desc">{task.reason}</p>}
                 <div className="kb-agent-actions">
                   {task.state === 'review' && <button type="button" className="kb-btn kb-btn-sm" aria-expanded={reviewOpen}
                     disabled={Boolean(busy)} onClick={() => openReview(task)}>{reviewOpen ? '收起结论' : '核对结论'}</button>}
+                  {task.state === 'review' && snapshot.model && snapshot.modelToken &&
+                    <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy) || draft?.review.privateOnly}
+                      onClick={() => startAi([task])}>用模型重新分析</button>}
                   {task.state === 'ignored' ? (
                     <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => ignore([task], 'restore')}>
                       恢复处理
@@ -401,7 +424,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                 <button type="button" className="kb-btn kb-btn-sm kb-btn-primary" disabled={Boolean(busy)}
                   onClick={() => parse(checkedTasks, 'local')}>本地解析</button>
                 <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy) || !snapshot.model || !snapshot.modelToken}
-                  onClick={startAi}>使用配置模型</button>
+                  onClick={() => startAi(checkedTasks)}>使用配置模型</button>
               </div>
               {!snapshot.model && <span className="kb-agent-meta">请先在知识库设置中开启 AI 处理，并在应用设置中配置对话模型。</span>}
               {snapshot.model && !snapshot.modelToken && <span className="kb-agent-meta">当前模型配置无法确认，请刷新会话清单。</span>}

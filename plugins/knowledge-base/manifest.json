@@ -3,12 +3,12 @@
   "id": "knowledge-base",
   "publisher": "doujiao-official",
   "name": "知识库",
-  "version": "1.6.3",
+  "version": "1.6.6",
   "description": "AI 个人知识库，支持 AI 会话增量导入与审核、多入口自动归类收录、本地向量与中文全文混合检索、搜索总结、多轮问答、时间线、源文件和 Confluence/Jira 增量同步。",
-  "changelog": "修复切换本地大模型（Qwen3-Embedding-0.6B / bge-m3）后触发重建时的并发释放异常、旧维度向量残留显示及 Worker 重建 RPC 超时问题；优化 Qwen3 单条推理吞吐与事件循环让出。",
+  "changelog": "修复引用超过 96 KB 的设计文档导致会话解析失败的问题。长文档脱敏后分段提炼并复核，超出数量、大小或模型输入总长度时整份跳过并提示。修复表结构中的服务名被误判为认证信息的问题。",
   "icon": "📚",
   "engines": {
-    "doujiao": ">=1.6.5",
+    "doujiao": ">=1.6.9",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {

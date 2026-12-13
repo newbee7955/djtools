@@ -253,6 +253,9 @@ const sdk: DoujiaoSDK = {
     chatStream: (request: any) => {
       return ipcRenderer.invoke('plugin:ai:chat-stream', request)
     },
+    cancelChat: (requestId: string) => {
+      return ipcRenderer.invoke('plugin:ai:cancel-chat', requestId)
+    },
     onAiProgress: (callback: (event: any) => void) => {
       const handler = (_: any, event: any) => {
         try {

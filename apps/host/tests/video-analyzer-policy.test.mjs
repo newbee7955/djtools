@@ -149,6 +149,26 @@ test('AI capability 仅限官方 video-analyzer', () => {
   const disabled = build('video-analyzer')
   disabled.plugin.enabled = false
   assert.equal(permitsPluginFrame(disabled.event, disabled.registered, disabled.plugin, 'plugin:ai:chat-stream'), false)
+
+  assert.equal(permitsPluginFrame(other.event, other.registered, other.plugin, 'plugin:ai:cancel-chat'), false)
+  assert.equal(permitsPluginFrame(official.event, official.registered, official.plugin, 'plugin:ai:cancel-chat'), true)
+})
+
+test('AI 流式通道支持最多 64 条多轮消息，cancel-chat 校验 requestId', () => {
+  const makeMsg = (role, text) => ({ role, content: text })
+  const sixtyFour = Array.from({ length: 64 }, (_, i) => makeMsg(i % 2 === 0 ? 'user' : 'assistant', `m${i}`))
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:ai:chat-stream', [{ requestId: 'va-qa-1234', messages: sixtyFour }])
+  )
+  const sixtyFive = [...sixtyFour, makeMsg('user', 'extra')]
+  assert.throws(
+    () => validatePluginArguments('plugin:ai:chat-stream', [{ requestId: 'va-qa-1234', messages: sixtyFive }]),
+    /AI 消息列表无效/
+  )
+
+  assert.doesNotThrow(() => validatePluginArguments('plugin:ai:cancel-chat', ['va-qa-1234']))
+  assert.throws(() => validatePluginArguments('plugin:ai:cancel-chat', ['bad']), /AI 请求 ID 无效/)
+  assert.throws(() => validatePluginArguments('plugin:ai:cancel-chat', ['bad id!']), /AI 请求 ID 无效/)
 })
 
 test('帧产物目录必须位于工作区或源文件同目录', () => {

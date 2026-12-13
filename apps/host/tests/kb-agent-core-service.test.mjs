@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -28,6 +28,10 @@ function fixture(t) {
     },
     async summarize(prompt) {
       prompts.push(prompt)
+      if (prompt.startsWith('独立复核')) {
+        const inputs = prompt.split('\n').filter(line => line.startsWith('{"candidateId"')).map(line => JSON.parse(line))
+        return JSON.stringify({ reviews: inputs.map(({ candidateId }) => ({ candidateId, verdict: 'supported', reason: '与证据一致' })) })
+      }
       return JSON.stringify(typeof response === 'function' ? response(prompt) : response)
     },
     async publish(task, claim, privacy, previousPaths) {
@@ -137,6 +141,32 @@ test('Antigravity deduplicates clients, keeps a reviewed key across restarts and
   assert.equal(f.task('a').key,original.key)
   f.service.discover([cli,app,row('a','other',{kind:'codex',title:'different'})])
   assert.equal(f.service.list().length,2)
+})
+
+test('Antigravity display name upgrades preserve identity, existing review and publication', async t => {
+  const f = fixture(t)
+  const id = 'f56b3acc-c25e-4994-ad8e-a192f36ea2d3'
+  const original = row(id, 'stable', {kind:'antigravity',instance:'desktop'})
+  f.material.set(id, [event('decision','将条数上限设为 150。')])
+  f.service.discover([original])
+  const task = f.service.list()[0]
+  await f.service.parse(task,'local')
+  const claim = f.service.review(task).claims[0]
+  const app = {...original,title:'用户问题',titleSource:'prompt'}
+  const cli = {...original,instance:'cli',title:'摘要',titleSource:'preview',unavailable:'仅索引'}
+  f.restart()
+  f.service.discover([app,cli])
+  const merged = f.task('摘要')
+  assert.equal(merged.conversationId,id)
+  assert.equal(merged.revision,task.revision)
+  assert.equal(merged.key,task.key)
+  assert.equal(merged.state,'review')
+  await f.service.publish(merged,[claim.id],'private')
+  f.service.discover([{...cli,title:'正式名称',titleSource:'title'},app])
+  const done = f.task('正式名称')
+  assert.equal(done.state,'done')
+  assert.equal(done.publishedCount,1)
+  assert.equal(done.revision,task.revision)
 })
 
 test('missing final answer stays out of pending batches until the transcript changes', async t => {
@@ -268,6 +298,151 @@ test('credential and confidential material never reach summarization or durable 
   assert.equal(readFileSync(f.dbPath).includes(Buffer.from(password)), false)
 })
 
+test('AI summarizes a design in new words, binds all evidence and drops a save instruction on independent review', async t => {
+  const f = fixture(t)
+  const design = '详情列表按页查询，修改的样品一次提交。'
+  const instruction = '把改造方案保存在 @[docs/design] 目录下'
+  const requirement = '上千条的样品订单就走新流程吧。'
+  f.material.set('a', [event('u', requirement), event('plan', design, 'assistant'), event('save', instruction)])
+  f.service.discover([row('a')])
+  const task = f.task('a')
+  const calls = []
+  f.deps.summarize = async prompt => {
+    calls.push(prompt)
+    if (calls.length === 1) return JSON.stringify({claims: [
+      {kind:'proposal',text:'大订单详情拟分页加载并批量保存样品修改。',evidenceIds:[evidenceId(prompt,design),evidenceId(prompt,requirement)]},
+      {kind:'decision',text:instruction,evidenceIds:[evidenceId(prompt,instruction)]},
+      {kind:'decision',text:'千条及以上采用新流程。',evidenceIds:[evidenceId(prompt,requirement)]}
+    ]})
+    assert.match(prompt, /独立复核/)
+    assert.ok(prompt.includes(design) && prompt.includes(instruction))
+    return JSON.stringify({reviews:[
+      {candidateId:'c1',verdict:'supported',reason:'会话提出了该方案。'},
+      {candidateId:'c2',verdict:'reject',reason:'仅为文件保存指令。'},
+      {candidateId:'c3',verdict:'uncertain',reason:'边界条件未明确。'}
+    ]})
+  }
+  await f.service.parse(task,'ai')
+  const review = f.service.review(task)
+  assert.equal(calls.length,2)
+  assert.equal(review.claims.length,2)
+  const [plan,uncertain] = review.claims
+  assert.equal(plan.kind,'proposal')
+  assert.equal(plan.evidence.length,2)
+  assert.equal(plan.blockedReason,undefined)
+  assert.match(uncertain.blockedReason,/边界条件/)
+  await assert.rejects(f.service.publish(task,[uncertain.id],'private'),/证据/)
+  await f.service.publish(task,[plan.id],'private')
+  assert.equal(f.publications[0].claim.kind,'proposal')
+})
+
+test('linked design Markdown requires explicit consent, is redacted and checked again before publication', async t => {
+  const f = fixture(t)
+  const projectPath = join(f.dbPath, '..', 'project')
+  const folder = join(projectPath, 'docs', 'design')
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, '方案.md')
+  writeFileSync(file, '订单拟分批保存。联系 13800138000\n`jdbc:mysql://DB_HOST/private_schema`')
+  writeFileSync(join(folder,'其他.md'), 'UNRELATED')
+  writeFileSync(join(projectPath,'private.md'), 'OUTSIDE')
+  f.material.set('docs', [event('m','已将方案写入 docs/design/方案.md 和 docs/design/../../private.md。','assistant')])
+  f.service.discover([row('docs','v1',{locator:{projectPath}})])
+  const task = f.task('docs')
+  await f.service.parse(task,'ai')
+  assert.doesNotMatch(f.prompts[0], /订单拟/)
+  f.setResponse(prompt => {
+    const doc = prompt.split('\n').filter(l=>l.startsWith('{')).map(l=>JSON.parse(l)).find(e=>e.role==='document')
+    return {claims: [{kind:'proposal',text:'订单可按批次保存。',evidenceIds:[doc.id]}]}
+  })
+  await f.service.parse({...task,reanalyze:true,includeDesignDocs:true},'ai')
+  const review = f.service.review(task)
+  assert.equal(review.claims[0].evidence[0].role,'document')
+  assert.match(f.prompts[1], /订单拟/)
+  for(const prompt of f.prompts) assert.doesNotMatch(prompt,/OUTSIDE|UNRELATED|13800138000|private_schema|DB_HOST/)
+  writeFileSync(file, '方案作废。')
+  await assert.rejects(f.service.publish(task,[review.claims[0].id],'private'),/文档/)
+  assert.equal(f.publications.length,0)
+  writeFileSync(file, '仅限内部，禁止外发')
+  const count = f.prompts.length
+  await assert.rejects(f.service.parse({...task,reanalyze:true,includeDesignDocs:true},'ai'),/敏感|私密/)
+  assert.equal(f.prompts.length, count)
+})
+
+test('large design and long conversation fit together without truncation or changing stored evidence ids', async t => {
+  const f = fixture(t)
+  const projectPath = join(f.dbPath, '..', 'project')
+  const folder = join(projectPath, 'docs', 'design')
+  mkdirSync(folder, {recursive:true})
+  const file = join(folder, 'ERD.md')
+  const body = '| resource_id | BIGINT | 对应 app-basic data.samples.resource | |\n' +
+    'sample field description. '.repeat(5100) + '\n末尾方案按批次保存。'
+  writeFileSync(file, body)
+  const history = Array.from({length:416}, (_,i) => ({
+    ...event(String(i), '样品批量操作'.repeat(10) + i, 'assistant'), at:'2026-09-03T10:00:00Z'
+  }))
+  f.material.set('large', [...history, event('link','见 docs/design/ERD.md','assistant')])
+  f.service.discover([row('large','v1',{locator:{projectPath}})])
+  const task = {...f.task('large'),includeDesignDocs:true}
+  const parts = []
+  f.setResponse(prompt => {
+    const docs = prompt.split('\n').filter(l=>l.startsWith('{')).map(l=>JSON.parse(l)).filter(e=>e.role==='document')
+    parts.push(...docs)
+    const last = docs.find(e=>e.text.includes('末尾方案'))
+    return {claims:last ? [{kind:'proposal',text:'方案按批次保存。',evidenceIds:[last.id]}] : []}
+  })
+  await f.service.parse(task,'ai')
+  assert.ok(parts.length > 80)
+  assert.equal(parts.map(e=>e.text).join(''), 'ERD.md\n' + body.replace('data.samples.resource','[已脱敏]'))
+  assert.ok(f.prompts.every(p=>p.length<=23000))
+  const review = f.service.review(task)
+  assert.match(review.claims[0].evidence[0].id,/^e-[0-9a-f]{64}$/)
+  assert.match(review.claims[0].evidence[0].text,/末尾方案/)
+  const count = f.prompts.length
+  writeFileSync(file, body + '\nAuthorization: Basic ABCDEFGHIJKLMNOP')
+  await assert.rejects(f.service.publish(task,[review.claims[0].id],'private'), /文档/)
+  await assert.rejects(f.service.parse(task,'ai'), /敏感|私密/)
+  assert.equal(f.prompts.length,count)
+})
+
+test('over-budget attachments are skipped whole with warnings and later smaller designs still work', async t => {
+  const f = fixture(t)
+  const projectPath = join(f.dbPath, '..', 'project')
+  const folder = join(projectPath, 'docs', 'design')
+  mkdirSync(folder,{recursive:true})
+  writeFileSync(join(folder,'big.md'), 'FILE_LIMIT ' + 'x'.repeat(1024*1024))
+  writeFileSync(join(folder,'long.md'), 'MODEL_LIMIT ' + 'sample field '.repeat(19000))
+  writeFileSync(join(folder,'ok.md'), '方案采用批量校验。')
+  writeFileSync(join(folder,'extra.md'), 'COUNT_LIMIT')
+  f.material.set('limits',[event('m','参考 docs/design/big.md docs/design/long.md docs/design/ok.md docs/design/extra.md','assistant')])
+  f.service.discover([row('limits','v1',{locator:{projectPath}})])
+  const task = {...f.task('limits'),includeDesignDocs:true}
+  await f.service.parse(task,'ai')
+  const warnings = f.service.review(task).warnings.join(' ')
+  assert.match(warnings,/跳过.*1 MiB/)
+  assert.match(warnings,/跳过.*总长度/)
+  assert.match(warnings,/跳过.*3 份/)
+  assert.match(f.prompts[0],/参考.*docs\/design/)
+  assert.match(f.prompts[0],/方案采用批量校验/)
+  assert.doesNotMatch(f.prompts.join(''),/FILE_LIMIT|MODEL_LIMIT|COUNT_LIMIT/)
+})
+
+test('invalid second pass never authorizes a first-pass summary and an explicit reparse bypasses the preview cache', async t => {
+  const f = fixture(t)
+  const input = '下次上线就用蓝色作为主题色吧。'
+  f.material.set('a',[event('u',input)])
+  f.service.discover([row('a')])
+  const task = f.task('a')
+  await f.service.parse(task,'ai')
+  let calls = 0
+  f.deps.summarize = async prompt => ++calls === 1
+    ? JSON.stringify({claims:[{kind:'decision',text:'主题使用蓝色。',evidenceIds:[evidenceId(prompt,input)]}]})
+    : '{"reviews":[{"candidateId":"wrong","verdict":"supported"}]}'
+  await assert.rejects(f.service.parse({...task,reanalyze:true},'ai'),/复核/)
+  assert.equal(calls,2)
+  assert.deepEqual(f.service.review(task).claims,[])
+  assert.equal(f.publications.length,0)
+})
+
 test('the model cannot publish unsupported claims or use fabricated evidence IDs', async (t) => {
   const f = fixture(t)
   f.material.set('a', [
@@ -316,7 +491,7 @@ test('append sends new events plus relevant history and preserves unrelated publ
     ]
   }))
   await f.service.parse(f.task('a'), 'ai')
-  assert.equal(f.prompts.length, 1)
+  assert.equal(f.prompts.length, 2)
   assert.match(f.prompts[0], /将条数上限设为 200/)
   assert.doesNotMatch(f.prompts[0], /无需重复发送的中间响应/)
   const correction = f.service.review(f.task('a')).claims.find((claim) => !claim.blockedReason)

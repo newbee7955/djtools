@@ -45,23 +45,23 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.6.3",
+    "version": "1.6.6",
     "publisher": "doujiao-official",
     "name": "知识库",
     "description": "AI 个人知识库，支持 AI 会话增量导入与审核、多入口自动归类收录、本地向量与中文全文混合检索、搜索总结、多轮问答、时间线、源文件和 Confluence/Jira 增量同步。",
     "icon": "📚",
-    "changelog": "修复切换本地大模型（Qwen3-Embedding-0.6B / bge-m3）后触发重建时的并发释放异常、旧维度向量残留显示及 Worker 重建 RPC 超时问题；优化 Qwen3 单条推理吞吐与事件循环让出。",
+    "changelog": "修复引用超过 96 KB 的设计文档导致会话解析失败的问题。长文档脱敏后分段提炼并复核，超出数量、大小或模型输入总长度时整份跳过并提示。修复表结构中的服务名被误判为认证信息的问题。",
     "permissions": [
       {
         "capability": "knowledge.base"
       }
     ],
     "engines": {
-      "doujiao": ">=1.6.5",
+      "doujiao": ">=1.6.9",
       "pluginApi": "^1.0.0"
     },
-    "size": 109114,
-    "sha256": "ead1810de429f8381a0bd4ac79efb888397f3f4a9b538e607d366942ebddd53d"
+    "size": 109864,
+    "sha256": "7f3553092149f1f0fef65fa4193683e20e4abe281268af6cd2173b0cce6599dd"
   },
   {
     "id": "lan-transfer",
@@ -246,12 +246,12 @@
   },
   {
     "id": "video-analyzer",
-    "version": "1.4.8",
+    "version": "1.4.9",
     "publisher": "doujiao-official",
     "name": "AI 视频分析",
     "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
     "icon": "🎞️",
-    "changelog": "拼图烧录 #序号 与源视频时间码并自适应横竖屏不拉伸；长视频全片场景抽帧与真实场景分；增量 MMR 与超预算跳过打分、8 路并发读帧、Worker 异常兜底；转写自动压缩与发送前 token 预估、流式渲染节流、Whisper 中文简体引导与批量自动确认。",
+    "changelog": "新增大模型思考过程实时折叠展示与等待计时；支持分析报告生成后多轮追问（默认仅发文字上下文，可按需勾选附带分镜拼图，自动保存 qa.md 并支持收录知识库）；首轮分析与追问均支持「停止生成」即时中断底层流式请求。",
     "permissions": [
       {
         "capability": "media.convert"
@@ -319,8 +319,8 @@
       "doujiao": ">=1.6.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 1721066,
-    "sha256": "5829df9c5748621d9a3755f1057c82ad14b090d981c7571c0a7515f27d9c5759"
+    "size": 1726967,
+    "sha256": "34dbd3f065cb11ab86d4992a0a57ed4d9b81f7518deacc6c82e3d36b8927af2e"
   },
   {
     "id": "video-downloader",

@@ -10,6 +10,7 @@ export interface AgentSourceRow {
   id: string
   instance: string
   title: string
+  titleSource?: 'title' | 'preview' | 'prompt' | 'fallback'
   project?: string
   projectPaths?: string[]
   parentId?: string
@@ -24,7 +25,7 @@ export interface AgentSourceRow {
 
 export interface AgentEvent {
   id: string
-  role: 'user' | 'assistant' | 'tool'
+  role: 'user' | 'assistant' | 'tool' | 'document'
   text: string
   at?: string
   status?: 'ok' | 'failed' | 'unknown'

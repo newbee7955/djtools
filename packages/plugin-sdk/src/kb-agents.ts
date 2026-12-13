@@ -1,9 +1,12 @@
 export type KbAgentKind = 'codex' | 'chatgpt' | 'zcode' | 'antigravity' | 'claude-code'
 export type KbAgentState = 'new' | 'updated' | 'failed' | 'review' | 'done' | 'ignored' | 'unavailable'
 export interface KbAgentRef { key: string; revision: number }
+export interface KbAgentParseRef extends KbAgentRef { reanalyze?: true; includeDesignDocs?: true }
 export interface KbAgentTask extends KbAgentRef {
   kind: KbAgentKind
   title: string
+  /** Antigravity's native UUID, for local display and lookup only. */
+  conversationId?: string
   project?: string
   /** Local workspace labels for the task picker only. */
   projectPath?: string
@@ -16,10 +19,11 @@ export interface KbAgentTask extends KbAgentRef {
   reason?: string
   publishedCount?: number
 }
-export interface KbAgentEvidence { id: string; role: 'user' | 'assistant' | 'tool'; text: string; at?: string }
+export interface KbAgentEvidence { id: string; role: 'user' | 'assistant' | 'tool' | 'document'; text: string; at?: string }
 export interface KbAgentClaim {
   id: string
-  kind: 'decision' | 'fact' | 'unverified'
+  kind: 'decision' | 'fact' | 'proposal' | 'unverified'
+  modelReviewed?: boolean
   text: string
   at?: string
   evidence: KbAgentEvidence[]
@@ -49,7 +53,7 @@ export interface KbAgentApi {
   scan(): Promise<KbAgentSnapshot>
   settings(input: KbAgentSettings): Promise<KbAgentSnapshot>
   chooseRoot(kind: KbAgentKind, mode: 'file' | 'directory' | 'reset'): Promise<KbAgentSnapshot>
-  parse(refs: KbAgentRef[], mode: KbAgentMode, modelToken?: string): Promise<KbAgentSnapshot>
+  parse(refs: KbAgentParseRef[], mode: KbAgentMode, modelToken?: string): Promise<KbAgentSnapshot>
   review(ref: KbAgentRef): Promise<KbAgentReview>
   publish(items: KbAgentPublish[], privacy: 'private' | 'normal'): Promise<KbAgentSnapshot>
   ignore(refs: KbAgentRef[], mode: KbAgentIgnore): Promise<KbAgentSnapshot>
@@ -61,7 +65,7 @@ export interface KbAgentSource {
   key: string
   revision: number
   claimId: string
-  claimKind: 'decision' | 'fact'
+  claimKind: 'decision' | 'fact' | 'proposal'
   startedAt?: string
   lastActivityAt?: string
   occurredAt?: string

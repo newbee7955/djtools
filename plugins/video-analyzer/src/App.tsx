@@ -15,10 +15,15 @@ import {
   formatClock,
   buildMessages,
   buildUserPromptText,
+  buildFollowUpMessages,
+  estimateFollowUpTokens,
+  formatFollowUpMarkdown,
   compactTranscript,
   estimatePromptTokens,
-  DEFAULT_SYSTEM_PROMPT
+  DEFAULT_SYSTEM_PROMPT,
+  type FollowUpTurn
 } from './lib/prompt'
+import ThinkingPanel from './components/ThinkingPanel'
 import { buildSheets, computeSheetLayout, defaultPerSheet, sampleEvenly } from './lib/sheets'
 import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -70,6 +75,50 @@ interface PendingAnalysis {
   selectedFrames: { file: string; label: string }[]
   sheetRelPaths: string[]
   sheetPreviews: string[]
+}
+
+interface AnalysisSession {
+  key: string
+  relDir: string
+  title: string
+  systemPrompt: string
+  userPromptText: string
+  sheets: string[]
+  report: string
+  reportReasoning: string
+  reportDurationMs?: number
+  reportReasoningMs?: number
+  reportStopped?: boolean
+  turns: FollowUpTurn[]
+  qaPath?: string
+  updatedAt: number
+}
+
+interface ActiveAiStream {
+  requestId: string
+  itemKey: string
+  target: 'report' | 'followup'
+  turnId?: string
+  phase: 'waiting' | 'thinking' | 'answering'
+  startedAt: number
+  firstReasoningAt?: number
+  firstContentAt?: number
+  reasoningChars: number
+  contentChars: number
+  stopping: boolean
+}
+
+const MAX_CACHED_SHEETS_SESSIONS = 5
+
+function renderMarkdownHtml(markdown: string): string {
+  if (!markdown) return ''
+  try {
+    const marked = new Marked({ breaks: true })
+    const raw = marked.parse(markdown) as string
+    return DOMPurify.sanitize(raw)
+  } catch {
+    return ''
+  }
 }
 
 const QUALITY_FOR_ANALYSIS = 32 // 480P，抽帧 960px 足够，体积约为高清 1/3
@@ -161,13 +210,19 @@ export default function App(): JSX.Element {
   const [frameBudget, setFrameBudget] = useState<FrameBudget>(() => loadFrameBudget())
   const [engine, setEngine] = useState<{ binaryInstalled: boolean; models: any[]; busy: boolean; blocked?: boolean; binaryDir?: string; baseDir?: string; avThirdParty?: string; missingRuntime?: string[] } | null>(null)
   const [transcribeReady, setTranscribeReady] = useState(false)
-  const [report, setReport] = useState('')
+  const [sessions, setSessions] = useState<Record<string, AnalysisSession>>({})
+  const sessionsRef = useRef<Record<string, AnalysisSession>>({})
   const [pending, setPending] = useState<PendingAnalysis | null>(null)
   const [systemDraft, setSystemDraft] = useState('')
   const [userDraft, setUserDraft] = useState('')
   const analysisGateRef = useRef<{ resolve: (approved: boolean) => void } | null>(null)
   const approvedPromptsRef = useRef<{ system: string; user: string } | null>(null)
-  const [streaming, setStreaming] = useState(false)
+  const [activeStream, setActiveStream] = useState<ActiveAiStream | null>(null)
+  const activeStreamRef = useRef<ActiveAiStream | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, string>>({})
+  const [followUpWithSheets, setFollowUpWithSheets] = useState(false)
+  const [copiedTurnId, setCopiedTurnId] = useState('')
   const [aiGuide, setAiGuide] = useState(false)
   const [visionState, setVisionState] = useState<{ ocr: boolean; embedding: boolean } | null>(null)
   const [dragOver, setDragOver] = useState(false)
@@ -175,15 +230,58 @@ export default function App(): JSX.Element {
   const autoApproveRestRef = useRef(false)
   const parsedDouyinRef = useRef<{ link: string; result: Awaited<ReturnType<typeof parseDouyin>> } | null>(null)
   const itemSeqRef = useRef(0)
-  const requestRef = useRef('')
   const itemsRef = useRef<WorkItem[]>([])
-  const reportRef = useRef('')
   const activeItemKeyRef = useRef('')
   const stageRef = useRef('处理中')
+  const canceledRequestsRef = useRef<Set<string>>(new Set())
+  const batchStoppedRef = useRef(false)
 
   useEffect(() => {
     itemsRef.current = items
   }, [items])
+
+  useEffect(() => {
+    if (!activeStream) return
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [activeStream?.requestId])
+
+  const setActiveStreamState = useCallback(
+    (next: ActiveAiStream | null | ((prev: ActiveAiStream | null) => ActiveAiStream | null)) => {
+      const resolved = typeof next === 'function' ? next(activeStreamRef.current) : next
+      activeStreamRef.current = resolved
+      setActiveStream(resolved)
+    },
+    []
+  )
+
+  const updateSession = useCallback(
+    (key: string, updater: (prev: AnalysisSession | undefined) => AnalysisSession | undefined) => {
+      const current = sessionsRef.current
+      const updated = updater(current[key])
+      const next: Record<string, AnalysisSession> = { ...current }
+      if (updated === undefined) {
+        delete next[key]
+      } else {
+        next[key] = updated
+        // 仅保留最近 5 个已分析视频的拼图缓存，防止批量分析时内存持续增长
+        if (updated.sheets.length > 0) {
+          const withSheets = Object.values(next)
+            .filter((entry) => entry.sheets.length > 0)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+          for (const stale of withSheets.slice(MAX_CACHED_SHEETS_SESSIONS)) {
+            if (stale.key !== key) {
+              next[stale.key] = { ...stale, sheets: [] }
+            }
+          }
+        }
+      }
+      sessionsRef.current = next
+      setSessions(next)
+    },
+    []
+  )
 
   // 订阅宿主的媒体进度（下载/取帧/转写/模型下载），否则长任务看起来像卡死
   useEffect(() => {
@@ -198,23 +296,28 @@ export default function App(): JSX.Element {
     return () => unsubscribe?.()
   }, [sdk])
 
+  const active = items.find((item) => item.key === activeKey) ?? items[0]
+  const activeSession = active ? sessions[active.key] : undefined
+  const isAnyStreaming = activeStream !== null
+  const isInitialStreaming = Boolean(
+    activeStream && activeStream.target === 'report' && activeStream.itemKey === active?.key
+  )
+  const isFollowUpStreaming = Boolean(
+    activeStream && activeStream.target === 'followup' && activeStream.itemKey === active?.key
+  )
+  const activeReportText = activeSession?.report ?? ''
+
   const [reportMode, setReportMode] = useState<'preview' | 'raw'>('preview')
   const reportPreviewRef = useRef<HTMLDivElement | null>(null)
   const sanitizedReportHtml = useMemo(() => {
     // 流式阶段只渲染纯文本原文，避免每个 token 都触发全文 marked + DOMPurify 解析
-    if (!report || streaming || reportMode !== 'preview') return ''
-    try {
-      const marked = new Marked({ breaks: true })
-      const raw = marked.parse(report) as string
-      return DOMPurify.sanitize(raw)
-    } catch {
-      return ''
-    }
-  }, [report, streaming, reportMode])
+    if (!activeReportText || isInitialStreaming || reportMode !== 'preview') return ''
+    return renderMarkdownHtml(activeReportText)
+  }, [activeReportText, isInitialStreaming, reportMode])
 
   // 报告流式结束且处于预览模式时，把 mermaid 代码块渲染为 SVG 图（失败保留源码）
   useEffect(() => {
-    if (streaming || reportMode !== 'preview' || !report) return
+    if (isInitialStreaming || reportMode !== 'preview' || !activeReportText) return
     let cancelled = false
     void (async () => {
       const root = reportPreviewRef.current
@@ -241,9 +344,7 @@ export default function App(): JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [report, streaming, reportMode])
-
-  const active = items.find((item) => item.key === activeKey) ?? items[0]
+  }, [activeReportText, isInitialStreaming, reportMode, active?.key])
 
   const patch = useCallback((key: string, update: Partial<WorkItem>) => {
     setItems((prev) => prev.map((item) => (item.key === key ? { ...item, ...update } : item)))
@@ -678,10 +779,193 @@ export default function App(): JSX.Element {
     })
   }
 
+  const runChatAttempt = async (
+    requestId: string,
+    itemKey: string,
+    target: 'report' | 'followup',
+    turnId: string | undefined,
+    sendFn: (resetBuffers: () => void) => Promise<void>,
+    onUpdate: (
+      content: string,
+      reasoning: string,
+      meta: {
+        phase: ActiveAiStream['phase']
+        startedAt: number
+        firstReasoningAt?: number
+        firstContentAt?: number
+      }
+    ) => void
+  ): Promise<{
+    content: string
+    reasoning: string
+    canceled: boolean
+    legacyDetached: boolean
+    durationMs: number
+    reasoningMs?: number
+  }> => {
+    let contentAcc = ''
+    let reasoningAcc = ''
+    const startedAt = Date.now()
+    let firstReasoningAt: number | undefined
+    let firstContentAt: number | undefined
+    let phase: ActiveAiStream['phase'] = 'waiting'
+    let flushTimer = 0
+
+    const flush = () => {
+      flushTimer = 0
+      onUpdate(contentAcc, reasoningAcc, { phase, startedAt, firstReasoningAt, firstContentAt })
+    }
+    const scheduleFlush = () => {
+      if (!flushTimer) {
+        flushTimer = window.setTimeout(flush, 70)
+      }
+    }
+    const syncStreamMeta = () => {
+      setActiveStreamState((prev) => {
+        if (!prev || prev.requestId !== requestId) return prev
+        return {
+          ...prev,
+          phase,
+          firstReasoningAt,
+          firstContentAt,
+          reasoningChars: reasoningAcc.length,
+          contentChars: contentAcc.length
+        }
+      })
+    }
+
+    setActiveStreamState({
+      requestId,
+      itemKey,
+      target,
+      turnId,
+      phase: 'waiting',
+      startedAt,
+      reasoningChars: 0,
+      contentChars: 0,
+      stopping: false
+    })
+
+    const unsubscribe = sdk.ai?.onAiProgress?.((event) => {
+      if (event.requestId !== requestId) return
+      if (canceledRequestsRef.current.has(requestId)) return
+      if (event.kind === 'reasoning' && event.delta) {
+        if (!firstReasoningAt) firstReasoningAt = Date.now()
+        if (phase === 'waiting') phase = 'thinking'
+        reasoningAcc += event.delta
+        syncStreamMeta()
+        scheduleFlush()
+      } else if (event.kind === 'delta' && event.delta) {
+        if (!firstContentAt) firstContentAt = Date.now()
+        phase = 'answering'
+        contentAcc += event.delta
+        syncStreamMeta()
+        scheduleFlush()
+      }
+    })
+
+    const resetBuffers = () => {
+      contentAcc = ''
+      reasoningAcc = ''
+      firstReasoningAt = undefined
+      firstContentAt = undefined
+      phase = 'waiting'
+      if (flushTimer) {
+        window.clearTimeout(flushTimer)
+        flushTimer = 0
+      }
+      syncStreamMeta()
+      flush()
+    }
+
+    let canceled = false
+    let legacyDetached = false
+    try {
+      await sendFn(resetBuffers)
+      if (canceledRequestsRef.current.has(requestId)) {
+        canceled = true
+        legacyDetached = typeof sdk.ai?.cancelChat !== 'function'
+      }
+    } catch (err) {
+      if (canceledRequestsRef.current.has(requestId) || /请求已取消/.test((err as Error).message)) {
+        canceled = true
+        legacyDetached = typeof sdk.ai?.cancelChat !== 'function' && canceledRequestsRef.current.has(requestId)
+      } else {
+        throw err
+      }
+    } finally {
+      if (flushTimer) window.clearTimeout(flushTimer)
+      unsubscribe?.()
+      if (!legacyDetached) {
+        flush()
+      }
+      if (activeStreamRef.current?.requestId === requestId) {
+        setActiveStreamState(null)
+      }
+      canceledRequestsRef.current.delete(requestId)
+    }
+
+    const endMs = Date.now()
+    return {
+      content: contentAcc,
+      reasoning: reasoningAcc,
+      canceled,
+      legacyDetached,
+      durationMs: endMs - startedAt,
+      reasoningMs: firstReasoningAt ? (firstContentAt ?? endMs) - firstReasoningAt : undefined
+    }
+  }
+
+  const stopGeneration = async (): Promise<void> => {
+    const stream = activeStreamRef.current
+    if (!stream) return
+    canceledRequestsRef.current.add(stream.requestId)
+    if (stream.target === 'report') {
+      batchStoppedRef.current = true
+    }
+    setActiveStreamState({ ...stream, stopping: true })
+    if (typeof sdk.ai?.cancelChat === 'function') {
+      try {
+        await sdk.ai.cancelChat(stream.requestId)
+      } catch {
+        // Ignore cancel IPC error; stream completion/rejection will still settle
+      }
+      return
+    }
+    // 兼容旧宿主（无 cancelChat IPC）：立即从前端脱钩，停止展示并保存已收到内容
+    const session = sessionsRef.current[stream.itemKey]
+    if (stream.target === 'report' && session) {
+      const hasContent = session.report.trim().length > 0
+      updateSession(stream.itemKey, (prev) =>
+        prev ? { ...prev, reportStopped: true, updatedAt: Date.now() } : prev
+      )
+      if (hasContent) {
+        await sdk.workspace?.writeFile?.(`${session.relDir}/report.md`, session.report).catch(() => {})
+        patch(stream.itemKey, {
+          status: 'done',
+          detail: '已停止生成（已保留部分报告）',
+          progress: 100,
+          reportPath: `${session.relDir}/report.md`
+        })
+      } else {
+        patch(stream.itemKey, { status: 'ready', detail: '已停止 AI 分析', progress: 0 })
+      }
+    } else if (stream.target === 'followup' && stream.turnId && session) {
+      updateSession(stream.itemKey, (prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          turns: prev.turns.map((t) => (t.id === stream.turnId ? { ...t, stopped: true } : t)),
+          updatedAt: Date.now()
+        }
+      })
+    }
+    setActiveStreamState(null)
+    setNotice('已停止接收输出（更新主程序后可即时中断底层请求）')
+  }
+
   const runItem = async (item: WorkItem): Promise<void> => {
     setActiveKey(item.key)
-    setReport('')
-    reportRef.current = ''
     activeItemKeyRef.current = item.key
     stageRef.current = '准备中'
     patch(item.key, { status: 'processing', detail: '准备中', progress: 0, error: undefined })
@@ -944,57 +1228,121 @@ export default function App(): JSX.Element {
       }
       const messages = buildMessages(prompts.system, prompts.user, sheets)
 
+      updateSession(item.key, () => ({
+        key: item.key,
+        relDir,
+        title: item.title,
+        systemPrompt: prompts.system,
+        userPromptText: prompts.user,
+        sheets,
+        report: '',
+        reportReasoning: '',
+        turns: [],
+        updatedAt: Date.now()
+      }))
+
       patch(item.key, { detail: 'AI 分析中', progress: 0, selectedCount: framesForAi.length, candidateCount: frames.frames.length })
-      setStreaming(true)
       const requestId = `va-${Date.now()}`
-      requestRef.current = requestId
-      let flushTimer = 0
-      const flushReport = () => {
-        flushTimer = 0
-        setReport(reportRef.current)
-      }
-      const unsubscribe = sdk.ai?.onAiProgress?.((event) => {
-        if (event.requestId !== requestId) return
-        if (event.kind === 'delta' && event.delta) {
-          reportRef.current += event.delta
-          if (!flushTimer) {
-            flushTimer = window.setTimeout(flushReport, 80)
-          }
-        }
-      })
+      let streamResult: Awaited<ReturnType<typeof runChatAttempt>>
       try {
-        try {
-          await sdk.ai!.chatStream!({ requestId, messages })
-        } catch (err) {
-          // 兼容旧宿主：1.6.1 及以前单条消息最多 12 个片段，16 张拼图（33 个片段）会被直接拒绝。
-          // 自动退回 5 张均匀抽稀的拼图重试，避免用户必须升级宿主才能生成报告。
-          if (sheets.length > 5 && /AI 消息内容无效/.test((err as Error).message)) {
-            const retrySheets = sampleEvenly(sheets, 5)
-            const retryUser = prompts.user.replace(
-              /分镜拼图数量：\d+ 张/,
-              `分镜拼图数量：${retrySheets.length} 张`
+        streamResult = await runChatAttempt(
+          requestId,
+          item.key,
+          'report',
+          undefined,
+          async (resetBuffers) => {
+            try {
+              await sdk.ai!.chatStream!({ requestId, messages })
+            } catch (err) {
+              if (canceledRequestsRef.current.has(requestId) || /请求已取消/.test((err as Error).message)) {
+                throw err
+              }
+              // 兼容旧宿主：1.6.1 及以前单条消息最多 12 个片段，16 张拼图（33 个片段）会被直接拒绝。
+              // 自动退回 5 张均匀抽稀的拼图重试，避免用户必须升级宿主才能生成报告。
+              if (sheets.length > 5 && /AI 消息内容无效/.test((err as Error).message)) {
+                const retrySheets = sampleEvenly(sheets, 5)
+                const retryUser = prompts.user.replace(
+                  /分镜拼图数量：\d+ 张/,
+                  `分镜拼图数量：${retrySheets.length} 张`
+                )
+                resetBuffers()
+                patch(item.key, { detail: `宿主限制，改用 ${retrySheets.length} 张拼图重试` })
+                await sdk.ai!.chatStream!({
+                  requestId,
+                  messages: buildMessages(prompts.system, retryUser, retrySheets)
+                })
+              } else {
+                throw err
+              }
+            }
+          },
+          (content, reasoning) => {
+            updateSession(item.key, (prev) =>
+              prev ? { ...prev, report: content, reportReasoning: reasoning, updatedAt: Date.now() } : prev
             )
-            reportRef.current = ''
-            setReport('')
-            patch(item.key, { detail: `宿主限制，改用 ${retrySheets.length} 张拼图重试` })
-            await sdk.ai!.chatStream!({
-              requestId,
-              messages: buildMessages(prompts.system, retryUser, retrySheets)
-            })
-          } else {
-            throw err
           }
-        }
+        )
       } catch (err) {
         if (/配置|视觉模型|AI 服务|大模型/.test((err as Error).message)) setAiGuide(true)
         throw err
-      } finally {
-        if (flushTimer) window.clearTimeout(flushTimer)
-        unsubscribe?.()
-        setReport(reportRef.current)
-        setStreaming(false)
       }
-      const finalReport = reportRef.current || '（模型未返回内容）'
+
+      if (streamResult.legacyDetached) {
+        return
+      }
+
+      if (streamResult.canceled) {
+        batchStoppedRef.current = true
+        const partial = streamResult.content
+        updateSession(item.key, (prev) =>
+          prev
+            ? {
+                ...prev,
+                report: partial,
+                reportReasoning: streamResult.reasoning,
+                reportDurationMs: streamResult.durationMs,
+                reportReasoningMs: streamResult.reasoningMs,
+                reportStopped: true,
+                updatedAt: Date.now()
+              }
+            : prev
+        )
+        if (partial.trim().length > 0) {
+          await sdk.workspace!.writeFile(`${relDir}/report.md`, partial)
+          patch(item.key, {
+            status: 'done',
+            detail: '已停止生成（已保留部分报告）',
+            progress: 100,
+            reportPath: `${relDir}/report.md`,
+            transcriptPath: transcriptPath ? transcriptRelPath : undefined
+          })
+          setNotice(`「${item.title}」已停止生成，已保存部分报告`)
+        } else {
+          patch(item.key, {
+            status: 'ready',
+            detail: '已停止 AI 分析',
+            progress: 0,
+            transcriptPath: transcriptPath ? transcriptRelPath : undefined
+          })
+          setNotice(`「${item.title}」已停止 AI 分析`)
+        }
+        return
+      }
+
+      const finalReport = streamResult.content || '（模型未返回内容）'
+      updateSession(item.key, (prev) =>
+        prev
+          ? {
+              ...prev,
+              report: finalReport,
+              reportReasoning: streamResult.reasoning,
+              reportDurationMs: streamResult.durationMs,
+              reportReasoningMs: streamResult.reasoningMs,
+              reportStopped: false,
+              updatedAt: Date.now()
+            }
+          : prev
+      )
 
       await sdk.workspace!.writeFile(`${relDir}/report.md`, finalReport)
       patch(item.key, {
@@ -1018,14 +1366,18 @@ export default function App(): JSX.Element {
     if (queue.length === 0) return
     setBusy(true)
     setError('')
+    batchStoppedRef.current = false
     autoApproveRestRef.current = false
     setAutoApproveRest(false)
     try {
       for (const item of queue) {
+        if (batchStoppedRef.current) break
         const current = itemsRef.current.find((entry) => entry.key === item.key) ?? item
         await runItem(current)
+        if (batchStoppedRef.current) break
       }
     } finally {
+      batchStoppedRef.current = false
       autoApproveRestRef.current = false
       setAutoApproveRest(false)
       setBusy(false)
@@ -1033,7 +1385,7 @@ export default function App(): JSX.Element {
   }
 
   const runAll = async (): Promise<void> => {
-    if (busy) return
+    if (busy || isAnyStreaming) return
     const queue = itemsRef.current.filter(
       (item) => item.status === 'ready' || item.status === 'pending' || item.status === 'failed'
     )
@@ -1117,12 +1469,199 @@ export default function App(): JSX.Element {
 
   const removeItem = (key: string): void => {
     if (pending?.key === key) analysisGateRef.current?.resolve(false)
+    if (activeStreamRef.current?.itemKey === key) {
+      void stopGeneration()
+    }
+    updateSession(key, () => undefined)
+    setFollowUpDrafts((prev) => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
     setItems((prev) => prev.filter((entry) => entry.key !== key))
     setActiveKey((prev) => (prev === key ? '' : prev))
   }
 
   const clearFinished = (): void => {
+    const removableKeys = new Set(
+      itemsRef.current
+        .filter((entry) => entry.status === 'done' || entry.status === 'failed')
+        .map((entry) => entry.key)
+    )
+    for (const key of removableKeys) {
+      updateSession(key, () => undefined)
+    }
     setItems((prev) => prev.filter((entry) => entry.status !== 'done' && entry.status !== 'failed'))
+  }
+
+  const followUpDraft = active ? (followUpDrafts[active.key] ?? '') : ''
+  const setFollowUpDraft = (value: string) => {
+    if (!active) return
+    const key = active.key
+    setFollowUpDrafts((prev) => ({ ...prev, [key]: value }))
+  }
+
+  const followUpEstimatedTokens = useMemo(() => {
+    if (!activeSession) return 0
+    return estimateFollowUpTokens({
+      userPromptText: activeSession.userPromptText,
+      report: activeSession.report,
+      sheets: activeSession.sheets,
+      history: activeSession.turns,
+      question: followUpDraft,
+      includeSheets: followUpWithSheets
+    })
+  }, [activeSession, followUpDraft, followUpWithSheets])
+
+  const sendFollowUp = async (): Promise<void> => {
+    if (!activeSession || busy || isAnyStreaming) return
+    const question = followUpDraft.trim()
+    if (!question) return
+    const withSheets = followUpWithSheets && activeSession.sheets.length > 0
+    const sessionKey = activeSession.key
+    const turnId = `qa-${Date.now()}`
+    const priorHistory = activeSession.turns.map((t) => ({ question: t.question, answer: t.answer }))
+    const initialTurn: FollowUpTurn = {
+      id: turnId,
+      question,
+      answer: '',
+      reasoning: '',
+      withSheets,
+      createdAt: Date.now()
+    }
+
+    setError('')
+    setFollowUpDraft('')
+    updateSession(sessionKey, (prev) =>
+      prev ? { ...prev, turns: [...prev.turns, initialTurn], updatedAt: Date.now() } : prev
+    )
+
+    const patchTurn = (update: Partial<FollowUpTurn>) => {
+      updateSession(sessionKey, (prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          turns: prev.turns.map((t) => (t.id === turnId ? { ...t, ...update } : t)),
+          updatedAt: Date.now()
+        }
+      })
+    }
+
+    const requestId = `va-qa-${Date.now()}`
+    try {
+      const buildArgs = (sheetsArg: readonly string[], maxHistoryTurns?: number) =>
+        buildFollowUpMessages({
+          userPromptText: activeSession.userPromptText,
+          report: activeSession.report,
+          sheets: sheetsArg,
+          history: priorHistory,
+          question,
+          includeSheets: withSheets,
+          maxHistoryTurns
+        })
+
+      const result = await runChatAttempt(
+        requestId,
+        sessionKey,
+        'followup',
+        turnId,
+        async (resetBuffers) => {
+          const primaryMessages = buildArgs(activeSession.sheets)
+          try {
+            await sdk.ai!.chatStream!({ requestId, messages: primaryMessages })
+          } catch (err) {
+            if (canceledRequestsRef.current.has(requestId) || /请求已取消/.test((err as Error).message)) {
+              throw err
+            }
+            const msg = (err as Error).message || ''
+            if (/AI 消息列表无效/.test(msg) && priorHistory.length > 6) {
+              resetBuffers()
+              await sdk.ai!.chatStream!({ requestId, messages: buildArgs(activeSession.sheets, 6) })
+            } else if (withSheets && activeSession.sheets.length > 5 && /AI 消息内容无效/.test(msg)) {
+              resetBuffers()
+              const retrySheets = sampleEvenly(activeSession.sheets, 5)
+              await sdk.ai!.chatStream!({ requestId, messages: buildArgs(retrySheets, 6) })
+            } else {
+              throw err
+            }
+          }
+        },
+        (content, reasoning) => {
+          patchTurn({ answer: content, reasoning })
+        }
+      )
+
+      if (result.legacyDetached) return
+
+      if (result.canceled) {
+        patchTurn({
+          answer: result.content,
+          reasoning: result.reasoning,
+          durationMs: result.durationMs,
+          reasoningMs: result.reasoningMs,
+          stopped: true
+        })
+        setNotice('已停止追问生成')
+      } else {
+        patchTurn({
+          answer: result.content || '（模型未返回内容）',
+          reasoning: result.reasoning,
+          durationMs: result.durationMs,
+          reasoningMs: result.reasoningMs
+        })
+      }
+
+      const latestSession = sessionsRef.current[sessionKey]
+      if (latestSession) {
+        const answered = latestSession.turns.filter((t) => t.answer.trim().length > 0)
+        if (answered.length > 0) {
+          const qaRelPath = `${latestSession.relDir}/qa.md`
+          const md = formatFollowUpMarkdown(latestSession.title, latestSession.turns)
+          await sdk.workspace?.writeFile?.(qaRelPath, md)
+          updateSession(sessionKey, (prev) =>
+            prev ? { ...prev, qaPath: qaRelPath, updatedAt: Date.now() } : prev
+          )
+        }
+      }
+    } catch (err) {
+      const msg = (err as Error).message || '追问失败'
+      if (/配置|视觉模型|AI 服务|大模型/.test(msg)) setAiGuide(true)
+      patchTurn({ error: msg })
+      setError(msg)
+    }
+  }
+
+  const clearFollowUps = async (session: AnalysisSession): Promise<void> => {
+    if (isFollowUpStreaming) return
+    updateSession(session.key, (prev) =>
+      prev ? { ...prev, turns: [], qaPath: undefined, updatedAt: Date.now() } : prev
+    )
+    setNotice('已清空当前视频的追问记录')
+  }
+
+  const ingestFollowUp = async (session: AnalysisSession): Promise<void> => {
+    const md = formatFollowUpMarkdown(session.title, session.turns)
+    if (!session.turns.some((t) => t.answer.trim().length > 0)) return
+    try {
+      await sdk.kb?.ingestText({ text: md, sourceName: `视频追问：${session.title}` })
+      setNotice('已将追问记录收录到知识库')
+    } catch (err) {
+      setError((err as Error).message || '收录追问失败')
+    }
+  }
+
+  const copyTurnAnswer = async (turn: FollowUpTurn): Promise<void> => {
+    if (!turn.answer) return
+    try {
+      await navigator.clipboard.writeText(turn.answer)
+      setCopiedTurnId(turn.id)
+      window.setTimeout(() => {
+        setCopiedTurnId((cur) => (cur === turn.id ? '' : cur))
+      }, 2000)
+    } catch {
+      setError('无法写入剪贴板，请手动复制')
+    }
   }
 
   return (
@@ -1306,7 +1845,7 @@ export default function App(): JSX.Element {
           </div>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || isAnyStreaming}
             onClick={() => void enqueueParsed()}
             className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs disabled:opacity-50"
           >
@@ -1447,7 +1986,7 @@ export default function App(): JSX.Element {
             )}
             <button
               type="button"
-              disabled={busy || items.length === 0}
+              disabled={busy || isAnyStreaming || items.length === 0}
               onClick={() => void runAll()}
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs disabled:opacity-50"
             >
@@ -1455,7 +1994,7 @@ export default function App(): JSX.Element {
             </button>
             <button
               type="button"
-              disabled={busy || !items.some((entry) => entry.status === 'done' || entry.status === 'failed')}
+              disabled={busy || isAnyStreaming || !items.some((entry) => entry.status === 'done' || entry.status === 'failed')}
               onClick={clearFinished}
               className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 text-xs disabled:opacity-50 hover:text-rose-300"
             >
@@ -1492,7 +2031,7 @@ export default function App(): JSX.Element {
                     >
                       {item.detail}
                     </span>
-                    {item.status !== 'downloading' && item.status !== 'processing' && (
+                    {item.status !== 'downloading' && item.status !== 'processing' && activeStream?.itemKey !== item.key && (
                       <button
                         type="button"
                         title="从队列删除（不删除磁盘上的下载/分析文件）"
@@ -1681,43 +2220,298 @@ export default function App(): JSX.Element {
         </section>
       )}
 
-      {(report || streaming) && (
-        <section className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold text-slate-300">分析报告</div>
+      {active && (activeSession?.report || activeSession?.reportReasoning || isInitialStreaming) && (() => {
+        const reportElapsedSec = isInitialStreaming && activeStream
+          ? Math.max(0, Math.floor((nowMs - activeStream.startedAt) / 1000))
+          : 0
+        const reportThinkingMs = isInitialStreaming && activeStream
+          ? activeStream.firstContentAt
+            ? activeStream.firstContentAt - (activeStream.firstReasoningAt ?? activeStream.startedAt)
+            : activeStream.firstReasoningAt
+              ? Math.max(0, nowMs - activeStream.firstReasoningAt)
+              : 0
+          : activeSession?.reportReasoningMs
+        const reportPhaseLabel =
+          isInitialStreaming && activeStream
+            ? activeStream.stopping
+              ? '正在停止…'
+              : activeStream.phase === 'waiting'
+                ? `等待模型响应 · ${reportElapsedSec}s`
+                : activeStream.phase === 'thinking'
+                  ? `模型思考中 · ${reportElapsedSec}s`
+                  : `生成报告中 · ${reportElapsedSec}s`
+            : ''
+        const waitingPlaceholder =
+          isInitialStreaming && activeStream?.phase === 'waiting'
+            ? `已发送请求（含 ${activeSession?.sheets.length ?? 0} 张拼图），等待模型响应… ${reportElapsedSec}s`
+            : isInitialStreaming && activeStream?.phase === 'thinking'
+              ? '模型正在思考中，正文将在思考结束后输出…'
+              : '（等待模型输出）'
+
+        return (
+          <section className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="text-xs font-semibold text-slate-300">分析报告 · {active.title}</div>
+                {!isInitialStreaming && activeSession?.reportStopped && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    已停止生成
+                  </span>
+                )}
+                {!isInitialStreaming && typeof activeSession?.reportDurationMs === 'number' && activeSession.reportDurationMs > 0 && (
+                  <span className="text-[11px] text-slate-500">
+                    耗时 {Math.max(1, Math.round(activeSession.reportDurationMs / 1000))}s
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {isInitialStreaming && (
+                  <>
+                    <span className="text-[11px] text-emerald-400">{reportPhaseLabel}</span>
+                    <button
+                      type="button"
+                      disabled={activeStream?.stopping}
+                      onClick={() => void stopGeneration()}
+                      className="px-2.5 py-1 rounded border border-rose-500/50 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-[11px] disabled:opacity-50"
+                    >
+                      {activeStream?.stopping ? '停止中…' : '停止生成'}
+                    </button>
+                  </>
+                )}
+                <div className="flex rounded overflow-hidden border border-slate-700 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setReportMode('preview')}
+                    className={`px-2 py-0.5 ${reportMode === 'preview' ? 'bg-emerald-600 text-white' : 'text-slate-300'}`}
+                  >
+                    预览
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportMode('raw')}
+                    className={`px-2 py-0.5 ${reportMode === 'raw' ? 'bg-emerald-600 text-white' : 'text-slate-300'}`}
+                  >
+                    原文
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <ThinkingPanel
+              reasoning={activeSession?.reportReasoning ?? ''}
+              isThinking={Boolean(isInitialStreaming && activeStream?.phase === 'thinking')}
+              elapsedMs={reportThinkingMs}
+            />
+
+            {reportMode === 'preview' && !isInitialStreaming ? (
+              <div
+                ref={reportPreviewRef}
+                className="va-report max-h-[620px] overflow-auto text-slate-200 select-text"
+                dangerouslySetInnerHTML={{
+                  __html: sanitizedReportHtml || `<p class="text-slate-500 text-xs">${waitingPlaceholder}</p>`
+                }}
+              />
+            ) : (
+              <pre className="whitespace-pre-wrap text-[12px] leading-relaxed text-slate-200 font-sans max-h-[520px] overflow-auto select-text">
+                {activeReportText || waitingPlaceholder}
+              </pre>
+            )}
+          </section>
+        )
+      })()}
+
+      {active && activeSession && activeSession.report.trim().length > 0 && !isInitialStreaming && (
+        <section className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              {streaming && <span className="text-[11px] text-emerald-400">生成中…</span>}
-              <div className="flex rounded overflow-hidden border border-slate-700 text-[11px]">
+              <div className="text-xs font-semibold text-slate-300">继续追问</div>
+              {activeSession.qaPath && (
+                <span className="text-[11px] text-slate-500 font-mono">已保存 {activeSession.qaPath.split('/').pop()}</span>
+              )}
+            </div>
+            {activeSession.turns.length > 0 && (
+              <div className="flex items-center gap-2 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setReportMode('preview')}
-                  className={`px-2 py-0.5 ${reportMode === 'preview' ? 'bg-emerald-600 text-white' : 'text-slate-300'}`}
+                  disabled={isFollowUpStreaming || !activeSession.turns.some((t) => t.answer.trim().length > 0)}
+                  onClick={() => void ingestFollowUp(activeSession)}
+                  className="px-2 py-0.5 rounded border border-slate-700 text-slate-300 hover:text-emerald-300 disabled:opacity-50"
                 >
-                  预览
+                  收录追问到知识库
                 </button>
                 <button
                   type="button"
-                  onClick={() => setReportMode('raw')}
-                  className={`px-2 py-0.5 ${reportMode === 'raw' ? 'bg-emerald-600 text-white' : 'text-slate-300'}`}
+                  disabled={isFollowUpStreaming}
+                  onClick={() => void clearFollowUps(activeSession)}
+                  className="px-2 py-0.5 rounded border border-slate-700 text-slate-400 hover:text-rose-300 disabled:opacity-50"
                 >
-                  原文
+                  清空追问
                 </button>
+              </div>
+            )}
+          </div>
+
+          {activeSession.turns.length > 0 && (
+            <div className="space-y-3">
+              {activeSession.turns.map((turn, idx) => {
+                const turnStreaming = isFollowUpStreaming && activeStream?.turnId === turn.id
+                const turnElapsedSec = turnStreaming && activeStream
+                  ? Math.max(0, Math.floor((nowMs - activeStream.startedAt) / 1000))
+                  : 0
+                const turnThinkingMs = turnStreaming && activeStream
+                  ? activeStream.firstContentAt
+                    ? activeStream.firstContentAt - (activeStream.firstReasoningAt ?? activeStream.startedAt)
+                    : activeStream.firstReasoningAt
+                      ? Math.max(0, nowMs - activeStream.firstReasoningAt)
+                      : 0
+                  : turn.reasoningMs
+                const turnStatusLabel = turnStreaming && activeStream
+                  ? activeStream.stopping
+                    ? '正在停止…'
+                    : activeStream.phase === 'waiting'
+                      ? `已发送追问${turn.withSheets ? `（含 ${activeSession.sheets.length} 张拼图）` : ''}，等待模型响应… ${turnElapsedSec}s`
+                      : activeStream.phase === 'thinking'
+                        ? `模型思考中… ${turnElapsedSec}s`
+                        : `正在输出回答… ${turnElapsedSec}s`
+                  : ''
+
+                return (
+                  <div key={turn.id} className="rounded-lg border border-slate-800 bg-slate-900/50 p-3 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2 text-xs">
+                      <div className="text-slate-100 whitespace-pre-wrap leading-relaxed select-text">
+                        <span className="font-mono text-emerald-400 mr-1.5">Q{idx + 1}</span>
+                        {turn.question}
+                      </div>
+                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                        {turn.withSheets ? '附带分镜拼图' : '仅文字上下文'}
+                      </span>
+                    </div>
+
+                    <ThinkingPanel
+                      reasoning={turn.reasoning}
+                      isThinking={Boolean(turnStreaming && activeStream?.phase === 'thinking')}
+                      elapsedMs={turnThinkingMs}
+                    />
+
+                    {turnStreaming ? (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-emerald-400">{turnStatusLabel}</div>
+                        <pre className="whitespace-pre-wrap text-[12px] leading-relaxed text-slate-200 font-sans max-h-[420px] overflow-auto select-text">
+                          {turn.answer || (activeStream?.phase === 'thinking' ? '思考结束后将输出回答…' : '（等待模型输出）')}
+                        </pre>
+                      </div>
+                    ) : turn.error ? (
+                      <div className="text-xs px-3 py-2 rounded bg-rose-500/10 text-rose-300 border border-rose-500/30">
+                        {turn.error}
+                      </div>
+                    ) : turn.answer ? (
+                      <div
+                        className="va-report max-h-[460px] overflow-auto text-slate-200 select-text"
+                        dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(turn.answer) }}
+                      />
+                    ) : turn.stopped ? (
+                      <div className="text-[11px] text-slate-500">（已手动停止生成，未产生正文内容）</div>
+                    ) : null}
+
+                    {!turnStreaming && (turn.answer || turn.stopped) && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[11px] text-slate-500">
+                        <div className="flex items-center gap-2">
+                          {typeof turn.durationMs === 'number' && turn.durationMs > 0 && (
+                            <span>耗时 {Math.max(1, Math.round(turn.durationMs / 1000))}s</span>
+                          )}
+                          {turn.stopped && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              已停止生成
+                            </span>
+                          )}
+                        </div>
+                        {turn.answer && (
+                          <button
+                            type="button"
+                            onClick={() => void copyTurnAnswer(turn)}
+                            className="px-2 py-0.5 rounded border border-slate-700 text-slate-300 hover:text-emerald-300"
+                          >
+                            {copiedTurnId === turn.id ? '已复制' : '复制回答'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="space-y-2 pt-1">
+            <textarea
+              value={followUpDraft}
+              disabled={busy || isAnyStreaming}
+              onChange={(event) => setFollowUpDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void sendFollowUp()
+                }
+              }}
+              rows={2}
+              placeholder="针对本视频继续追问，例如：把第 2 节的操作步骤再展开讲讲…（Enter 发送，Shift+Enter 换行）"
+              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 text-[11px]">
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  className={`inline-flex items-center gap-1.5 select-none ${
+                    activeSession.sheets.length === 0 || isAnyStreaming
+                      ? 'text-slate-500 cursor-not-allowed'
+                      : 'text-slate-300 cursor-pointer'
+                  }`}
+                  title={
+                    activeSession.sheets.length > 0
+                      ? '默认仅发送转写文字与首版报告，速度更快；需要让模型重新查看画面细节时再勾选'
+                      : '当前会话无可用分镜拼图缓存（仅保留最近 5 个视频的拼图）'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    className="accent-emerald-500"
+                    checked={followUpWithSheets && activeSession.sheets.length > 0}
+                    disabled={activeSession.sheets.length === 0 || isAnyStreaming}
+                    onChange={(event) => setFollowUpWithSheets(event.target.checked)}
+                  />
+                  <span>附带分镜拼图</span>
+                  <span className="text-slate-500">
+                    {activeSession.sheets.length > 0
+                      ? `（默认不带；共 ${activeSession.sheets.length} 张）`
+                      : '（无可用拼图）'}
+                  </span>
+                </label>
+                <span className={followUpEstimatedTokens > 60_000 ? 'text-amber-300 font-medium' : 'text-slate-400'}>
+                  预估上下文 ~{(followUpEstimatedTokens / 1000).toFixed(1)}k tokens
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {isFollowUpStreaming ? (
+                  <button
+                    type="button"
+                    disabled={activeStream?.stopping}
+                    onClick={() => void stopGeneration()}
+                    className="px-3 py-1.5 rounded-lg border border-rose-500/50 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-xs font-medium disabled:opacity-50"
+                  >
+                    {activeStream?.stopping ? '停止中…' : '停止生成'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || isAnyStreaming || !followUpDraft.trim()}
+                    onClick={() => void sendFollowUp()}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium disabled:opacity-50"
+                  >
+                    发送追问
+                  </button>
+                )}
               </div>
             </div>
           </div>
-          {reportMode === 'preview' && !streaming ? (
-            <div
-              ref={reportPreviewRef}
-              className="va-report max-h-[620px] overflow-auto text-slate-200 select-text"
-              dangerouslySetInnerHTML={{
-                __html: sanitizedReportHtml || '<p class="text-slate-500 text-xs">（等待模型输出）</p>'
-              }}
-            />
-          ) : (
-            <pre className="whitespace-pre-wrap text-[12px] leading-relaxed text-slate-200 font-sans max-h-[520px] overflow-auto">
-              {report || '（等待模型输出）'}
-            </pre>
-          )}
         </section>
       )}
 

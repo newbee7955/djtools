@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "registryVersion": 144,
-  "updatedAt": "2026-12-13T01:33:37.909Z",
+  "registryVersion": 145,
+  "updatedAt": "2026-12-13T07:58:42.916Z",
   "plugins": [
     {
       "id": "markdown-editor",
@@ -1530,6 +1530,89 @@
       "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
       "icon": "🎞️",
       "releases": [
+        {
+          "version": "1.4.9",
+          "channel": "stable",
+          "publishedAt": "2026-12-13T07:58:42.916Z",
+          "changelog": "新增大模型思考过程实时折叠展示与等待计时；支持分析报告生成后多轮追问（默认仅发文字上下文，可按需勾选附带分镜拼图，自动保存 qa.md 并支持收录知识库）；首轮分析与追问均支持「停止生成」即时中断底层流式请求。",
+          "engines": {
+            "doujiao": ">=1.6.0 <2.0.0",
+            "pluginApi": "^1.0.0"
+          },
+          "permissions": [
+            {
+              "capability": "media.convert"
+            },
+            {
+              "capability": "media.merge"
+            },
+            {
+              "capability": "media.frames"
+            },
+            {
+              "capability": "media.subtitle"
+            },
+            {
+              "capability": "media.transcribe"
+            },
+            {
+              "capability": "ai.proxy"
+            },
+            {
+              "capability": "vision.models"
+            },
+            {
+              "capability": "knowledge.base.ingest"
+            },
+            {
+              "capability": "download.enqueue",
+              "formats": [
+                "mp4",
+                "m4s",
+                "flv"
+              ]
+            },
+            {
+              "capability": "browser.login",
+              "domain": "douyin.com"
+            },
+            {
+              "capability": "workspace"
+            },
+            {
+              "capability": "network.request",
+              "hosts": [
+                "www.douyin.com",
+                "v.douyin.com",
+                "m.douyin.com",
+                "*.douyinvod.com",
+                "*.amemv.com",
+                "api.bilibili.com",
+                "www.bilibili.com",
+                "space.bilibili.com",
+                "b23.tv",
+                "*.bilivideo.com",
+                "*.bilivideo.cn",
+                "*.edge.mountaintoys.cn",
+                "*.hdslb.com"
+              ],
+              "methods": [
+                "GET",
+                "POST"
+              ]
+            }
+          ],
+          "artifacts": [
+            {
+              "platform": "any",
+              "arch": "any",
+              "url": "https://raw.githubusercontent.com/newbee7955/djtools/main/registry/releases/video-analyzer-v1.4.9.zip",
+              "size": 1727070,
+              "sha256": "7217a97b1184f6fdcb2ad78d5d387c01ced3745e69c8dc63df4d4f6bcf314861",
+              "signature": "/o5eOyJ7+WhJ+or0+uto+1sIvXk1BNMRqJYLHiTqc1jF5wtQMRzdjm4x2L0Wai4WHDUVWr47sUrTHdFdOxE1Bw=="
+            }
+          ]
+        },
         {
           "version": "1.4.8",
           "channel": "stable",

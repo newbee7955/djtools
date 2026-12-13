@@ -35,7 +35,7 @@ register('media', 'convert probe cancel show-in-folder open-path', 'media.conver
 register('media', 'extract-frames read-frame cancel-frames save-sheet', 'media.frames')
 register('media', 'extract-subtitle', 'media.subtitle')
 register('media', 'transcribe transcribe-status download-model cancel-transcribe install-whisper import-whisper whisper-exclusion open-vcredist', 'media.transcribe')
-register('ai', 'chat-stream', 'ai.proxy')
+register('ai', 'chat-stream cancel-chat', 'ai.proxy')
 register('vision', 'models-status', 'vision.models')
 register(
   'clipboard',
@@ -200,7 +200,7 @@ shape('media', {
   'whisper-exclusion': '',
   'open-vcredist': '',
 })
-shape('ai', { 'chat-stream': 'o' })
+shape('ai', { 'chat-stream': 'o', 'cancel-chat': 's' })
 shape('vision', { 'models-status': '' })
 shape('clipboard', {
   'get-history clear subscribe get-settings list-previews': '',
@@ -490,7 +490,10 @@ function validateAgentArguments(channel: string, [input, mode, modelToken]: unkn
   const seen = new Set<string>()
   for (const ref of refs) {
     if (!isPlainRecord(ref)) throw Error(invalid)
-    assertKeys(ref, publishing ? ['key', 'revision', 'claimIds'] : ['key', 'revision'], invalid)
+    const ai = channel === 'plugin:kb:agent-parse' && mode === 'ai'
+    assertKeys(ref, publishing ? ['key', 'revision', 'claimIds'] : ai ? ['key', 'revision', 'reanalyze', 'includeDesignDocs'] : ['key', 'revision'], invalid)
+    if (ref.includeDesignDocs !== undefined && (ref.includeDesignDocs !== true || refs.length !== 1)) throw Error(invalid)
+    if (ref.reanalyze !== undefined && ref.reanalyze !== true) throw Error(invalid)
     if (!id(ref.key) || seen.has(ref.key) || !Number.isSafeInteger(ref.revision) || Number(ref.revision) < 1)
       throw Error(invalid)
     seen.add(ref.key)
@@ -826,13 +829,19 @@ function validateMediaAnalyzerArguments(channel: string, args: unknown[]): void 
     }
     return
   }
+  if (channel === 'plugin:ai:cancel-chat') {
+    if (typeof args[0] !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(args[0])) {
+      throw Error('AI 请求 ID 无效')
+    }
+    return
+  }
   if (channel === 'plugin:ai:chat-stream') {
     const req = assertPlainObject(args[0], 'AI 请求参数无效')
     assertKeys(req, ['requestId', 'messages'], 'AI 请求参数字段无效')
     if (typeof req.requestId !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(req.requestId)) {
       throw Error('AI 请求 ID 无效')
     }
-    if (!Array.isArray(req.messages) || req.messages.length === 0 || req.messages.length > 16) {
+    if (!Array.isArray(req.messages) || req.messages.length === 0 || req.messages.length > 64) {
       throw Error('AI 消息列表无效')
     }
     let imageBytes = 0

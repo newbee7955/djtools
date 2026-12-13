@@ -97,7 +97,7 @@ export function cleanAgentSource(raw: unknown): KbSourceMeta['agent'] {
   const id = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,160}$/.test(v)
   const time = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v))
   if (!isKbAgentKind(a.kind) || !id(a.key) || !Number.isSafeInteger(a.revision) || Number(a.revision) < 1 ||
-      !id(a.claimId) || (a.claimKind !== 'decision' && a.claimKind !== 'fact') || !time(a.reviewedAt) ||
+      !id(a.claimId) || (a.claimKind !== 'decision' && a.claimKind !== 'fact' && a.claimKind !== 'proposal') || !time(a.reviewedAt) ||
       !Array.isArray(a.evidenceIds) || !a.evidenceIds.length || a.evidenceIds.length > 500 || !a.evidenceIds.every(id)) return
   const out: NonNullable<KbSourceMeta['agent']> = {
     kind: a.kind, key: a.key, revision: Number(a.revision), claimId: a.claimId,

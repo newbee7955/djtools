@@ -12,6 +12,8 @@ export interface MaterialEvent extends KbAgentEvidence {
 
 export interface AgentMaterial {
   hash: string
+  documentHash?: string
+  documentWarnings?: string[]
   fingerprints: string[]
   evidence: MaterialEvent[]
   restricted: boolean
@@ -56,13 +58,23 @@ export function sessionKey(row: AgentSourceRow, nativeId = row.id): string {
   return digest([row.kind, row.instance, nativeId])
 }
 
-export function cleanMaterialText(text: string, max = MAX_EXCERPT): {
+export function cleanMaterialText(text: string, max = MAX_EXCERPT, designDocument = false): {
   text: string; restricted: boolean; redacted: boolean
 } {
   const original = text.normalize('NFC')
   const marked = SECRET_MARKER.test(original)
   let sensitive = false
   let result = original
+  // Design notes may include a standalone JDBC example in Markdown. Omit the
+  // whole line before building model evidence. Credential-bearing URIs still
+  // trigger the normal private-only rule, as do explicit privacy markers above.
+  if (designDocument) {
+    result = result.replace(/^[ \t]*`jdbc:mysql:\/\/[^`\s]+`[ \t]*\r?$/gim, line =>
+      /@|password|passwd|pwd|token|user=|secret|%40/i.test(line) ? line : '[已脱敏]')
+    // A Markdown foreign-key reference can look like Basic auth. Mask only
+    // qualified SQL identifiers after a service name in a table cell.
+    result = result.replace(/^([ \t]*\|[^\r\n]*?(?:对应|关联|参见|引用|来源)[ \t]+[a-z][a-z0-9_-]*-basic)[ \t]+[a-z_][a-z0-9_]{0,63}(?:\.[a-z_][a-z0-9_]{0,63}){2}(?=[ \t]*\|)/gm, '$1 [已脱敏]')
+  }
   for (const pattern of SECRET_PATTERNS) {
     result = result.replace(pattern, () => {
       sensitive = true
@@ -124,13 +136,14 @@ export function prepareMaterial(source: AgentSourceRow, events: AgentEvent[], sa
     if (seen.has(fingerprint)) continue
     seen.add(fingerprint)
     fingerprints.push(fingerprint)
-    const cleaned = cleanMaterialText(text, text.length + 64)
+    const cleaned = cleanMaterialText(text, text.length + 64, event.role === 'document')
     restricted ||= cleaned.restricted
     redacted ||= cleaned.redacted
     const excerpt = event.role === 'tool'
       ? toolExcerpt(cleaned.text) || (event.status === 'failed' ? '工具返回失败。' : '')
       : cleaned.text
-    for (const [index, part] of excerptParts(excerpt).entries()) {
+    const parts = event.role === 'document' ? excerpt.match(/[\s\S]{1,1500}/gu) ?? [] : excerptParts(excerpt)
+    for (const [index, part] of parts.entries()) {
       if (!part || part === '[已脱敏]') continue
       evidence.push({
         id: 'e-' + digest([key, fingerprint, index]), role: event.role, text: part, at,

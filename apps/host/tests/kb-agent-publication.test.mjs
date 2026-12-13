@@ -9,6 +9,17 @@ import { executeKbMcpRead } from '../src/main/kb/mcp-tools.ts'
 import { buildRagCitationsAndContext, detectConflictHints } from '../src/main/kb/rag.ts'
 
 const at = '2025-01-02T10:00:00.000Z'
+test('proposal persists as a design, without claiming implementation', async t => {
+  const root = await mkdtemp(join(tmpdir(),'dj-agent-design-'))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const {publishAgentClaim} = await import('../src/main/kb/agents/publication.ts')
+  const path = await publishAgentClaim(root,task,{...claim,kind:'proposal',
+    evidence:[{...claim.evidence[0],role:'assistant'}]},'private',[])
+  const md = await readFile(join(root,path),'utf8')
+  assert.match(md,/设计方案/)
+  assert.match(md,/实施状态未核实/)
+  assert.equal(writer.normalizeParsedFrontMatter(writer.parseEntryMarkdown(md).frontMatter).source.agent.claimKind,'proposal')
+})
 const task = {key:'a'.repeat(64),revision:1,kind:'zcode',title:'分页',state:'review',startedAt:at,updatedAt:at}
 const claim = {id:'b'.repeat(64),kind:'decision',text:'分页上限为 200',at,evidence:[{id:'e-123',role:'user',at,text:'private raw history'}]}
 test('published agent knowledge survives indexing, retries and suspension without stale RAG or MCP access', async t => {

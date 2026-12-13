@@ -2,16 +2,72 @@ import { opendir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentEvent, AgentRoot, AgentSourceRow } from '../adapter-types.ts'
+import { cleanMetadata } from '../core-material.ts'
 import { absoluteProject, arr, assertMark, digest, event, fileMark, incomplete, indexOnly, iso, jsonLines, makeRow, num, obj,
   missingReply, oversized, project, readDb, safeId, safeStat, selectColumns, SourceError, status, str, tableColumns, toolEvent,
-  unsupported, visibleText, yes, cleanVisible, type Obj } from './common.ts'
+  unsupported, visibleText, yes, cleanVisible, lines, streamFile, parseObj, type Obj } from './common.ts'
 
 const truncated = '会话正文明确标记为截断'
-const SUMMARY_FIELDS = ['conversation_id', 'cascade_id', 'id', 'title', 'name', 'parent_conversation_id',
+const SUMMARY_FIELDS = ['conversation_id', 'cascade_id', 'id', 'title', 'name', 'preview', 'parent_conversation_id',
   'parent_cascade_id', 'parent_id', 'created_at', 'start_time', 'started_at', 'updated_at', 'last_modified',
   'last_modified_at', 'last_modified_time', 'last_user_input_time', 'modified_at', 'step_count', 'num_steps',
   'cwd', 'workspace_path', 'project', 'project_name', 'deleted', 'deleted_at', 'archived', 'is_archived',
   'workspace_uris', 'project_id', 'not_fully_idle', 'status', 'killed']
+
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
+const promptCache = new Map<string, { mark: string; title?: string }>()
+
+function displayText(value: unknown, id: string, max = 240): string | undefined {
+  const text = cleanVisible(value).replace(/\s+/g, ' ')
+  if (!text || text === id || uuid.test(text)) return
+  const clean = cleanMetadata(text, max)
+  return clean === '[已脱敏]' ? undefined : clean
+}
+
+// Read only a small prefix when both index fields are missing. Never cache raw prompts.
+async function firstQuestion(root: string, id: string, path: string, mark: string): Promise<string | undefined> {
+  const cached = promptCache.get(path)
+  if (cached?.mark === mark) return cached.title
+  async function* prefix() {
+    let remaining = 128 * 1024
+    for await (const chunk of streamFile(root, path, 160 * 1024 * 1024)) {
+      yield chunk.subarray(0, remaining)
+      remaining -= chunk.length
+      if (remaining <= 0) break
+    }
+  }
+  let title: string | undefined
+  for await (const line of lines(prefix())) {
+    if (!line) continue
+    let record: Obj
+    try { record = parseObj(line) } catch { continue }
+    const type = str(record.step_type, record.type, record.role)?.toLowerCase()
+    const source = str(record.source)?.toLowerCase()
+    if (type !== 'user_input' && type !== 'user') continue
+    if (source && !['user_explicit', 'user', 'operator'].includes(source)) continue
+    if (yes(record.synthetic) || yes(record.hidden) || yes(record.thought) || isTruncated(record)) continue
+    if (record.status && status(record.status) !== 'ok') continue
+    title = displayText(visibleText(record.content ?? record.text), id, 90)
+    if (title) break
+  }
+  await assertMark(root, path, mark)
+  promptCache.set(path, { mark, title })
+  const oldest = promptCache.keys().next().value
+  if (promptCache.size > 5000 && oldest) promptCache.delete(oldest)
+  return title
+}
+
+export function unnamedTitle(at?: string): string {
+  if (!at) return '未命名会话'
+  const date = new Date(at)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return '未命名会话 · ' + date.getFullYear() + '-' + two(date.getMonth() + 1) + '-' + two(date.getDate()) +
+    ' ' + two(date.getHours()) + ':' + two(date.getMinutes())
+}
+
+export function isConversationUuid(value: string): boolean {
+  return uuid.test(value)
+}
 
 function workspacePaths(meta: Obj): string[] {
   let values: unknown = meta.workspace_uris
@@ -83,8 +139,21 @@ export async function scanAntigravity(root: AgentRoot): Promise<AgentSourceRow[]
     const known = byProject.get(safeId(meta.project_id) ?? '')
     if (!paths.length && known?.size === 1) paths.push(...known)
     const projectPath = paths[0]
+    const title = displayText(meta.title, id) ?? displayText(meta.name, id)
+    const preview = title ? undefined : displayText(meta.preview, id)
+    let question: string | undefined
+    if (!title && !preview) {
+      if (mainMark) question = await firstQuestion(root.path, id, transcript, mainMark).catch(() => undefined)
+      if (!question && fullMark) question = await firstQuestion(root.path, id, full, fullMark).catch(() => undefined)
+    }
+    let fallbackTime = startedAt ?? updatedAt
+    if (!title && !preview && !question && !fallbackTime && (mainMark || fullMark)) {
+      const stat = await safeStat(root.path, mainMark ? transcript : full).catch(() => undefined)
+      fallbackTime = stat?.mtime.toISOString()
+    }
     output.push(makeRow(root, id, {
-      title: cleanVisible(str(meta.title, meta.name)).slice(0, 240) || id,
+      title: title ?? preview ?? question ?? unnamedTitle(fallbackTime),
+      titleSource: title ? 'title' : preview ? 'preview' : question ? 'prompt' : 'fallback',
       project: project(projectPath ?? str(meta.cwd, meta.workspace_path, meta.project_name, meta.project)),
       projectPaths: paths.length > 1 ? paths : undefined,
       parentId: safeId(meta.parent_conversation_id ?? meta.parent_cascade_id ?? meta.parent_id),

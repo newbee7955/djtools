@@ -23,12 +23,14 @@ export async function publishAgentClaim(
   root: string, task: KbAgentTask, claim: KbAgentClaim, privacy: KbPrivacy, previous: string[]
 ): Promise<string> {
   if (claim.blockedReason || claim.kind === 'unverified' || !claim.text.trim() ||
-      !claim.evidence.length || !claim.evidence.some(e => e.role === (claim.kind === 'decision' ? 'user' : 'tool'))) {
+      !claim.evidence.length || !claim.evidence.some(e => claim.kind === 'proposal'
+        ? e.role === 'user' || e.role === 'assistant' || e.role === 'document'
+        : e.role === (claim.kind === 'decision' ? 'user' : 'tool'))) {
     throw Error('结论缺少可核验证据')
   }
   const text = claim.text.replace(/[\r\n\t]+/g, ' ').trim()
   if (detectSensitiveContent(text).sensitive) throw Error('结论包含敏感信息，无法收录')
-  const label = claim.kind === 'decision' ? '用户决策' : '执行记录'
+  const label = claim.kind === 'proposal' ? '设计方案（实施状态未核实）' : claim.kind === 'decision' ? '用户决策' : '执行记录'
   const at = claim.at ?? claim.evidence.find(e => e.at)?.at
   const sha256 = createHash('sha256').update(JSON.stringify([task.key, claim.id])).digest('hex')
   const agent = {

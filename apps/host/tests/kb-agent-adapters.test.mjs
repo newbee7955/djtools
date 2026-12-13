@@ -131,6 +131,40 @@ test('ZCode joins exact IDs, omits deleted sessions, and keeps visible message p
   await assert.rejects(readAgentSession(rows.find(item => item.id === 'missing')), /仅索引/)
 })
 
+test('Antigravity titles use real titles, previews, safe user prompts and dated fallbacks in order', async t => {
+  const root = await fixture(t, 'antigravity')
+  const { scanAgentRoot } = await adapter()
+  const id = 'f56b3acc-c25e-4994-ad8e-a192f36ea2d3'
+  sqlite(join(root.path, 'conversation_summaries.db'),
+    'CREATE TABLE conversation_summaries(conversation_id TEXT,title TEXT,preview TEXT,updated_at TEXT)', db => {
+      const add = db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?)')
+      add.run(id, ' ', '数据库表结构优化重构', null)
+      add.run('named', '正式标题', '摘要', null)
+      add.run('prompt', id, id, null)
+      add.run('empty', null, '', '2026-08-07T09:18:57Z')
+      add.run('missing', null, null, null)
+    })
+  const dir = 'brain/prompt/.system_generated/logs/'
+  await save(root, dir + 'transcript.jsonl', jsonl([
+    {type:'USER_INPUT',source:'SYSTEM',content:'SYSTEM TEXT'},
+    {type:'USER_INPUT',synthetic:true,content:'SYNTHETIC'},
+    {type:'USER_INPUT',hidden:true,content:'HIDDEN'},
+    {type:'USER_INPUT',content:'<thinking>PRIVATE</thinking>'},
+    {type:'USER_INPUT',source:'USER_EXPLICIT',content:'  优化样品\n  查询 13800138000'},
+    {type:'USER_INPUT',content:'后续问题'}
+  ]))
+  const scan = async () => new Map((await scanAgentRoot(root)).map(r => [r.id, r]))
+  const first = await scan()
+  assert.equal(first.get(id).title, '数据库表结构优化重构')
+  assert.equal(first.get('named').title, '正式标题')
+  assert.equal(first.get('prompt').title, '优化样品 查询 [已脱敏]')
+  assert.match(first.get('empty').title, /^未命名会话 · 2026-08-\d\d \d\d:\d\d$/)
+  assert.equal(first.get('missing').title, '未命名会话')
+  await save(root, dir + 'transcript.jsonl', 'broken')
+  await save(root, dir + 'transcript_full.jsonl', jsonl([{type:'user',text:'新版正文问题'}]))
+  assert.equal((await scan()).get('prompt').title, '新版正文问题')
+})
+
 test('Antigravity decodes encoded drive letters, resolves unambiguous project IDs and keeps unknowns separate', async t => {
   const root = await fixture(t, 'antigravity')
   const { scanAgentRoot } = await adapter()

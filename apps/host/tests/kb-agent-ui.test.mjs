@@ -14,6 +14,12 @@ const task = (key, state = 'new', revision = 1, extra = {}) => ({
   key, state, revision, kind: 'codex', title: key, ...extra
 })
 
+test('Antigravity can still be searched by UUID after resolving the title', async () => {
+  const { filterAgentTasks } = await ui()
+  const a = task('a','new',1,{title:'查询优化',conversationId:'f56b3acc-c25e-4994-ad8e-a192f36ea2d3'})
+  assert.deepEqual(filterAgentTasks([a,task('b')],{query:'F56B3ACC'}),[a])
+})
+
 test('the default selection view contains new, updated, and failed tasks only', async () => {
   const { filterAgentTasks } = await ui()
   assert.equal(typeof filterAgentTasks, 'function')

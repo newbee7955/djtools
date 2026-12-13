@@ -548,7 +548,12 @@ export class AiServiceCore {
     purpose: AiUsagePurpose,
     request: AiChatRequest,
     onDelta: (delta: string) => void,
-    options?: { providerId?: string; signal?: AbortSignal; timeoutMsOverride?: number }
+    options?: {
+      providerId?: string
+      signal?: AbortSignal
+      timeoutMsOverride?: number
+      onReasoning?: (delta: string) => void
+    }
   ): Promise<AiChatResult> {
     return this.runChatWithUsage(purpose, options, (provider) =>
       chatStream(
@@ -557,7 +562,8 @@ export class AiServiceCore {
         onDelta,
         {
           signal: options?.signal,
-          fetchImpl: this.deps.fetchImpl
+          fetchImpl: this.deps.fetchImpl,
+          onReasoning: options?.onReasoning
         }
       )
     )

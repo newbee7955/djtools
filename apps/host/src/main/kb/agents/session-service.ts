@@ -3,14 +3,17 @@ import { mkdirSync } from 'node:fs'
 import { dirname, posix, win32 } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
-  KbAgentClaim, KbAgentIgnore, KbAgentMode, KbAgentRef, KbAgentReview, KbAgentTask
+  KbAgentClaim, KbAgentIgnore, KbAgentMode, KbAgentParseRef, KbAgentRef, KbAgentReview, KbAgentTask
 } from '@doujiao/plugin-sdk'
 import type { AgentEvent, AgentSourceRow } from './adapter-types.ts'
 import {
-  affectedClaim, decisionsConflict, extractClaims, isReplacement, mergeClaims, recheckClaims, summarizeClaims
+  affectedClaim, decisionsConflict, evidenceSize, extractClaims, isReplacement, MAX_TOTAL_PROMPT_CHARS,
+  mergeClaims, recheckClaims, summarizeClaims
 } from './core-claims.ts'
 import { cleanMetadata, digest, prepareMaterial, sessionKey } from './core-material.ts'
 import { missingReply, SourceError } from './adapters/common.ts'
+import { isConversationUuid, unnamedTitle } from './adapters/antigravity.ts'
+import { linkedDesigns } from './linked-designs.ts'
 import type { AgentMaterial } from './core-material.ts'
 
 type Privacy = 'private' | 'normal'
@@ -165,9 +168,14 @@ export class AgentSessionService {
       }
       for (const candidate of group) if (candidate.instance !== instance) hide.run(sessionKey(candidate))
       const workspace = group.find(r => r.locator.projectPath) ?? best
+      // A mirror with no transcript can still have the authoritative title.
+      const named = group.find(r => (r.titleSource ?? 'title') === 'title' && r.title && r.title !== id && !isConversationUuid(r.title))
+        ?? group.find(r => r.titleSource === 'preview')
+        ?? group.find(r => r.titleSource === 'prompt')
+        ?? best
       merged.set(id, {
         ...best, instance: instance!,
-        title: group.find(r => r.title && r.title !== id)?.title ?? best.title,
+        title: named.title, titleSource: named.titleSource,
         startedAt: group.find(r => r.startedAt)?.startedAt,
         parentId: group.find(r => r.parentId)?.parentId,
         project: workspace.project ?? group.find(r => r.project)?.project,
@@ -232,12 +240,13 @@ export class AgentSessionService {
     )
   }
 
-  async parse(ref: KbAgentRef, mode: KbAgentMode): Promise<void> {
+  async parse(ref: KbAgentParseRef, mode: KbAgentMode): Promise<void> {
     await this.exclusive(ref, async () => {
       const current = this.requireCurrent(ref)
       if (mode !== 'ai' && mode !== 'local') throw new Error('无效的会话解析方式。')
       try {
-        const material = await this.readMaterial(ref)
+        const includeDocs = mode === 'ai' && ref.includeDesignDocs === true
+        const material = await this.readMaterial(ref, includeDocs)
         const existing = this.publications(ref.key)
         if (current.processed_hash && current.processed_revision === ref.revision && current.processed_hash !== material.hash) {
           await this.invalidate(ref, material, existing)
@@ -245,7 +254,8 @@ export class AgentSessionService {
         await this.suspendAffected(ref, material, existing)
         this.requireCurrent(ref)
         if (mode === 'ai' && material.restricted) throw new Error('检测到私密或敏感内容，请使用本地解析。')
-        const cached = this.completedVersion(ref.key, material.hash) ?? this.version(ref.key, material.hash, mode)
+        const refresh = (ref.reanalyze || includeDocs) && mode === 'ai'
+        const cached = this.completedVersion(ref.key, material.hash) ?? (refresh ? undefined : this.version(ref.key, material.hash, mode))
         if (cached) {
           this.setProcessed(ref, material, cached.mode)
           return
@@ -253,13 +263,18 @@ export class AgentSessionService {
         const previous = current.processed_hash && current.processed_mode
           ? this.version(ref.key, current.processed_hash, current.processed_mode) : undefined
         const fingerprints = previous ? JSON.parse(previous.fingerprints) as string[] : []
-        const append = !!previous && fingerprints.length < material.fingerprints.length &&
+        const append = !refresh && !!previous && fingerprints.length < material.fingerprints.length &&
           fingerprints.every((fingerprint, index) => fingerprint === material.fingerprints[index])
         const old = new Set(append ? fingerprints : [])
         const fresh = material.evidence.filter((event) => !old.has(event.fingerprint))
         const publishedClaims = existing.filter((item) => item.current).map((item) => JSON.parse(item.payload) as KbAgentClaim)
         const pending = append && previous && !previous.done ? preview(previous).claims : []
         const warnings: string[] = []
+        if (includeDocs) {
+          warnings.push(...(material.documentWarnings ?? []))
+          if (material.documentHash) warnings.push('已使用会话引用的设计文档。文档时间为文件修改时间，方案的实施状态仍需核实。')
+          else warnings.push('本次未使用设计文档，仅依据会话内容提炼。')
+        }
         if (material.redacted) warnings.push('已移除检测到的敏感字段。')
         if (material.restricted) warnings.push('此会话仅允许本地解析，核准的候选只能发布为私密知识。')
         if (previous && !append && current.processed_hash !== material.hash) {
@@ -278,8 +293,8 @@ export class AgentSessionService {
             }
           })
           claims = result.claims
-          if (result.discarded) warnings.push('已移除缺少有效证据或无法核实的模型结果。')
-          await this.verifySource(ref, material.hash)
+          if (result.discarded) warnings.push('已排除无效引用、复核否决或不适合收录的候选。')
+          await this.verifySource(ref, material.hash, material.documentHash)
         } else {
           claims = extractClaims(fresh, material.evidence)
         }
@@ -288,11 +303,15 @@ export class AgentSessionService {
         this.requireCurrent(ref)
         this.transaction(() => {
           this.db.prepare(
-            'INSERT OR IGNORE INTO versions(session_key, hash, mode, review, fingerprints, restricted) VALUES (?, ?, ?, ?, ?, ?)'
-          ).run(ref.key, material.hash, mode, JSON.stringify({ claims, warnings }), JSON.stringify(material.fingerprints), Number(material.restricted))
+            'INSERT INTO versions(session_key, hash, mode, review, fingerprints, restricted) VALUES (?, ?, ?, ?, ?, ?) ' +
+            'ON CONFLICT(session_key, hash, mode) DO UPDATE SET review = excluded.review, ' +
+            'fingerprints = excluded.fingerprints, restricted = excluded.restricted WHERE versions.done = 0'
+          ).run(ref.key, material.hash, mode, JSON.stringify({ claims, warnings, documentHash: material.documentHash }),
+            JSON.stringify(material.fingerprints), Number(material.restricted))
           this.setProcessed(ref, material, mode)
         })
       } catch (error) {
+        if (ref.reanalyze && current.processed_revision === ref.revision && current.processed_hash) throw error
         const message = error instanceof Error ? error.message : '会话解析失败。'
         this.db.prepare(
           'UPDATE sessions SET failed_revision = ?, failure = ? WHERE key = ? AND revision = ? AND active = 1'
@@ -330,8 +349,9 @@ export class AgentSessionService {
         throw new Error('此版本已完成审核。')
       }
       const expectedHash = row.processed_hash!
+      const documentHash = JSON.parse(version.review).documentHash as string | undefined
       const projectKey = this.projectKey(ref.key)
-      await this.verifySource(ref, expectedHash)
+      await this.verifySource(ref, expectedHash, documentHash)
       for (const claim of claims) {
         if (rowsById.has(claim.id)) continue
         this.requireCurrent(ref)
@@ -353,7 +373,7 @@ export class AgentSessionService {
           }
         })
       }
-      await this.verifySource(ref, expectedHash)
+      await this.verifySource(ref, expectedHash, documentHash)
       this.db.prepare('UPDATE versions SET done = 1 WHERE session_key = ? AND hash = ? AND mode = ?')
         .run(ref.key, expectedHash, version.mode)
     })
@@ -390,6 +410,11 @@ export class AgentSessionService {
     const base = { ...JSON.parse(row.metadata) as Metadata, key: row.key, revision: row.revision, publishedCount }
     // Paths are displayed only by the local picker. Never persist them in review metadata or model prompts.
     const source = this.sources.get(row.key)
+    if (base.kind === 'antigravity') {
+      const nativeId = source?.id ?? base.title
+      if (isConversationUuid(nativeId)) base.conversationId = nativeId
+      if (isConversationUuid(base.title)) base.title = unnamedTitle(base.startedAt ?? base.updatedAt)
+    }
     if (source?.locator.projectPath) base.projectPath = source.locator.projectPath
     if (source?.projectPaths) base.projectPaths = source.projectPaths
     if (row.processed_revision === row.revision && row.event_range) {
@@ -435,7 +460,8 @@ export class AgentSessionService {
   private setProcessed(ref: KbAgentRef, material: AgentMaterial, mode: KbAgentMode): void {
     let first: string | undefined
     let last: string | undefined
-    for (const { at } of material.evidence) {
+    for (const { at, role } of material.evidence) {
+      if (role === 'document') continue
       if (at && (!first || at < first)) first = at
       if (at && (!last || at > last)) last = at
     }
@@ -487,6 +513,7 @@ export class AgentSessionService {
       }
       if (conflictingTimes.size) {
         claim.reviewNotes = [
+          ...(claim.reviewNotes ?? []),
           '其他会话中有不同的已发布决策。' +
           '本候选证据时间 ' + (claim.at ?? '未知') +
           '，已发布决策证据时间 ' + [...conflictingTimes].join('、') + '。请核对适用范围。'
@@ -515,12 +542,38 @@ export class AgentSessionService {
     })
   }
 
-  private async readMaterial(ref: KbAgentRef): Promise<AgentMaterial> {
+  private async readMaterial(ref: KbAgentRef, includeDocs = false): Promise<AgentMaterial> {
     this.requireCurrent(ref)
     const source = this.sources.get(ref.key)!
     let material: AgentMaterial
     try {
-      material = prepareMaterial(source, await this.deps.read(source), this.salt)
+      const events = await this.deps.read(source)
+      material = prepareMaterial(source, events, this.salt)
+      if (includeDocs) {
+        const warnings: string[] = []
+        material.documentWarnings = warnings
+        const docs = await linkedDesigns(source, events, warnings)
+        const accepted: AgentEvent[] = []
+        let remaining = MAX_TOTAL_PROMPT_CHARS - evidenceSize(material.evidence)
+        for (const doc of docs) {
+          const linked = prepareMaterial(source, [doc], this.salt)
+          material.restricted ||= linked.restricted
+          material.redacted ||= linked.redacted
+          const additions = linked.evidence.map((event, i) => ({ ...event, sequence: material.evidence.length + i }))
+          const size = evidenceSize(additions)
+          if (size > remaining) {
+            warnings.push('已跳过一份设计文档，加入后会超出模型输入总长度限制，可单独导入。')
+            continue
+          }
+          if (!additions.length) continue
+          remaining -= size
+          material.evidence.push(...additions)
+          accepted.push(doc)
+          material.documentHash = linked.hash
+        }
+        // Preserve the existing multi-document hash for pending reviews.
+        if (accepted.length > 1) material.documentHash = prepareMaterial(source, accepted, this.salt).hash
+      }
     } catch (error) {
       // Adapters expose fixed, path-free messages. Never forward native or parser errors.
       if (error instanceof SourceError) throw error
@@ -530,8 +583,9 @@ export class AgentSessionService {
     return material
   }
 
-  private async verifySource(ref: KbAgentRef, expectedHash: string): Promise<void> {
-    const actual = await this.readMaterial(ref)
+  private async verifySource(ref: KbAgentRef, expectedHash: string, documentHash?: string): Promise<void> {
+    const actual = await this.readMaterial(ref, !!documentHash)
+    if (actual.documentHash !== documentHash) throw new Error('引用的设计文档已变化，请重新分析并核实。')
     if (actual.hash !== expectedHash) await this.invalidate(ref, actual, this.publications(ref.key))
   }
 

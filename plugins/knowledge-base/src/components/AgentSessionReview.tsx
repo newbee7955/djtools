@@ -3,8 +3,8 @@ import type { KbAgentReview, KbAgentTask, KbPrivacy } from '@doujiao/plugin-sdk'
 import { AGENT_KIND_LABELS, canPublishAgentClaim, type AgentReviewDraft } from '../utils/agent-sessions'
 import { formatDateTime } from '../utils/format'
 
-const CLAIM_LABELS = { decision: '用户决策', fact: '观察事实', unverified: '未核实' }
-const EVIDENCE_LABELS = { user: '用户', assistant: '助手', tool: '工具结果' }
+const CLAIM_LABELS = { decision: '用户决策', fact: '观察事实', proposal: '设计方案（实施状态未核实）', unverified: '待核实' }
+const EVIDENCE_LABELS = { user: '用户', assistant: '助手', tool: '工具结果', document: '设计文档（修改时间）' }
 
 export function AgentSessionReview({ draft, disabled, onApprove, onDiscard }: {
   draft: AgentReviewDraft
@@ -21,7 +21,7 @@ export function AgentSessionReview({ draft, disabled, onApprove, onDiscard }: {
           {review.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
         </ul>
       )}
-      {review.claims.length === 0 && <p className="kb-card-desc">本版本没有候选结论。</p>}
+      {review.claims.length === 0 && <p className="kb-card-desc">没有通过证据检查的候选。可用模型重新分析，或导入原始文档。</p>}
       {review.claims.map((claim) => {
         const eligible = canPublishAgentClaim(claim)
         const at = formatDateTime(claim.at)
@@ -29,6 +29,7 @@ export function AgentSessionReview({ draft, disabled, onApprove, onDiscard }: {
           <div className="kb-agent-claim kb-agent-flow" key={claim.id}>
             <div className="kb-agent-actions">
               <span className={`kb-badge ${eligible ? 'kb-badge-info' : 'kb-badge-warn'}`}>{CLAIM_LABELS[claim.kind]}</span>
+              {claim.modelReviewed && <span className="kb-agent-meta">已由模型复核</span>}
               {at && <span className="kb-agent-meta">{at}</span>}
             </div>
             <p className="kb-agent-excerpt">{claim.text}</p>
@@ -65,7 +66,7 @@ export function AgentSessionReview({ draft, disabled, onApprove, onDiscard }: {
       })}
       <div className="kb-agent-actions">
         <button type="button" className="kb-btn kb-btn-sm" disabled={disabled} onClick={onDiscard}>
-          {canPublish ? '本版本不收录' : '忽略本版本（无可收录内容）'}
+          {canPublish ? '本版本不收录' : '暂不收录，忽略本版本'}
         </button>
       </div>
     </section>
@@ -80,11 +81,13 @@ export function AgentSessionConfirmation({ details, modelCurrent, onClose, onCon
   details: ConfirmationDetails
   modelCurrent: boolean
   onClose: () => void
-  onConfirm: (privacy: KbPrivacy) => void
+  onConfirm: (privacy: KbPrivacy, includeDocs: boolean) => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const headingId = useId()
   const [allowAi, setAllowAi] = useState(false)
+  const [includeDocs, setIncludeDocs] = useState(false)
+  const documentTask = details.type === 'ai' && details.tasks.length === 1 ? details.tasks[0] : undefined
   const [privacy, setPrivacy] = useState<KbPrivacy>('private')
   const isAi = details.type === 'ai'
   const modelChanged = isAi && !modelCurrent
@@ -113,7 +116,7 @@ export function AgentSessionConfirmation({ details, modelCurrent, onClose, onCon
       <form className="kb-agent-flow" onSubmit={(event) => {
         event.preventDefault()
         if (isAi && (!allowAi || modelChanged)) return
-        onConfirm(privacy)
+        onConfirm(privacy, isAi && includeDocs)
       }}>
         <h2 className="kb-card-title" id={headingId}>{isAi ? '确认使用配置的模型' : '确认入库'}</h2>
         {details.type === 'ai' ? (
@@ -122,6 +125,21 @@ export function AgentSessionConfirmation({ details, modelCurrent, onClose, onCon
             <p className="kb-card-desc">
               所选会话的必要对话和证据会在本机筛选、脱敏后发送至此模型。宿主会排除检测到的敏感内容。
             </p>
+            <p className="kb-card-desc">
+              模型先提炼知识，再独立复核候选与原始证据。有候选时至少调用两次，长会话可能分段计费。最终由你勾选入库。
+            </p>
+            {details.tasks.some(task => task.state === 'review') && <p className="kb-card-desc">
+              重新分析会读取完整的可用对话，成功后替换旧候选，请重新勾选。
+            </p>}
+            {documentTask?.projectPath && !documentTask.projectPaths?.length && documentTask.kind !== 'chatgpt' &&
+              <label className="kb-agent-check kb-agent-path">
+                <input type="checkbox" checked={includeDocs} onChange={event => {
+                  setIncludeDocs(event.currentTarget.checked)
+                  setAllowAi(false)
+                }} />
+                同时读取并发送助手明确引用的设计文档（脱敏后，最多 3 份，每份不超过 1 MiB）。长文档分段发送，可能增加模型费用。超出总长度的文档会整份跳过并提示，会话继续解析。
+                {documentTask.projectPath}/docs/design/*.md
+              </label>}
             <label className="kb-agent-check">
               <input type="checkbox" checked={allowAi} onChange={(event) => setAllowAi(event.currentTarget.checked)} />
               同意为这批会话发送脱敏内容
