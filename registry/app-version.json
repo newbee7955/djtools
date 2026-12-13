@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.6.3/djtools-Setup-1.6.3.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.6.9/djtools-Setup-1.6.9.exe"
   ],
   "productName": "豆角工具箱",
-  "version": "1.6.3",
-  "releaseDate": "2026-12-12",
-  "changelog": "1. 修复知识库按来源筛选 Confluence / Jira 时提示「筛选来源无效」：来源白名单与连接器类型统一，confluence / jira 现在可以正常参与检索过滤。\n2. 包含 1.6.2 的全部修复：宿主弹窗打开时自动收起插件视图，侧边栏与弹窗按钮不再被遮罩拦截；视频标题含「%」时抽帧失败；AI 视频分析帧数较多时报「AI 消息内容无效」。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.6.3/djtools-Setup-1.6.3.exe",
-  "size": 208800975,
-  "sha256": "065767d38fc9ede691675588e5e81f4aaa11c76a0d97c0235574d9e374c7a231",
-  "signature": "y/W046jK9sOJ6FIipThstKRucAfgEo857jM3wp5ehSnbZO7m50SjxgMYUWu0ut/FCKvM+XWTNwhc7j9mJhIPAQ=="
+  "version": "1.6.9",
+  "releaseDate": "2026-12-13",
+  "changelog": "1. 新增官方内置插件「智能助手」（v1.0.1）：自研轻量 Agent 内核、受控 PowerShell/CMD 执行与 AST 安全校验、32 个办公与 Windows 排障工具、7 个预制办公场景、定时任务调度，支持亮/暗/赛博主题、可最小化审批弹窗与 Markdown/GFM 表格渲染。\n2. 知识库（v1.6.6）与 AI 会话导入：支持 AI 会话增量扫描、项目筛选与跨页批量解析，完善 Ollama 本地向量嵌入；将 AI 会话提炼超时放宽至 5 分钟并改用流式调用防静默超时，透传具体失败原因。\n3. AI 视频分析（v1.4.9）：新增思考过程折叠展示、报告生成后多轮追问与随时停止生成，优化抽帧与评分性能。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.6.9/djtools-Setup-1.6.9.exe",
+  "size": 208986550,
+  "sha256": "db6db5ca9ffeddf20d7a653abac0c7e67c82c1b9cc1c37e1c0a1510174bca5a4",
+  "signature": "Lha5mFsC+AXCjoptw8paOJ38TZrAiMl9xy2m8nRMGZN9vST2HGQrxjCHQD2YfZycqU4LptBvJe9CmA9JXCfgBQ=="
 }
