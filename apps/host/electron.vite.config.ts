@@ -14,7 +14,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
-          kbWorker: resolve('src/main/kb/worker/kb-worker.ts')
+          kbWorker: resolve('src/main/kb/worker/kb-worker.ts'),
+          kbAgentWorker: resolve('src/main/kb/agents/agent-worker.ts')
         },
         external: ['electron-store', 'electron-log']
       }

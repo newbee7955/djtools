@@ -1382,6 +1382,10 @@ export function registerPluginIpcBridge(): void {
           wc.send('plugin:kb:connector-progress', connectorEvent)
         }
       })
+      KbService.getInstance().onAgentProgress((progress) => {
+        const wc = containerManager.getPluginContents('knowledge-base')
+        if (wc && canDeliver(wc, 'plugin:kb:agent-list')) wc.send('plugin:kb:agent-progress', progress)
+      })
     })
     .catch(console.error)
 
@@ -1641,6 +1645,26 @@ export function registerPluginIpcBridge(): void {
   handle('plugin:kb:rename-tag', async (_event, request) => {
     const { KbService } = await import('../kb/kb-service')
     return KbService.getInstance().renameTag(request)
+  })
+
+  const sessions = async () => (await import('../kb/kb-service')).KbService.getInstance().getAgentClient()
+  handle('plugin:kb:agent-list', async () => (await sessions()).request('list'))
+  handle('plugin:kb:agent-scan', async () => (await sessions()).request('scan'))
+  handle('plugin:kb:agent-settings', async (_, input) => (await sessions()).request('settings', input))
+  handle('plugin:kb:agent-parse', async (_, refs, mode, modelToken) => (await sessions()).request('parse', refs, mode, modelToken))
+  handle('plugin:kb:agent-review', async (_, ref) => (await sessions()).request('review', ref))
+  handle('plugin:kb:agent-publish', async (_, items, privacy) => (await sessions()).request('publish', items, privacy))
+  handle('plugin:kb:agent-ignore', async (_, refs, mode) => (await sessions()).request('ignore', refs, mode))
+  handle('plugin:kb:agent-cancel', async () => (await sessions()).request('cancel'))
+  handle('plugin:kb:agent-choose-root', async (_, kind, mode) => {
+    const client = await sessions()
+    if (mode === 'reset') return client.request('root', kind, null)
+    const result = await dialog.showOpenDialog(mode === 'file'
+      ? { title: '选择 ChatGPT 会话导出包', properties: ['openFile'], filters: [{name: 'ChatGPT 导出', extensions: ['zip', 'json']}] }
+      : { title: '选择 ' + kind + ' 会话数据目录', properties: ['openDirectory'] })
+    if (client !== await sessions()) throw Error('知识库已切换，请重新选择来源')
+    return result.canceled || !result.filePaths[0] ? client.request('list') :
+      client.request('root', kind, result.filePaths[0])
   })
 
   handle('plugin:kb:connector-list', async () => {

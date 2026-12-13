@@ -1,4 +1,4 @@
-import { KB_ENTRY_TYPE_ID_RE, KB_SOURCE_TYPES } from '../../shared/kb.ts'
+import { KB_ENTRY_TYPE_ID_RE, KB_SOURCE_TYPES, isKbAgentKind } from '../../shared/kb.ts'
 import { TRANSCRIBE_MODEL_IDS, WHISPER_LANGUAGES, WHISPER_MODELS } from '../media/whisper-model.ts'
 
 interface Frame {
@@ -93,6 +93,7 @@ register(
 )
 // knowledge.base is restricted to official knowledge-base; knowledge.base.ingest only exposes text/image ingest.
 register('kb', 'ingest-text ingest-image', 'knowledge.base', 'knowledge.base.ingest')
+register('kb', 'agent-list agent-scan agent-settings agent-choose-root agent-parse agent-review agent-publish agent-ignore agent-cancel', 'knowledge.base')
 register(
   'kb',
   'ingest-file search get-status update-config select-directory open-existing-directory list-jobs list-pending-entries reprocess-entry undo-job open-entry capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download import-model ask cancel-ask summarize-search list-chats get-chat rename-chat delete-chat promote-summary-chat mark-superseded timeline topic-evolution list-source-statuses sync-source sync-sources-batch open-source-file reveal-source-file preview-source-remap apply-source-remap select-directory-ingest scan-directory-ingest ingest-directory-batch get-taxonomy rename-category rename-tag connector-list connector-save connector-delete connector-test connector-remote-spaces connector-remote-projects connector-import-preview connector-import-selected connector-import-url connector-sync connector-sync-entry connector-cancel connector-status connector-full-reconcile connector-plan connector-execute-plan',
@@ -308,6 +309,11 @@ shape('kb', {
   'connector-import-url': 's s',
   'connector-plan': 's',
   'connector-execute-plan': 's v v',
+  'agent-list agent-scan agent-cancel': '',
+  'agent-choose-root': 's s',
+  'agent-settings agent-review': 'o',
+  'agent-parse': 'a s s?',
+  'agent-ignore agent-publish': 'a s',
   'connector-status': 's?'
 })
 
@@ -452,6 +458,50 @@ function validateKbChatScope(scope: unknown): void {
   }
 }
 
+function validateAgentArguments(channel: string, [input, mode, modelToken]: unknown[]): void {
+  const invalid = 'AI 会话参数无效'
+  if (channel === 'plugin:kb:agent-settings') {
+    if (!isPlainRecord(input)) throw Error(invalid)
+    assertKeys(input, ['enabled', 'autoScan'], invalid)
+    const { enabled, autoScan } = input
+    if (!Array.isArray(enabled) || enabled.length > 5 || !enabled.every(isKbAgentKind) ||
+      new Set(enabled).size !== enabled.length || typeof autoScan !== 'boolean') throw Error(invalid)
+    return
+  }
+  if (channel === 'plugin:kb:agent-choose-root') {
+    if (!isKbAgentKind(input) || (mode !== 'directory' && mode !== 'reset' &&
+      !(mode === 'file' && input === 'chatgpt'))) throw Error(invalid)
+    return
+  }
+  if (input === undefined) return
+  const publishing = channel === 'plugin:kb:agent-publish'
+  const reviewing = channel === 'plugin:kb:agent-review'
+  const allowed = publishing ? ['private', 'normal'] :
+    channel === 'plugin:kb:agent-ignore' ? ['revision', 'always', 'restore'] : ['local', 'ai']
+  if (!reviewing && (typeof mode !== 'string' || !allowed.includes(mode))) throw Error(invalid)
+  if (channel === 'plugin:kb:agent-parse') {
+    if (mode === 'ai' ? typeof modelToken !== 'string' || !/^[a-f0-9]{64}$/.test(modelToken) : modelToken !== undefined) {
+      throw Error(invalid)
+    }
+  }
+  const refs = reviewing ? [input] : input
+  if (!Array.isArray(refs) || !refs.length || refs.length > 200) throw Error(invalid)
+  const id = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+  const seen = new Set<string>()
+  for (const ref of refs) {
+    if (!isPlainRecord(ref)) throw Error(invalid)
+    assertKeys(ref, publishing ? ['key', 'revision', 'claimIds'] : ['key', 'revision'], invalid)
+    if (!id(ref.key) || seen.has(ref.key) || !Number.isSafeInteger(ref.revision) || Number(ref.revision) < 1)
+      throw Error(invalid)
+    seen.add(ref.key)
+    if (publishing) {
+      const ids = ref.claimIds
+      if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(id) ||
+        new Set(ids).size !== ids.length) throw Error(invalid)
+    }
+  }
+}
+
 function validateKbSearchFilters(filters: unknown): void {
   if (!isPlainRecord(filters)) throw Error('检索筛选条件无效')
   for (const [key, value] of Object.entries(filters)) {
@@ -488,6 +538,9 @@ function validateKbSearchFilters(filters: unknown): void {
       case 'sourceType':
         if (typeof value !== 'string' || !(KB_SOURCE_TYPES as readonly string[]).includes(value))
           throw Error('筛选来源无效')
+        break
+      case 'agentKind':
+        if (!isKbAgentKind(value)) throw Error('会话来源无效')
         break
       case 'privacy':
         if (value !== 'normal' && value !== 'private') throw Error('筛选隐私级别无效')
@@ -850,6 +903,7 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     throw Error('暂停时长无效')
   // disk-cleaner 深层校验：只接受 ID/枚举/盘符等结构化字段，绝不把畸形嵌套对象透传到 service
   if (channel.startsWith('plugin:disk-cleaner:')) validateDiskCleanerArguments(channel, args)
+  if (channel.startsWith('plugin:kb:agent-')) validateAgentArguments(channel, args)
   if (channel.startsWith('plugin:media:') || channel.startsWith('plugin:ai:')) validateMediaAnalyzerArguments(channel, args)
   if (channel === 'plugin:clipboard:set-settings') {
     const values = args[0] as Record<string, unknown>

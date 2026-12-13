@@ -90,7 +90,12 @@ export const DEFAULT_KB_ENTRY_TYPES: KbEntryTypeConfig[] = [
 export type KbPrivacy = 'normal' | 'private'
 export type KbEntryStatus = 'active' | 'superseded'
 export type KbAiStatus = 'done' | 'pending' | 'skipped'
-export const KB_SOURCE_TYPES = ['screenshot', 'clipboard', 'file', 'mcp', 'confluence', 'jira'] as const
+export const KB_SOURCE_TYPES = ['screenshot', 'clipboard', 'file', 'mcp', 'confluence', 'jira', 'agent'] as const
+export const KB_AGENT_KINDS = ['codex', 'chatgpt', 'zcode', 'antigravity', 'claude-code'] as const
+export type KbAgentKind = (typeof KB_AGENT_KINDS)[number]
+export function isKbAgentKind(input: unknown): input is KbAgentKind {
+  return typeof input === 'string' && (KB_AGENT_KINDS as readonly string[]).includes(input)
+}
 export type KbSourceType = (typeof KB_SOURCE_TYPES)[number]
 export type KbFileIngestMode = 'link' | 'copy'
 export const DEFAULT_FILE_INGEST_MODE: KbFileIngestMode = 'link'
@@ -124,6 +129,7 @@ export interface KbSourceMeta {
   mode?: KbFileIngestMode
   sha256: string
   remote?: KbRemoteSourceRef
+  agent?: import('@doujiao/plugin-sdk').KbAgentSource
 }
 
 export interface KbAiMeta {
@@ -285,6 +291,7 @@ export interface KbSearchFilters {
   dateFrom?: string
   dateTo?: string
   sourceType?: KbSourceType
+  agentKind?: KbAgentKind
   privacy?: KbPrivacy
   excludePrivate?: boolean
 }
@@ -318,6 +325,8 @@ export interface KbSearchHit {
   supersededBy: string | null
   supersededByTitle?: string
   sourceType: KbSourceType
+  agentKind?: KbAgentKind
+  agentOccurredAt?: string
   sourcePath?: string
   sourceMode?: KbFileIngestMode
   sourceSyncState?: KbSourceSyncState
@@ -585,6 +594,7 @@ export interface KbChatCitation {
   status: KbEntryStatus
   capturedAt: string
   updatedAt: string
+  agentOccurredAt?: string | null
   isImage?: boolean
   imageDataUrl?: string
   snippet?: string
@@ -713,7 +723,7 @@ export type KbRagStreamEvent =
 // M5: Global Timeline & Topic Evolution
 // ============================================================================
 
-export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded'
+export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded' | 'agent-evidence'
 
 export interface KbTimelineEvent {
   id: string

@@ -19,6 +19,7 @@ const MAX_TIMELINE_LIMIT = 500
 const DEFAULT_MAX_EVOLUTION_NODES = 50
 
 const EVENT_KIND_PRIORITY: Record<KbTimelineEventKind, number> = {
+  'agent-evidence': 0,
   superseded: 3,
   updated: 2,
   captured: 1
@@ -43,6 +44,7 @@ export interface KbTimelineDocInput {
   supersededBy?: string | null
   related?: string[]
   sourceType?: KbSourceType
+  agentOccurredAt?: string
   capturedAt: string
   updatedAt: string
 }
@@ -182,6 +184,11 @@ export function buildGlobalTimeline(
     const updatedAt = doc.updatedAt?.trim() ?? ''
     const capturedMs = parseTimestampMs(capturedAt)
     const updatedMs = parseTimestampMs(updatedAt)
+
+    if (doc.sourceType === 'agent' && doc.agentOccurredAt) {
+      const occurredMs = parseTimestampMs(doc.agentOccurredAt)
+      if (occurredMs !== null) events.push(createTimelineEvent(doc, path, 'agent-evidence', doc.agentOccurredAt, occurredMs))
+    }
 
     if (capturedMs !== null) {
       events.push(createTimelineEvent(doc, path, 'captured', capturedAt, capturedMs))

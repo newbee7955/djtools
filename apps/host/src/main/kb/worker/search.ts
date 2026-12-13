@@ -23,6 +23,7 @@ export interface KbSearchFilters {
   dateFrom?: string
   dateTo?: string
   sourceType?: KbSourceType
+  agentKind?: import('../../../shared/kb.ts').KbAgentKind
   privacy?: KbPrivacy
   excludePrivate?: boolean
 }
@@ -59,6 +60,8 @@ export interface KbSearchHit {
   status: KbEntryStatus
   supersededBy: string | null
   sourceType: KbSourceType
+  agentKind?: import('../../../shared/kb.ts').KbAgentKind
+  agentOccurredAt?: string
   capturedAt: string
   updatedAt: string
   score: number
@@ -99,6 +102,7 @@ function hasActiveFilters(filters?: KbSearchFilters): boolean {
       filters.dateFrom?.trim() ||
       filters.dateTo?.trim() ||
       filters.sourceType ||
+      filters.agentKind ||
       filters.privacy ||
       filters.excludePrivate
   )
@@ -119,7 +123,13 @@ function matchesDateBound(docDateIso: string, bound: string, kind: 'from' | 'to'
   return kind === 'from' ? docMs >= boundMs : docMs <= boundMs
 }
 
+function evidenceDate(doc: Pick<KbDocumentRecord, 'sourceType' | 'agentOccurredAt' | 'updatedAt' | 'capturedAt'>): string {
+  return doc.sourceType === 'agent' ? doc.agentOccurredAt || '' : doc.updatedAt || doc.capturedAt || ''
+}
+
 function matchesFilters(doc: KbDocumentRecord, filters?: KbSearchFilters): boolean {
+  if (doc.sourceType === 'agent' && (!doc.agentKind || doc.status !== 'active')) return false
+  if (filters?.agentKind && doc.agentKind !== filters.agentKind) return false
   if (!filters) return true
   if (filters.excludePrivate && doc.privacy === 'private') return false
   if (filters.privacy && doc.privacy !== filters.privacy) return false
@@ -138,9 +148,10 @@ function matchesFilters(doc: KbDocumentRecord, filters?: KbSearchFilters): boole
       if (!docTagsLower.has(tag.toLowerCase())) return false
     }
   }
-  const docTimestamp = doc.updatedAt || doc.capturedAt
+  const docTimestamp = evidenceDate(doc)
   const dateFrom = filters.dateFrom?.trim()
   const dateTo = filters.dateTo?.trim()
+  if (!docTimestamp && (dateFrom || dateTo)) return false
   if (dateFrom && !matchesDateBound(docTimestamp, dateFrom, 'from')) return false
   if (dateTo && !matchesDateBound(docTimestamp, dateTo, 'to')) return false
   return true
@@ -227,10 +238,13 @@ export function hybridSearch(
   const filters = params.filters
 
   if (params.query.trim() === '' && params.queryVector == null) {
-    const matchedDocs = store
+    const candidates = store
       .listAllDocuments()
       .filter((doc) => matchesFilters(doc, filters))
-      .slice(0, limit)
+    if (candidates.some(doc => doc.sourceType === 'agent')) {
+      candidates.sort((a, b) => evidenceDate(b).localeCompare(evidenceDate(a)))
+    }
+    const matchedDocs = candidates.slice(0, limit)
 
     const previewChunks =
       matchedDocs.length > 0
@@ -271,6 +285,7 @@ export function hybridSearch(
         status: doc.status,
         supersededBy: doc.supersededBy,
         sourceType: doc.sourceType,
+        ...(doc.agentKind ? { agentKind: doc.agentKind, agentOccurredAt: doc.agentOccurredAt } : {}),
         capturedAt: doc.capturedAt,
         updatedAt: doc.updatedAt,
         score: 0,
@@ -311,6 +326,7 @@ export function hybridSearch(
     }
     const needsPrecise =
       Boolean(filters?.categoryPrefix) ||
+      Boolean(filters?.agentKind) ||
       Boolean(filters?.tags && filters.tags.length > 0) ||
       Boolean(filters?.dateFrom?.trim()) ||
       Boolean(filters?.dateTo?.trim())
@@ -457,6 +473,7 @@ export function hybridSearch(
       status: doc.status,
       supersededBy: doc.supersededBy,
       sourceType: doc.sourceType,
+      ...(doc.agentKind ? { agentKind: doc.agentKind, agentOccurredAt: doc.agentOccurredAt } : {}),
       capturedAt: doc.capturedAt,
       updatedAt: doc.updatedAt,
       score: entry.maxScore,
@@ -469,7 +486,7 @@ export function hybridSearch(
   hits.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score
     if (b.maxVectorScore !== a.maxVectorScore) return b.maxVectorScore - a.maxVectorScore
-    if (b.updatedAt !== a.updatedAt) return b.updatedAt > a.updatedAt ? 1 : -1
+    if (evidenceDate(b) !== evidenceDate(a)) return evidenceDate(b) > evidenceDate(a) ? 1 : -1
     return a.docId - b.docId
   })
 

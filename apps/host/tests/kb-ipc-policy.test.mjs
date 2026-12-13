@@ -8,6 +8,15 @@ import {
 } from '../src/main/ipc/plugin-policy.ts'
 
 const KB_MANAGEMENT_CHANNELS = [
+  'plugin:kb:agent-list',
+  'plugin:kb:agent-settings',
+  'plugin:kb:agent-choose-root',
+  'plugin:kb:agent-scan',
+  'plugin:kb:agent-parse',
+  'plugin:kb:agent-review',
+  'plugin:kb:agent-publish',
+  'plugin:kb:agent-ignore',
+  'plugin:kb:agent-cancel',
   'plugin:kb:search',
   'plugin:kb:get-status',
   'plugin:kb:update-config',

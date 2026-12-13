@@ -50,7 +50,8 @@ export const SOURCE_TYPE_LABELS: Record<KbSourceType, string> = {
   file: '文件',
   mcp: 'MCP',
   confluence: 'Confluence',
-  jira: 'Jira'
+  jira: 'Jira',
+  agent: 'AI 会话'
 }
 
 export const JOB_STATE_META: Record<KbJobState, { label: string; badgeClass: string }> = {
@@ -73,6 +74,7 @@ export const SOURCE_SYNC_STATE_META: Record<KbSourceSyncState, { label: string; 
 }
 
 export const TIMELINE_KIND_META: Record<KbTimelineEventKind, { label: string; badgeClass: string }> = {
+  'agent-evidence': { label: '会话证据', badgeClass: 'kb-badge-info' },
   captured: { label: '收录', badgeClass: 'kb-badge-info' },
   updated: { label: '更新', badgeClass: 'kb-badge-ok' },
   superseded: { label: '已过时', badgeClass: 'kb-badge-warn' }

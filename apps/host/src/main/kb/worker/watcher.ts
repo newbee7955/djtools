@@ -4,6 +4,7 @@ import { lstat, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/prom
 import path from 'node:path'
 import {
   KB_ENTRY_TYPE_ID_RE,
+  KB_SOURCE_TYPES,
   type KbAiStatus,
   type KbEntryStatus,
   type KbEntryType,
@@ -11,7 +12,7 @@ import {
   type KbSourceType
 } from '../../../shared/kb.ts'
 import { BGE_DIMS, BGE_MODEL_ID } from '../embedding-models.ts'
-import { parseEntryMarkdown } from '../entry-writer.ts'
+import { cleanAgentSource, parseEntryMarkdown } from '../entry-writer.ts'
 import { chunkMarkdownEntry } from './chunker.ts'
 import type { EmbedderLike } from './embedder.ts'
 import { l2Normalize, quantizeInt8 } from './quantize.ts'
@@ -87,7 +88,7 @@ const PRIORITY_RANK: Record<KbTaskPriority, number> = {
 }
 
 const DEFAULT_DEBOUNCE_MS = 2000
-const VALID_SOURCE_TYPES = new Set<KbSourceType>(['screenshot', 'clipboard', 'file', 'mcp', 'confluence', 'jira'])
+const VALID_SOURCE_TYPES = new Set<KbSourceType>(KB_SOURCE_TYPES)
 const VALID_AI_STATUSES = new Set<KbAiStatus>(['done', 'pending', 'skipped'])
 
 function sha256Hex(text: string): string {
@@ -1260,6 +1261,7 @@ export class KbIndexCoordinator {
         ? (frontMatter.source as Record<string, unknown>)
         : {}
     const rawSourceType = typeof sourceObj.type === 'string' ? sourceObj.type : ''
+    const agent = rawSourceType === 'agent' ? cleanAgentSource(sourceObj.agent) : undefined
     const sourceType: KbSourceType = VALID_SOURCE_TYPES.has(rawSourceType as KbSourceType)
       ? (rawSourceType as KbSourceType)
       : 'file'
@@ -1302,7 +1304,8 @@ export class KbIndexCoordinator {
     })
 
     const activeEmbedder = this.embedder
-    const skipRemotePrivateEmbedding = activeEmbedder?.isRemote === true && privacy === 'private'
+    const skipRemotePrivateEmbedding = activeEmbedder?.isRemote === true &&
+      (privacy === 'private' || (sourceType === 'agent' && (!agent || status !== 'active')))
     const reusableVectors =
       activeEmbedder && !forceReembed && !skipRemotePrivateEmbedding
         ? this.store.getReusableVectors(relPath)
@@ -1412,6 +1415,8 @@ export class KbIndexCoordinator {
       aiStatus,
       sourceRemoteId,
       connectorId,
+      agentKind: agent?.kind,
+      agentOccurredAt: agent?.occurredAt,
       chunks: upsertChunks
     })
 

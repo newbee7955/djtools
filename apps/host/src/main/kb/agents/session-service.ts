@@ -1,0 +1,496 @@
+import { randomBytes } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { dirname, posix, win32 } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type {
+  KbAgentClaim, KbAgentIgnore, KbAgentMode, KbAgentRef, KbAgentReview, KbAgentTask
+} from '@doujiao/plugin-sdk'
+import type { AgentEvent, AgentSourceRow } from './adapter-types.ts'
+import {
+  affectedClaim, decisionsConflict, extractClaims, isReplacement, mergeClaims, recheckClaims, summarizeClaims
+} from './core-claims.ts'
+import { cleanMetadata, digest, prepareMaterial, sessionKey } from './core-material.ts'
+import type { AgentMaterial } from './core-material.ts'
+
+type Privacy = 'private' | 'normal'
+type Metadata = Omit<KbAgentTask, 'key' | 'revision' | 'state' | 'reason' | 'publishedCount'>
+
+interface Dependencies {
+  read: (row: AgentSourceRow) => Promise<AgentEvent[]>
+  summarize?: (prompt: string) => Promise<string>
+  publish: (task: KbAgentTask, claim: KbAgentClaim, privacy: Privacy, previousPaths: string[]) => Promise<string>
+  suspend?: (paths: string[]) => Promise<void>
+}
+
+interface SessionRow {
+  key: string
+  revision: number
+  active: number
+  unavailable: string | null
+  metadata: string
+  processed_hash: string | null
+  processed_mode: KbAgentMode | null
+  processed_revision: number | null
+  event_range: string | null
+  failed_revision: number | null
+  failure: string | null
+  ignored_revision: number | null
+  ignored_always: number
+  done?: number
+}
+
+interface VersionRow {
+  mode: KbAgentMode
+  review: string
+  fingerprints: string
+  restricted: number
+  done: number
+}
+
+interface PublishedRow {
+  id: string
+  path: string
+  payload: string
+  current: number
+  suspended: number
+}
+
+interface PublishedDecision {
+  text: string
+  at: string | null
+}
+
+const SCHEMA = [
+  'PRAGMA foreign_keys = ON',
+  'PRAGMA busy_timeout = 5000',
+  'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS sessions (' +
+    'key TEXT PRIMARY KEY, revision INTEGER NOT NULL, hint TEXT NOT NULL, active INTEGER NOT NULL, ' +
+    'unavailable TEXT, metadata TEXT NOT NULL, processed_hash TEXT, processed_mode TEXT, processed_revision INTEGER, event_range TEXT, ' +
+    'failed_revision INTEGER, failure TEXT, ignored_revision INTEGER, ignored_always INTEGER NOT NULL DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS versions (' +
+    'session_key TEXT NOT NULL REFERENCES sessions(key), hash TEXT NOT NULL, mode TEXT NOT NULL, review TEXT NOT NULL, ' +
+    'fingerprints TEXT NOT NULL, restricted INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, ' +
+    'PRIMARY KEY (session_key, hash, mode))',
+  'CREATE TABLE IF NOT EXISTS publications (' +
+    'session_key TEXT NOT NULL REFERENCES sessions(key), id TEXT NOT NULL, path TEXT NOT NULL, ' +
+    'payload TEXT NOT NULL, project_key TEXT, current INTEGER NOT NULL DEFAULT 1, suspended INTEGER NOT NULL DEFAULT 0, ' +
+    'PRIMARY KEY (session_key, id))'
+].join(';\n')
+const SUSPENSION_WARNING = '部分旧知识仍处于暂停状态，请复核历史记录及其证据。'
+
+function isoDate(value: string | undefined): string | undefined {
+  return value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : undefined
+}
+
+function storedMetadata(row: AgentSourceRow): Metadata {
+  return {
+    kind: row.kind, title: cleanMetadata(row.title) ?? '未命名会话',
+    project: cleanMetadata(row.project), parentId: row.parentId ? sessionKey(row, row.parentId) : undefined,
+    startedAt: isoDate(row.startedAt), updatedAt: isoDate(row.updatedAt), archived: row.archived || undefined
+  }
+}
+
+function validRelativePath(value: string): boolean {
+  return typeof value === 'string' && !!value && !/^(?:[\\/]|[A-Za-z]:)/.test(value) &&
+    !value.split(/[/\\]/).some((part) => part === '..')
+}
+
+function preview(version: VersionRow): Pick<KbAgentReview, 'claims' | 'warnings'> {
+  return JSON.parse(version.review)
+}
+
+export class AgentSessionService {
+  private readonly db: DatabaseSync
+  private readonly salt: string
+  private readonly deps: Dependencies
+  private sources = new Map<string, AgentSourceRow>()
+  private readonly running = new Set<string>()
+
+  constructor(dbPath: string, deps: Dependencies) {
+    this.deps = deps
+    if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
+    this.db = new DatabaseSync(dbPath)
+    this.db.exec(SCHEMA)
+    if (!this.db.prepare('PRAGMA table_info(sessions)').all().some((column) => column.name === 'event_range')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN event_range TEXT')
+    }
+    if (!this.db.prepare('PRAGMA table_info(publications)').all().some((column) => column.name === 'project_key')) {
+      this.db.exec('ALTER TABLE publications ADD COLUMN project_key TEXT')
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS publications_project ON publications(project_key) WHERE current = 1 AND suspended = 0')
+    this.db.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES ('fingerprint-salt', ?)")
+      .run(randomBytes(32).toString('hex'))
+    this.salt = String(this.db.prepare("SELECT value FROM settings WHERE key = 'fingerprint-salt'").get()?.value)
+  }
+
+  discover(rows: AgentSourceRow[]): void {
+    const discovered = new Map<string, AgentSourceRow>()
+    for (const row of rows) {
+      const key = sessionKey(row)
+      if (!discovered.has(key) || (!!discovered.get(key)?.unavailable && !row.unavailable)) {
+        discovered.set(key, row)
+      }
+    }
+    this.transaction(() => {
+      const missing = this.db.prepare('UPDATE sessions SET active = 0 WHERE key = ?')
+      for (const { key } of this.db.prepare('SELECT key FROM sessions WHERE active = 1').all()) {
+        if (!discovered.has(String(key))) missing.run(key)
+      }
+      const update = this.db.prepare(
+        'INSERT INTO sessions(key, revision, hint, active, unavailable, metadata) VALUES (?, 1, ?, 1, ?, ?) ' +
+        'ON CONFLICT(key) DO UPDATE SET active = 1, revision = ' +
+        'sessions.revision + CASE WHEN sessions.hint <> excluded.hint THEN 1 ELSE 0 END, ' +
+        'hint = excluded.hint, unavailable = excluded.unavailable, metadata = excluded.metadata ' +
+        'WHERE sessions.active = 0 OR sessions.hint <> excluded.hint OR ' +
+        'sessions.unavailable IS NOT excluded.unavailable OR sessions.metadata <> excluded.metadata'
+      )
+      for (const [key, row] of discovered) {
+        const hint = digest([row.hint, !!row.unavailable])
+        update.run(key, hint, cleanMetadata(row.unavailable) ?? null, JSON.stringify(storedMetadata(row)))
+      }
+    })
+    this.sources = discovered
+  }
+
+  list(): KbAgentTask[] {
+    // Listing thousands of tasks should never load the stored evidence or event fingerprints.
+    const rows = this.db.prepare(
+      'SELECT s.*, v.done FROM sessions s LEFT JOIN versions v ON ' +
+      'v.session_key = s.key AND v.hash = s.processed_hash AND v.mode = s.processed_mode'
+    ).all() as unknown as SessionRow[]
+    const counts = this.db.prepare(
+      'SELECT session_key, COUNT(*) AS count FROM publications WHERE current = 1 AND suspended = 0 GROUP BY session_key'
+    ).all()
+    const published = new Map(counts.map((item) => [String(item.session_key), Number(item.count)]))
+    const suspended = this.db.prepare(
+      'SELECT DISTINCT session_key FROM publications WHERE current = 1 AND suspended = 1'
+    ).all()
+    const suspendedKeys = new Set(suspended.map((row) => row.session_key))
+    return rows.map((row) => this.task(row, published.get(row.key), suspendedKeys.has(row.key))).sort((left, right) =>
+      (right.updatedAt ?? right.startedAt ?? '').localeCompare(left.updatedAt ?? left.startedAt ?? '') ||
+      left.title.localeCompare(right.title) || left.key.localeCompare(right.key)
+    )
+  }
+
+  async parse(ref: KbAgentRef, mode: KbAgentMode): Promise<void> {
+    await this.exclusive(ref, async () => {
+      const current = this.requireCurrent(ref)
+      if (mode !== 'ai' && mode !== 'local') throw new Error('无效的会话解析方式。')
+      try {
+        const material = await this.readMaterial(ref)
+        const existing = this.publications(ref.key)
+        if (current.processed_hash && current.processed_revision === ref.revision && current.processed_hash !== material.hash) {
+          await this.invalidate(ref, material, existing)
+        }
+        await this.suspendAffected(ref, material, existing)
+        this.requireCurrent(ref)
+        if (mode === 'ai' && material.restricted) throw new Error('检测到私密或敏感内容，请使用本地解析。')
+        const cached = this.completedVersion(ref.key, material.hash) ?? this.version(ref.key, material.hash, mode)
+        if (cached) {
+          this.setProcessed(ref, material, cached.mode)
+          return
+        }
+        const previous = current.processed_hash && current.processed_mode
+          ? this.version(ref.key, current.processed_hash, current.processed_mode) : undefined
+        const fingerprints = previous ? JSON.parse(previous.fingerprints) as string[] : []
+        const append = !!previous && fingerprints.length < material.fingerprints.length &&
+          fingerprints.every((fingerprint, index) => fingerprint === material.fingerprints[index])
+        const old = new Set(append ? fingerprints : [])
+        const fresh = material.evidence.filter((event) => !old.has(event.fingerprint))
+        const publishedClaims = existing.filter((item) => item.current).map((item) => JSON.parse(item.payload) as KbAgentClaim)
+        const pending = append && previous && !previous.done ? preview(previous).claims : []
+        const warnings: string[] = []
+        if (material.redacted) warnings.push('已移除检测到的敏感字段。')
+        if (material.restricted) warnings.push('此会话仅允许本地解析，核准的候选只能发布为私密知识。')
+        if (previous && !append && current.processed_hash !== material.hash) {
+          warnings.push('已重新核对来源内容，旧证据可能已经失效。')
+        }
+        let claims: KbAgentClaim[]
+        if (mode === 'ai') {
+          if (!this.deps.summarize) throw new Error('没有可用的会话摘要模型。')
+          const summarize = this.deps.summarize
+          const result = await summarizeClaims(fresh, material.evidence, [...pending, ...publishedClaims], async (prompt) => {
+            this.requireCurrent(ref)
+            try {
+              return await summarize(prompt)
+            } catch {
+              throw new Error('会话摘要模型调用失败。')
+            }
+          })
+          claims = result.claims
+          if (result.discarded) warnings.push('已移除缺少有效证据或无法核实的模型结果。')
+          await this.verifySource(ref, material.hash)
+        } else {
+          claims = extractClaims(fresh, material.evidence)
+        }
+        const publishedIds = new Set(existing.map((item) => item.id))
+        claims = mergeClaims(recheckClaims(pending, material.evidence), claims).filter((claim) => !publishedIds.has(claim.id))
+        this.requireCurrent(ref)
+        this.transaction(() => {
+          this.db.prepare(
+            'INSERT OR IGNORE INTO versions(session_key, hash, mode, review, fingerprints, restricted) VALUES (?, ?, ?, ?, ?, ?)'
+          ).run(ref.key, material.hash, mode, JSON.stringify({ claims, warnings }), JSON.stringify(material.fingerprints), Number(material.restricted))
+          this.setProcessed(ref, material, mode)
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '会话解析失败。'
+        this.db.prepare(
+          'UPDATE sessions SET failed_revision = ?, failure = ? WHERE key = ? AND revision = ? AND active = 1'
+        ).run(ref.revision, message, ref.key, ref.revision)
+        throw error
+      }
+    })
+  }
+
+  review(ref: KbAgentRef): KbAgentReview {
+    const row = this.requireCurrent(ref)
+    const version = this.currentVersion(ref, row)
+    const result = preview(version)
+    if (this.publications(ref.key).some((item) => item.current && item.suspended)) result.warnings.push(SUSPENSION_WARNING)
+    this.addProjectDecisionNotes(ref.key, result)
+    return { key: ref.key, revision: ref.revision, privateOnly: Boolean(version.restricted), ...result }
+  }
+
+  async publish(ref: KbAgentRef, claimIds: string[], privacy: Privacy): Promise<void> {
+    await this.exclusive(ref, async () => {
+      const row = this.requireCurrent(ref)
+      const version = this.currentVersion(ref, row)
+      if (privacy !== 'private' && privacy !== 'normal') throw new Error('无效的发布隐私设置。')
+      if (version.restricted && privacy !== 'private') throw new Error('私密会话的知识只能发布为私密。')
+      if (!claimIds.length) throw new Error('请选择需要发布的审核结论。')
+      const ids = new Set(claimIds)
+      const claims = preview(version).claims.filter((claim) => ids.has(claim.id))
+      if (claims.length !== ids.size || claims.some((claim) => claim.blockedReason || claim.kind === 'unverified')) {
+        throw new Error('所选结论包含未通过证据检查的审核项。')
+      }
+      const published = this.publications(ref.key)
+      const rowsById = new Map(published.map((item) => [item.id, item]))
+      if (version.done) {
+        if (claims.every((claim) => rowsById.has(claim.id))) return
+        throw new Error('此版本已完成审核。')
+      }
+      const expectedHash = row.processed_hash!
+      const projectKey = this.projectKey(ref.key)
+      await this.verifySource(ref, expectedHash)
+      for (const claim of claims) {
+        if (rowsById.has(claim.id)) continue
+        this.requireCurrent(ref)
+        const replaces = published.filter((item) =>
+          item.current && isReplacement(JSON.parse(item.payload) as KbAgentClaim, claim))
+        let path: string
+        try {
+          path = await this.deps.publish(this.task(row), claim, privacy, replaces.map((item) => item.path))
+        } catch {
+          throw new Error('写入审核结论失败。请检查知识库后重试。')
+        }
+        if (!validRelativePath(path)) throw new Error('发布时未得到有效的知识库相对路径。')
+        this.transaction(() => {
+          this.db.prepare('INSERT INTO publications(session_key, id, path, payload, project_key) VALUES (?, ?, ?, ?, ?)')
+            .run(ref.key, claim.id, path, JSON.stringify(claim), projectKey)
+          for (const item of replaces) {
+            this.db.prepare('UPDATE publications SET current = 0 WHERE session_key = ? AND id = ?').run(ref.key, item.id)
+            item.current = 0
+          }
+        })
+      }
+      await this.verifySource(ref, expectedHash)
+      this.db.prepare('UPDATE versions SET done = 1 WHERE session_key = ? AND hash = ? AND mode = ?')
+        .run(ref.key, expectedHash, version.mode)
+    })
+  }
+
+  ignore(ref: KbAgentRef, mode: KbAgentIgnore): void {
+    if (this.running.has(ref.key)) throw new Error('该会话正在处理中。')
+    this.requireCurrent(ref, true)
+    if (mode === 'restore') {
+      this.db.prepare('UPDATE sessions SET ignored_always = 0, ignored_revision = NULL WHERE key = ?').run(ref.key)
+    } else if (mode === 'always' || mode === 'revision') {
+      this.db.prepare('UPDATE sessions SET ignored_always = ?, ignored_revision = ? WHERE key = ?')
+        .run(Number(mode === 'always'), mode === 'revision' ? ref.revision : null, ref.key)
+    } else {
+      throw new Error('无效的会话忽略方式。')
+    }
+  }
+
+  close(): void {
+    this.db.close()
+  }
+
+  private requireCurrent(ref: KbAgentRef, allowUnavailableOrIgnored = false): SessionRow {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE key = ?').get(ref.key) as unknown as SessionRow | undefined
+    if (!row || row.revision !== ref.revision) throw new Error('会话版本已过期，请刷新任务。')
+    if (!allowUnavailableOrIgnored) {
+      if (!row.active || row.unavailable || !this.sources.has(ref.key)) throw new Error('会话来源不可读取，请刷新任务。')
+      if (row.ignored_always || row.ignored_revision === row.revision) throw new Error('该会话已忽略，请先恢复。')
+    }
+    return row
+  }
+
+  private task(row: SessionRow, publishedCount = 0, suspended = false): KbAgentTask {
+    const base = { ...JSON.parse(row.metadata) as Metadata, key: row.key, revision: row.revision, publishedCount }
+    if (row.processed_revision === row.revision && row.event_range) {
+      const [first, last] = JSON.parse(row.event_range)
+      base.startedAt ??= first
+      base.updatedAt ??= last
+    }
+    if (!row.active || row.unavailable || !this.sources.has(row.key)) {
+      return { ...base, state: 'unavailable', reason: row.unavailable ?? '本次扫描未找到来源。' }
+    }
+    if (row.ignored_always || row.ignored_revision === row.revision) return { ...base, state: 'ignored' }
+    if (row.failed_revision === row.revision) return { ...base, state: 'failed', reason: row.failure ?? undefined }
+    if (row.processed_revision === row.revision && row.processed_hash && row.processed_mode) {
+      return {
+        ...base, state: row.done ? 'done' : 'review',
+        reason: suspended ? SUSPENSION_WARNING : undefined
+      }
+    }
+    return { ...base, state: row.processed_hash ? 'updated' : 'new' }
+  }
+
+  private version(key: string, hash: string, mode: KbAgentMode): VersionRow | undefined {
+    return this.db.prepare('SELECT * FROM versions WHERE session_key = ? AND hash = ? AND mode = ?')
+      .get(key, hash, mode) as unknown as VersionRow | undefined
+  }
+
+  private completedVersion(key: string, hash: string): VersionRow | undefined {
+    return this.db.prepare('SELECT * FROM versions WHERE session_key = ? AND hash = ? AND done = 1')
+      .get(key, hash) as unknown as VersionRow | undefined
+  }
+
+  private currentVersion(ref: KbAgentRef, row: SessionRow): VersionRow {
+    const version = row.processed_hash && row.processed_mode && row.processed_revision === ref.revision
+      ? this.version(ref.key, row.processed_hash, row.processed_mode) : undefined
+    if (!version) throw new Error('会话审核预览已过期或尚未生成。')
+    return version
+  }
+
+  private setProcessed(ref: KbAgentRef, material: AgentMaterial, mode: KbAgentMode): void {
+    let first: string | undefined
+    let last: string | undefined
+    for (const { at } of material.evidence) {
+      if (at && (!first || at < first)) first = at
+      if (at && (!last || at > last)) last = at
+    }
+    this.db.prepare(
+      'UPDATE sessions SET processed_hash = ?, processed_mode = ?, processed_revision = ?, ' +
+      'event_range = ?, failed_revision = NULL, failure = NULL WHERE key = ?'
+    ).run(material.hash, mode, ref.revision, first ? JSON.stringify([first, last]) : null, ref.key)
+  }
+
+  private publications(key: string): PublishedRow[] {
+    return this.db.prepare('SELECT id, path, payload, current, suspended FROM publications WHERE session_key = ?')
+      .all(key) as unknown as PublishedRow[]
+  }
+
+  private projectKey(key: string): string | null {
+    const source = this.sources.get(key)
+    if (!source) return null
+    const path = source.locator.projectPath?.trim()
+    if (path && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)) {
+      return digest([this.salt, win32.normalize(path).replace(/[\\/]+$/, '').toLowerCase()])
+    }
+    if (path && posix.isAbsolute(path)) {
+      return digest([this.salt, posix.normalize(path).replace(/\/+$/, '')])
+    }
+    const name = source.project?.trim().normalize('NFC')
+    return name ? digest([this.salt, source.kind, source.instance, name]) : null
+  }
+
+  private addProjectDecisionNotes(key: string, result: Pick<KbAgentReview, 'claims' | 'warnings'>): void {
+    const projectKey = this.projectKey(key)
+    if (!projectKey || !result.claims.some((claim) => claim.kind === 'decision')) return
+    const others = this.db.prepare(
+      "SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.at') AS at FROM publications " +
+      "WHERE project_key = ? AND session_key <> ? AND current = 1 AND suspended = 0 AND json_extract(payload, '$.kind') = 'decision' " +
+      'ORDER BY at DESC'
+    ).all(projectKey, key) as unknown as PublishedDecision[]
+    let hasConflicts = false
+    let hasOlderCandidate = false
+    for (const claim of result.claims) {
+      if (claim.kind !== 'decision') continue
+      const conflictingTimes = new Set<string>()
+      for (const previous of others) {
+        if (!decisionsConflict(previous.text, claim.text)) continue
+        hasConflicts = true
+        const time = previous.at ?? '未知'
+        conflictingTimes.add(time)
+        if (claim.at && previous.at && Date.parse(claim.at) < Date.parse(previous.at)) hasOlderCandidate = true
+        if (conflictingTimes.size === 3) break
+      }
+      if (conflictingTimes.size) {
+        claim.reviewNotes = [
+          '其他会话中有不同的已发布决策。' +
+          '本候选证据时间 ' + (claim.at ?? '未知') +
+          '，已发布决策证据时间 ' + [...conflictingTimes].join('、') + '。请核对适用范围。'
+        ]
+      }
+    }
+    if (hasConflicts) result.warnings.push('同项目范围可能存在不同的已发布决策，请核对标注的候选。')
+    if (hasOlderCandidate) result.warnings.push('部分候选的证据早于已发布决策，请按决策时间判断是否仍然适用。')
+  }
+
+  private async suspendAffected(ref: KbAgentRef, material: AgentMaterial, rows: PublishedRow[]): Promise<void> {
+    const suspend = this.deps.suspend
+    if (!suspend) return
+    const affected = rows.filter((row) => row.current && !row.suspended &&
+      affectedClaim(JSON.parse(row.payload) as KbAgentClaim, material.evidence))
+    if (!affected.length) return
+    try {
+      await suspend(affected.map((row) => row.path))
+    } catch {
+      throw new Error('无法暂停证据已变化的历史知识，请检查知识库后重试。')
+    }
+    this.transaction(() => {
+      for (const item of affected) {
+        this.db.prepare('UPDATE publications SET suspended = 1 WHERE session_key = ? AND id = ?').run(ref.key, item.id)
+      }
+    })
+  }
+
+  private async readMaterial(ref: KbAgentRef): Promise<AgentMaterial> {
+    this.requireCurrent(ref)
+    const source = this.sources.get(ref.key)!
+    let material: AgentMaterial
+    try {
+      material = prepareMaterial(source, await this.deps.read(source), this.salt)
+    } catch {
+      throw new Error('无法读取完整的会话正文，请刷新来源后重试。')
+    }
+    this.requireCurrent(ref)
+    return material
+  }
+
+  private async verifySource(ref: KbAgentRef, expectedHash: string): Promise<void> {
+    const actual = await this.readMaterial(ref)
+    if (actual.hash !== expectedHash) await this.invalidate(ref, actual, this.publications(ref.key))
+  }
+
+  private async invalidate(ref: KbAgentRef, material: AgentMaterial, published: PublishedRow[]): Promise<never> {
+    this.db.prepare('UPDATE sessions SET revision = revision + 1 WHERE key = ? AND revision = ?').run(ref.key, ref.revision)
+    await this.suspendAffected(ref, material, published)
+    throw new Error('会话内容已变化，审核预览过期，请重新解析。')
+  }
+
+  private async exclusive(ref: KbAgentRef, run: () => Promise<void>): Promise<void> {
+    if (this.running.has(ref.key)) throw new Error('该会话正在处理中。')
+    this.running.add(ref.key)
+    try {
+      await run()
+    } finally {
+      this.running.delete(ref.key)
+    }
+  }
+
+  private transaction<T>(run: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = run()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+}

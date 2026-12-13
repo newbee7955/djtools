@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  KbAgentKind,
   KbCancelAskResult,
   KbCategoryOrganizeResult,
   KbChatScope,
@@ -23,6 +24,7 @@ import type {
   KbTagOrganizeResult,
   KbTaxonomyResponse
 } from '@doujiao/plugin-sdk'
+import { AGENT_KIND_LABELS } from '../utils/agent-sessions'
 import {
   SOURCE_TYPE_LABELS,
   extractEntryDisplayTitle,
@@ -42,6 +44,7 @@ const SEARCH_LIMIT = 20
 interface SearchTabProps {
   status: KbStatusResponse | null
   taxonomy: KbTaxonomyResponse | null
+  agentSourcesAvailable: boolean
   onSearch: (query: string, filters?: KbSearchFilters, limit?: number) => Promise<KbSearchResponse>
   onOpenEntry: (relativePath: string, heading?: string) => Promise<void>
   onGoSettings: () => void
@@ -94,6 +97,7 @@ function HighlightText({ text, terms }: { text: string; terms: string[] }) {
 export function SearchTab({
   status,
   taxonomy,
+  agentSourcesAvailable,
   onSearch,
   onOpenEntry,
   onGoSettings,
@@ -119,6 +123,7 @@ export function SearchTab({
   const [categoryPrefix, setCategoryPrefix] = useState('')
   const [entryType, setEntryType] = useState<'' | KbEntryType>('')
   const [sourceType, setSourceType] = useState<'' | KbSourceType>('')
+  const [agentKind, setAgentKind] = useState<'' | KbAgentKind>('')
   const [tagsInput, setTagsInput] = useState('')
   const [privacyMode, setPrivacyMode] = useState<PrivacyFilterValue>('')
   const [dateFrom, setDateFrom] = useState('')
@@ -196,6 +201,7 @@ export function SearchTab({
     if (categoryPrefix.trim()) filters.categoryPrefix = categoryPrefix.trim()
     if (entryType) filters.type = entryType
     if (sourceType) filters.sourceType = sourceType
+    if (sourceType === 'agent' && agentKind) filters.agentKind = agentKind
     if (parsedTags.length > 0) filters.tags = parsedTags
     if (privacyMode === 'normal' || privacyMode === 'private') {
       filters.privacy = privacyMode as KbPrivacy
@@ -205,7 +211,7 @@ export function SearchTab({
     if (dateFrom) filters.dateFrom = dateFrom
     if (dateTo) filters.dateTo = dateTo
     return Object.keys(filters).length > 0 ? filters : undefined
-  }, [space, categoryPrefix, entryType, sourceType, parsedTags, privacyMode, dateFrom, dateTo])
+  }, [space, categoryPrefix, entryType, sourceType, agentKind, parsedTags, privacyMode, dateFrom, dateTo])
 
   const executeSearch = useCallback(
     async (rawQuery: string, filters?: KbSearchFilters, allowBrowseAll = false) => {
@@ -280,6 +286,7 @@ export function SearchTab({
     setCategoryPrefix('')
     setEntryType('')
     setSourceType('')
+    setAgentKind('')
     setTagsInput('')
     setPrivacyMode('')
     setDateFrom('')
@@ -293,6 +300,7 @@ export function SearchTab({
     setCategoryPrefix('')
     setEntryType('')
     setSourceType('')
+    setAgentKind('')
     setTagsInput('')
     setPrivacyMode('')
     setDateFrom('')
@@ -405,7 +413,8 @@ export function SearchTab({
       parts.push(`类型：${getEntryTypeLabel(entryType, entryTypes)}`)
     }
     if (sourceType) {
-      parts.push(`来源：${SOURCE_TYPE_LABELS[sourceType] || sourceType}`)
+      const kindLabel = sourceType === 'agent' && agentKind ? ` / ${AGENT_KIND_LABELS[agentKind]}` : ''
+      parts.push(`来源 ${SOURCE_TYPE_LABELS[sourceType] || sourceType}${kindLabel}`)
     }
     if (parsedTags.length > 0) {
       parts.push(`标签：${parsedTags.map((t) => `#${t}`).join('、')}`)
@@ -420,7 +429,7 @@ export function SearchTab({
       return '全部条目'
     }
     return parts.join(' · ')
-  }, [space, categoryPrefix, entryType, entryTypes, sourceType, parsedTags, privacyMode, dateFrom, dateTo, browseAll])
+  }, [space, categoryPrefix, entryType, entryTypes, sourceType, agentKind, parsedTags, privacyMode, dateFrom, dateTo, browseAll])
 
   const nonPrivateHits = useMemo(() => {
     if (!response) return []
@@ -710,16 +719,29 @@ export function SearchTab({
               value={sourceType}
               onChange={(e) => {
                 immediateSearchRef.current = true
-                setSourceType(e.target.value as '' | KbSourceType)
+                const next = e.target.value as '' | KbSourceType
+                setSourceType(next)
+                if (next !== 'agent') setAgentKind('')
               }}
             >
               <option value="">全部来源</option>
-              {(Object.keys(SOURCE_TYPE_LABELS) as KbSourceType[]).map((st) => (
+              {(Object.keys(SOURCE_TYPE_LABELS) as KbSourceType[]).filter((st) => st !== 'agent' || agentSourcesAvailable).map((st) => (
                 <option key={st} value={st}>
                   {SOURCE_TYPE_LABELS[st]}
                 </option>
               ))}
             </select>
+
+            {sourceType === 'agent' && agentSourcesAvailable && (
+              <select className="kb-select" aria-label="AI 会话来源" value={agentKind}
+                onChange={(event) => {
+                  immediateSearchRef.current = true
+                  setAgentKind(event.currentTarget.value as '' | KbAgentKind)
+                }}>
+                <option value="">全部 AI 会话</option>
+                {Object.entries(AGENT_KIND_LABELS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+              </select>
+            )}
 
             <input
               type="text"
@@ -1023,7 +1045,8 @@ function SearchResultCard({
   onToggleTag: (tag: string) => void
 }) {
   const pathDisplay = hit.category ? `${hit.space} / ${hit.category}` : hit.space
-  const dateDisplay = formatShortDate(hit.updatedAt || hit.capturedAt)
+  const dateDisplay = hit.sourceType === 'agent'
+    ? formatShortDate(hit.agentOccurredAt) || '证据时间未知' : formatShortDate(hit.updatedAt || hit.capturedAt)
   const supersededPath = hit.supersededBy
   const supersededLabel = hit.supersededByTitle || (supersededPath ? extractEntryDisplayTitle(supersededPath) : '')
   const hasLinkedSource = hit.sourceType === 'file' && Boolean(hit.sourcePath)
@@ -1047,6 +1070,9 @@ function SearchResultCard({
 
             <span className="kb-badge kb-badge-info">{getEntryTypeLabel(hit.type, entryTypes)}</span>
             <span className="kb-badge kb-badge-muted">{SOURCE_TYPE_LABELS[hit.sourceType] || hit.sourceType}</span>
+            {hit.sourceType === 'agent' && hit.agentKind && (
+              <span className="kb-badge kb-badge-muted">{AGENT_KIND_LABELS[hit.agentKind]}</span>
+            )}
             {hit.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
             {hit.status === 'superseded' && <span className="kb-badge kb-badge-warn">已过时</span>}
             {hit.status === 'superseded' && supersededPath && (
@@ -1087,7 +1113,7 @@ function SearchResultCard({
             >
               📁 {pathDisplay}
             </button>
-            {dateDisplay && <span>· {dateDisplay}</span>}
+            {dateDisplay && <span>· {hit.agentOccurredAt ? '结论 ' : ''}{dateDisplay}</span>}
             {hit.tags.map((tag) => {
               const tagActive = selectedTagSet.has(tag.toLowerCase())
               return (

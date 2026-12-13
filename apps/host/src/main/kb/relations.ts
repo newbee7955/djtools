@@ -140,7 +140,8 @@ export async function findRelationCandidates(
       const rawMarkdown = await readFile(absPath, 'utf8')
       const { frontMatter, body } = parseEntryMarkdown(rawMarkdown)
       const normalizedFm = normalizeParsedFrontMatter(frontMatter)
-      if (normalizedFm.privacy === 'private') {
+      if (normalizedFm.privacy === 'private' ||
+          (normalizedFm.source.type === 'agent' && (!normalizedFm.source.agent || normalizedFm.status !== 'active'))) {
         continue
       }
       excerpt = body.trim().slice(0, MAX_CANDIDATE_EXCERPT_CHARS)

@@ -669,6 +669,22 @@ const sdk: DoujiaoSDK = {
     getTaxonomy: () => ipcRenderer.invoke('plugin:kb:get-taxonomy'),
     renameCategory: (request) => ipcRenderer.invoke('plugin:kb:rename-category', request),
     renameTag: (request) => ipcRenderer.invoke('plugin:kb:rename-tag', request),
+    agents: {
+      list: () => ipcRenderer.invoke('plugin:kb:agent-list'),
+      scan: () => ipcRenderer.invoke('plugin:kb:agent-scan'),
+      settings: (input) => ipcRenderer.invoke('plugin:kb:agent-settings', input),
+      chooseRoot: (kind, mode) => ipcRenderer.invoke('plugin:kb:agent-choose-root', kind, mode),
+      parse: (refs, mode, modelToken) => ipcRenderer.invoke('plugin:kb:agent-parse', refs, mode, modelToken),
+      review: (ref) => ipcRenderer.invoke('plugin:kb:agent-review', ref),
+      publish: (items, privacy) => ipcRenderer.invoke('plugin:kb:agent-publish', items, privacy),
+      ignore: (refs, mode) => ipcRenderer.invoke('plugin:kb:agent-ignore', refs, mode),
+      cancel: () => ipcRenderer.invoke('plugin:kb:agent-cancel'),
+      onProgress: (callback) => {
+        const handler = (_: Electron.IpcRendererEvent, event: import('@doujiao/plugin-sdk').KbAgentProgress) => callback(event)
+        ipcRenderer.on('plugin:kb:agent-progress', handler)
+        return () => { ipcRenderer.removeListener('plugin:kb:agent-progress', handler) }
+      }
+    },
     connectors: {
       list: () => ipcRenderer.invoke('plugin:kb:connector-list'),
       save: (input) => ipcRenderer.invoke('plugin:kb:connector-save', input),

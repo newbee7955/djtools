@@ -121,6 +121,9 @@ async function readParsedEntryFromDisk(
   const rawMarkdown = await readFile(absPath, 'utf8')
   const { frontMatter: rawFm, body } = parseEntryMarkdown(rawMarkdown)
   const frontMatter = normalizeParsedFrontMatter(rawFm)
+  if (frontMatter.source.type === 'agent' && (!frontMatter.source.agent || frontMatter.status !== 'active')) {
+    throw new Error(GENERIC_ACCESS_ERROR)
+  }
   return { normalizedPath, frontMatter, body }
 }
 

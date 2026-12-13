@@ -68,7 +68,8 @@ export function RagMessageExtras({
           <div className="flex flex-wrap gap-2">
             {citations!.map((cit) => {
               const scopeLabel = cit.category ? `${cit.space}/${cit.category}` : cit.space
-              const dateLabel = formatShortDate(cit.updatedAt || cit.capturedAt)
+              const dateLabel = cit.agentOccurredAt === undefined
+                ? formatShortDate(cit.updatedAt || cit.capturedAt) : formatShortDate(cit.agentOccurredAt ?? undefined) || '证据时间未知'
               const statusLabel = cit.status === 'superseded' ? '已过时' : '有效'
               const isSuperseded = cit.status === 'superseded'
               return (

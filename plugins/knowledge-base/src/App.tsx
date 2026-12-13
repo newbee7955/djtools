@@ -27,10 +27,11 @@ import { ChatTab } from './components/ChatTab'
 import { TimelineTab } from './components/TimelineTab'
 import { RecordsTab } from './components/RecordsTab'
 import { ConnectorsTab } from './components/ConnectorsTab'
+import { AgentSessionsTab } from './components/AgentSessionsTab'
 import { SettingsTab } from './components/SettingsTab'
 import { DirectoryIngestModal } from './components/DirectoryIngestModal'
 
-type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'connectors' | 'settings'
+type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'connectors' | 'agents' | 'settings'
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('search')
@@ -835,6 +836,13 @@ export default function App() {
         >
           连接器
         </button>
+        <button
+          className={`kb-tab ${tab === 'agents' ? 'active' : ''}`}
+          aria-current={tab === 'agents' ? 'page' : undefined}
+          onClick={() => setTab('agents')}
+        >
+          AI 会话
+        </button>
         <button className={`kb-tab ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
           设置
           {status && !status.index.modelReady && (
@@ -851,6 +859,7 @@ export default function App() {
           key={kbRootKey}
           status={status}
           taxonomy={taxonomy}
+          agentSourcesAvailable={Boolean(api?.agents)}
           onSearch={handleSearch}
           onOpenEntry={handleOpenEntry}
           onGoSettings={() => setTab('settings')}
@@ -929,6 +938,11 @@ export default function App() {
 
       <div className={tab === 'connectors' ? '' : 'hidden'}>
         <ConnectorsTab key={kbRootKey} status={status} active={tab === 'connectors'} />
+      </div>
+
+      <div className={tab === 'agents' ? '' : 'hidden'}>
+        <AgentSessionsTab key={kbRootKey} api={api?.agents} active={tab === 'agents'}
+          onPublished={() => { void refreshAll() }} />
       </div>
 
       <div className={tab === 'settings' ? '' : 'hidden'}>

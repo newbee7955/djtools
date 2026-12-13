@@ -7,6 +7,8 @@ import { workspaceChild } from '../services/workspace-path.ts'
 import {
   DEFAULT_KB_ENTRY_TYPES,
   KB_ENTRY_TYPE_ID_RE,
+  KB_SOURCE_TYPES,
+  isKbAgentKind,
   type KbAiMeta,
   type KbAiStatus,
   type KbConnectorProvider,
@@ -89,6 +91,25 @@ function cleanRemoteRef(remote: KbSourceMeta['remote']): KbSourceMeta['remote'] 
   return cleaned
 }
 
+export function cleanAgentSource(raw: unknown): KbSourceMeta['agent'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  const a = raw as Record<string, unknown>
+  const id = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,160}$/.test(v)
+  const time = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v))
+  if (!isKbAgentKind(a.kind) || !id(a.key) || !Number.isSafeInteger(a.revision) || Number(a.revision) < 1 ||
+      !id(a.claimId) || (a.claimKind !== 'decision' && a.claimKind !== 'fact') || !time(a.reviewedAt) ||
+      !Array.isArray(a.evidenceIds) || !a.evidenceIds.length || a.evidenceIds.length > 500 || !a.evidenceIds.every(id)) return
+  const out: NonNullable<KbSourceMeta['agent']> = {
+    kind: a.kind, key: a.key, revision: Number(a.revision), claimId: a.claimId,
+    claimKind: a.claimKind, reviewedAt: a.reviewedAt, evidenceIds: [...a.evidenceIds]
+  }
+  for (const field of ['startedAt', 'lastActivityAt', 'occurredAt'] as const) {
+    const value = a[field]
+    if (time(value)) out[field] = value
+  }
+  return out
+}
+
 function cleanSourceMeta(source: KbSourceMeta): KbSourceMeta {
   const cleaned: KbSourceMeta = {
     type: source.type,
@@ -101,6 +122,8 @@ function cleanSourceMeta(source: KbSourceMeta): KbSourceMeta {
   if (source.mode !== undefined) cleaned.mode = source.mode
   const remote = cleanRemoteRef(source.remote)
   if (remote) cleaned.remote = remote
+  const agent = source.type === 'agent' && cleanAgentSource(source.agent)
+  if (agent) cleaned.agent = agent
   return cleaned
 }
 
@@ -156,20 +179,14 @@ export function normalizeParsedFrontMatter(raw: Record<string, unknown>): KbFron
     raw.source && typeof raw.source === 'object' && !Array.isArray(raw.source)
       ? (raw.source as Record<string, unknown>)
       : {}
-  const sourceType: KbSourceType =
-    rawSource.type === 'screenshot' ||
-    rawSource.type === 'clipboard' ||
-    rawSource.type === 'file' ||
-    rawSource.type === 'mcp' ||
-    rawSource.type === 'confluence' ||
-    rawSource.type === 'jira'
-      ? rawSource.type
-      : 'file'
+  const sourceType: KbSourceType = KB_SOURCE_TYPES.find((type) => type === rawSource.type) ?? 'file'
   const source: KbSourceMeta = {
     type: sourceType,
     sha256: typeof rawSource.sha256 === 'string' ? rawSource.sha256 : ''
   }
   if (typeof rawSource.name === 'string') source.name = rawSource.name
+  const agent = sourceType === 'agent' && cleanAgentSource(rawSource.agent)
+  if (agent) source.agent = agent
   if (typeof rawSource.path === 'string') source.path = rawSource.path
   if (typeof rawSource.size === 'number' && Number.isFinite(rawSource.size)) source.size = rawSource.size
   if (typeof rawSource.mtime === 'number' && Number.isFinite(rawSource.mtime)) source.mtime = Math.round(rawSource.mtime)
@@ -443,6 +460,20 @@ export async function writeKbEntryAtomic(rootDir: string, params: WriteKbEntryPa
   await mkdir(targetDirAbs, { recursive: true })
 
   let candidateRel = `${dirRel}/${datePrefix}-${safeTitle}.md`
+  // Session revisions can be retried after a crash between the file write and the review DB commit.
+  if (params.source.type === 'agent') {
+    const agent = cleanAgentSource(params.source.agent)
+    if (!agent || !/^[a-f0-9]{64}$/.test(params.source.sha256)) throw Error('会话证据无效')
+    candidateRel = `${dirRel}/${params.source.sha256}.md`
+    const existing = workspaceChild(rootDir, candidateRel, false)
+    if (existsSync(existing)) {
+      const fm = normalizeParsedFrontMatter(parseEntryMarkdown(await readFile(existing, 'utf8')).frontMatter)
+      if (fm.source.agent?.key !== agent.key || fm.source.agent.claimId !== agent.claimId ||
+          fm.source.sha256 !== params.source.sha256 || fm.privacy !== params.privacy || fm.status !== 'active')
+        throw Error('已有条目与审核结果不一致，请检查后重试')
+      return { relativePath: candidateRel, absPath: existing, contentHash: fm.contentHash, frontMatter: fm }
+    }
+  }
   let suffix = 2
   while (existsSync(workspaceChild(rootDir, candidateRel, false))) {
     candidateRel = `${dirRel}/${datePrefix}-${safeTitle}-${suffix}.md`

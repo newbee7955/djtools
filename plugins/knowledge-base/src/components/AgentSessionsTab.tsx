@@ -1,0 +1,394 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  KbAgentApi,
+  KbAgentIgnore,
+  KbAgentMode,
+  KbAgentProgress,
+  KbAgentPublish,
+  KbAgentRef,
+  KbAgentReview,
+  KbAgentSnapshot,
+  KbAgentTask,
+  KbPrivacy
+} from '@doujiao/plugin-sdk'
+import {
+  AGENT_BATCH_LIMIT,
+  AGENT_KIND_LABELS,
+  agentRef,
+  filterAgentTasks,
+  getAgentPublishItems,
+  isAgentPending,
+  reconcileAgentSelection,
+  toggleAgentPage,
+  type AgentReviewDraft,
+  type AgentTaskFilters
+} from '../utils/agent-sessions'
+import { formatDateTime } from '../utils/format'
+import { AGENT_STATE_META, AgentSessionFilters, AgentSessionSources } from './AgentSessionControls'
+import { AgentSessionConfirmation, AgentSessionReview } from './AgentSessionReview'
+
+const PAGE_SIZE = 20
+const ACTION_LABELS = {
+  load: '加载会话清单',
+  scan: '扫描会话来源',
+  settings: '保存扫描设置',
+  source: '更新来源目录',
+  parse: '解析会话',
+  review: '读取待审结论',
+  publish: '写入知识库',
+  ignore: '更新会话处理状态'
+}
+type Action = keyof typeof ACTION_LABELS
+type ConfirmAction =
+  | { type: 'ai'; tasks: KbAgentTask[]; model: string; modelToken: string }
+  | { type: 'publish'; tasks: KbAgentTask[]; claimCount: number; items: KbAgentPublish[]; privateOnly: boolean }
+
+export function AgentSessionsTab({ api, active, onPublished }: {
+  api?: KbAgentApi
+  active: boolean
+  onPublished: () => void
+}) {
+  const [snapshot, setSnapshot] = useState<KbAgentSnapshot | null>(null)
+  const [filters, setFilters] = useState<AgentTaskFilters>({ includeChildren: false })
+  const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState<Map<string, KbAgentRef>>(() => new Map())
+  const [drafts, setDrafts] = useState<Map<string, AgentReviewDraft>>(() => new Map())
+  const [opened, setOpened] = useState<KbAgentRef | null>(null)
+  const [confirmation, setConfirmation] = useState<ConfirmAction | null>(null)
+  const [busy, setBusy] = useState<Action | null>(null)
+  const [progress, setProgress] = useState<KbAgentProgress | null>(null)
+  const [canceling, setCanceling] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const actionRef = useRef<Action | null>(null)
+
+  const receiveSnapshot = useCallback((next: KbAgentSnapshot) => {
+    setSnapshot(next)
+    setSelected((prev) => reconcileAgentSelection(prev, next.tasks))
+    setDrafts((prev) => new Map(next.tasks.flatMap((task) => {
+      const draft = prev.get(task.key)
+      return task.state === 'review' && draft?.review.revision === task.revision ? [[task.key, draft] as const] : []
+    })))
+  }, [])
+
+  const run = useCallback(async (action: Action, operation: () => Promise<void>) => {
+    if (actionRef.current) return
+    actionRef.current = action
+    setBusy(action)
+    setError('')
+    setNotice('')
+    setProgress(null)
+    try {
+      await operation()
+    } catch (err) {
+      setError(`${ACTION_LABELS[action]}失败。${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      actionRef.current = null
+      setBusy(null)
+      setCanceling(false)
+    }
+  }, [])
+
+  const load = useCallback(() => {
+    if (!api) return
+    void run('load', async () => receiveSnapshot(await api.list()))
+  }, [api, receiveSnapshot, run])
+
+  useEffect(() => {
+    if (active) load()
+    else setConfirmation(null)
+  }, [active, load])
+
+  useEffect(() => {
+    if (!api || !active) return
+    return api.onProgress((event) => {
+      if (actionRef.current === event.action) setProgress(event)
+      if (event.action === 'scan' && event.done >= event.total && !actionRef.current) load()
+    })
+  }, [active, api, load])
+
+  const filtered = useMemo(() => filterAgentTasks(snapshot?.tasks ?? [], filters), [snapshot, filters])
+  const publishItems = useMemo(() => getAgentPublishItems(snapshot?.tasks ?? [], drafts), [snapshot, drafts])
+  const claimCount = publishItems.reduce((count, item) => count + item.claimIds.length, 0)
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const visiblePage = Math.min(page, pageCount)
+  const pageTasks = filtered.slice((visiblePage - 1) * PAGE_SIZE, visiblePage * PAGE_SIZE)
+  const pageSelectable = pageTasks.filter(isAgentPending)
+  const pageSelected = pageSelectable.filter((task) => selected.has(task.key)).length
+  const reviewCount = snapshot?.tasks.filter((task) => task.state === 'review').length ?? 0
+  const isCancelable = busy === 'parse' || busy === 'scan' || busy === 'publish'
+  const modelCurrent = confirmation?.type !== 'ai' ||
+    (confirmation.model === snapshot?.model && confirmation.modelToken === snapshot?.modelToken)
+
+  if (!api) {
+    return <div className="kb-card kb-empty">当前宿主版本未提供 AI 会话接口。升级豆角后即可使用。</div>
+  }
+
+  const apply = (action: Action, operation: () => Promise<KbAgentSnapshot>, message?: string) => {
+    void run(action, async () => {
+      receiveSnapshot(await operation())
+      if (message) setNotice(message)
+    })
+  }
+
+  const ignore = (refs: KbAgentRef[], mode: KbAgentIgnore) => {
+    apply('ignore', () => api.ignore(refs.map(agentRef), mode), mode === 'restore' ? '已恢复会话。' : '已更新忽略状态。')
+  }
+
+  const parse = (refs: KbAgentRef[], mode: KbAgentMode, modelToken?: string) => {
+    if (!refs.length || refs.length > AGENT_BATCH_LIMIT) return
+    apply('parse', () => api.parse(refs.map(agentRef), mode, modelToken), '解析批次已结束。可在待审核中核对结论，在待重试中查看失败项。')
+  }
+
+  const startAi = () => {
+    if (!snapshot?.model || !snapshot.modelToken || !selected.size || selected.size > AGENT_BATCH_LIMIT) return
+    const tasks = snapshot.tasks.filter((task) => selected.has(task.key))
+    setConfirmation({ type: 'ai', model: snapshot.model, modelToken: snapshot.modelToken, tasks })
+  }
+
+  const startPublish = () => {
+    if (!snapshot || !publishItems.length || publishItems.length > AGENT_BATCH_LIMIT) return
+    const keys = new Set(publishItems.map(({ key }) => key))
+    setConfirmation({
+      type: 'publish',
+      tasks: snapshot.tasks.filter((task) => keys.has(task.key)),
+      claimCount,
+      items: publishItems,
+      privateOnly: publishItems.some(({ key }) => drafts.get(key)?.review.privateOnly === true)
+    })
+  }
+
+  const confirm = (privacy: KbPrivacy) => {
+    if (!confirmation || !snapshot) return
+    setConfirmation(null)
+    const current = new Map(snapshot.tasks.map((task) => [task.key, task]))
+    if (confirmation.tasks.some((task) => {
+      const now = current.get(task.key)
+      return now?.revision !== task.revision || now.state !== task.state
+    })) {
+      setError('本批次的会话清单已变化，请重新核对勾选。')
+      return
+    }
+    if (confirmation.type === 'ai') {
+      if (modelCurrent) parse(confirmation.tasks, 'ai', confirmation.modelToken)
+    } else {
+      void run('publish', async () => {
+        receiveSnapshot(await api.publish(confirmation.items, confirmation.privateOnly ? 'private' : privacy))
+        onPublished()
+        setNotice('入库批次已结束。请查看会话状态和提示。')
+      })
+    }
+  }
+
+  const stop = async () => {
+    if (canceling) return
+    setCanceling(true)
+    setError('')
+    try {
+      await api.cancel()
+      if (actionRef.current) setNotice('已请求取消，正在等待当前操作退出。')
+    } catch (err) {
+      setError(`取消失败。${err instanceof Error ? err.message : String(err)}`)
+      setCanceling(false)
+    }
+  }
+
+  const openReview = (task: KbAgentTask) => {
+    if (opened?.key === task.key && opened.revision === task.revision) {
+      setOpened(null)
+      return
+    }
+    const reference = agentRef(task)
+    setOpened(reference)
+    if (drafts.get(task.key)?.review.revision === task.revision) return
+    void run('review', async () => {
+      try {
+        const review = await api.review(reference)
+        if (review.revision !== reference.revision || review.key !== reference.key) throw new Error('会话已变化，请重新扫描。')
+        setDrafts((prev) => new Map(prev).set(task.key, { review, approved: new Set() }))
+      } catch (err) {
+        setOpened(null)
+        throw err
+      }
+    })
+  }
+
+  const approve = (review: KbAgentReview, claimId: string, checked: boolean) => {
+    setDrafts((prev) => {
+      const draft = prev.get(review.key)
+      if (!draft || draft.review !== review) return prev
+      const approved = new Set(draft.approved)
+      if (checked) approved.add(claimId)
+      else approved.delete(claimId)
+      return new Map(prev).set(review.key, { review, approved })
+    })
+  }
+
+  const changeFilters = (next: AgentTaskFilters) => {
+    setFilters(next)
+    setPage(1)
+  }
+
+  return (
+    <section aria-label="AI 会话" className="kb-agent-page">
+      <div className="kb-card kb-agent-flow">
+        <div className="kb-agent-topline">
+          <div>
+            <h2>AI 会话</h2>
+            <p className="kb-card-desc">发现本地会话，解析选中的任务，核实后再写入知识库。</p>
+          </div>
+          <button type="button" className="kb-btn" disabled={Boolean(busy)}
+            onClick={() => apply('scan', () => api.scan(), '已更新会话清单。')}>
+            重新扫描
+          </button>
+        </div>
+        {snapshot && <AgentSessionSources snapshot={snapshot} disabled={Boolean(busy)}
+          onSettings={(input) => apply('settings', () => api.settings(input))}
+          onChooseRoot={(kind, mode) => apply('source', () => api.chooseRoot(kind, mode))} />}
+      </div>
+
+      {busy && (
+        <div className="kb-banner kb-banner-info">
+          <span role="status">正在{ACTION_LABELS[busy]}{progress && progress.total > 0 ? ` · ${progress.done} / ${progress.total}` : '…'}</span>
+          {isCancelable && <button type="button" className="kb-btn kb-btn-sm kb-btn-danger" disabled={canceling}
+            onClick={() => void stop()}>{canceling ? '正在取消…' : '取消'}</button>}
+          {progress && progress.total > 0 && (
+            <progress className="kb-agent-progress" aria-label={ACTION_LABELS[busy]} max={progress.total} value={progress.done} />
+          )}
+        </div>
+      )}
+      {error && <div role="alert" className="kb-banner kb-banner-error">
+        <span>{error}</span>
+        {busy === null && <button type="button" className="kb-btn kb-btn-sm" onClick={load}>刷新清单</button>}
+      </div>}
+      {notice && <div role="status" className="kb-banner kb-banner-info"><span>{notice}</span></div>}
+      {snapshot && snapshot.warnings.length > 0 && (
+        <div className="kb-banner kb-banner-warn" role="status">
+          <ul className="kb-agent-warnings">
+            {snapshot.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+          </ul>
+        </div>
+      )}
+
+      {snapshot && (
+        <div className="kb-card kb-agent-flow">
+          <AgentSessionFilters filters={filters} lastScan={snapshot.lastScan} onChange={changeFilters} />
+          <div className="kb-agent-topline">
+            <div className="kb-agent-actions">
+              {pageSelectable.length > 0 && <label className="kb-agent-check">
+                <input type="checkbox" checked={pageSelected === pageSelectable.length} disabled={Boolean(busy)}
+                  ref={(node) => { if (node) node.indeterminate = pageSelected > 0 && pageSelected < pageSelectable.length }}
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked
+                    setSelected((prev) => toggleAgentPage(prev, pageSelectable, checked))
+                  }} />
+                选择本页待处理
+              </label>}
+              <span className="kb-agent-meta">{filtered.length} 个匹配会话</span>
+            </div>
+            {reviewCount > 0 && filters.state !== 'review' && <button type="button" className="kb-btn kb-btn-sm"
+              onClick={() => changeFilters({ state: 'review', includeChildren: true })}>查看待审核 · {reviewCount}</button>}
+          </div>
+
+          {pageTasks.length === 0 && <div className="kb-empty kb-agent-empty">
+            {snapshot.enabled.length === 0 && snapshot.tasks.length === 0 ? '请在来源设置中启用至少一个来源。' : '当前筛选下没有会话。'}
+          </div>}
+          {pageTasks.map((task) => {
+            const meta = AGENT_STATE_META[task.state]
+            const reviewOpen = opened?.key === task.key && opened.revision === task.revision
+            const draft = reviewOpen ? drafts.get(task.key) : undefined
+            return (
+              <article key={task.key} className="kb-row kb-agent-flow">
+                <div className="kb-agent-topline">
+                  {isAgentPending(task) ? (
+                    <label className="kb-agent-check kb-agent-title">
+                      <input type="checkbox" checked={selected.has(task.key)} disabled={Boolean(busy)}
+                        onChange={(event) => {
+                          const checked = event.currentTarget.checked
+                          setSelected((prev) => toggleAgentPage(prev, [task], checked))
+                        }} />
+                      <span>{task.title}</span>
+                    </label>
+                  ) : <h3 className="kb-agent-title">{task.title}</h3>}
+                  <div className="kb-agent-actions">
+                    <span className="kb-badge kb-badge-muted">{AGENT_KIND_LABELS[task.kind]}</span>
+                    <span className={`kb-badge ${meta.badge}`}>{meta.label}</span>
+                    {task.archived && <span className="kb-badge kb-badge-muted">已归档</span>}
+                    {task.parentId && <span className="kb-badge kb-badge-muted">子会话</span>}
+                  </div>
+                </div>
+                <div className="kb-agent-meta kb-agent-actions">
+                  {task.project && <span>项目 {task.project}</span>}
+                  {task.startedAt && <span>开始 {formatDateTime(task.startedAt)}</span>}
+                  {task.updatedAt && <span>最后活动 {formatDateTime(task.updatedAt)}</span>}
+                  {task.publishedCount !== undefined && task.publishedCount > 0 && <span>已入库 {task.publishedCount} 条</span>}
+                </div>
+                {task.reason && <p className="kb-card-desc">{task.reason}</p>}
+                <div className="kb-agent-actions">
+                  {task.state === 'review' && <button type="button" className="kb-btn kb-btn-sm" aria-expanded={reviewOpen}
+                    disabled={Boolean(busy)} onClick={() => openReview(task)}>{reviewOpen ? '收起结论' : '核对结论'}</button>}
+                  {task.state === 'ignored' ? (
+                    <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => ignore([task], 'restore')}>
+                      恢复处理
+                    </button>
+                  ) : (isAgentPending(task) || task.state === 'review') && (
+                    <details className="kb-agent-row-options">
+                      <summary className="kb-agent-meta">忽略选项</summary>
+                      <div className="kb-agent-actions">
+                        <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => ignore([task], 'revision')}>仅忽略此版本</button>
+                        <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => ignore([task], 'always')}>始终忽略此会话</button>
+                      </div>
+                    </details>
+                  )}
+                </div>
+                {draft && <AgentSessionReview draft={draft} disabled={Boolean(busy)} onApprove={approve}
+                  onDiscard={() => ignore([task], 'revision')} />}
+              </article>
+            )
+          })}
+
+          {pageCount > 1 && <nav className="kb-agent-topline" aria-label="会话分页">
+            <span className="kb-agent-meta">第 {visiblePage} / {pageCount} 页</span>
+            <div className="kb-agent-actions">
+              <button type="button" className="kb-btn kb-btn-sm" disabled={visiblePage === 1} onClick={() => setPage(visiblePage - 1)}>上一页</button>
+              <button type="button" className="kb-btn kb-btn-sm" disabled={visiblePage === pageCount} onClick={() => setPage(visiblePage + 1)}>下一页</button>
+            </div>
+          </nav>}
+
+          {(selected.size > 0 || claimCount > 0) && <div className="kb-agent-batch kb-agent-flow">
+            {selected.size > 0 && <div className="kb-agent-topline">
+              <div className="kb-agent-actions">
+                <span className="kb-agent-meta" role="status">已选 {selected.size} 个会话</span>
+                <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => setSelected(new Map())}>清空会话选择</button>
+              </div>
+              <div className="kb-agent-actions">
+                <button type="button" className="kb-btn kb-btn-sm kb-btn-primary" disabled={Boolean(busy) || selected.size > AGENT_BATCH_LIMIT}
+                  onClick={() => parse([...selected.values()], 'local')}>本地解析</button>
+                <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy) || !snapshot.model || !snapshot.modelToken || selected.size > AGENT_BATCH_LIMIT}
+                  onClick={startAi}>使用配置模型</button>
+              </div>
+              {!snapshot.model && <span className="kb-agent-meta">请先在知识库设置中开启 AI 处理，并在应用设置中配置对话模型。</span>}
+              {snapshot.model && !snapshot.modelToken && <span className="kb-agent-meta">当前模型配置无法确认，请刷新会话清单。</span>}
+            </div>}
+            {claimCount > 0 && <div className="kb-agent-topline">
+              <span className="kb-agent-meta" role="status">已核实并勾选 {claimCount} 条结论 · {publishItems.length} 个会话</span>
+              <div className="kb-agent-actions">
+                <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => {
+                  setDrafts((prev) => new Map(Array.from(prev, ([key, draft]) => [key, { ...draft, approved: new Set<string>() }])))
+                }}>清空结论选择</button>
+                <button type="button" className="kb-btn kb-btn-sm kb-btn-primary" disabled={Boolean(busy) || publishItems.length > AGENT_BATCH_LIMIT}
+                  onClick={startPublish}>批量入库</button>
+              </div>
+            </div>}
+            {(selected.size > AGENT_BATCH_LIMIT || publishItems.length > AGENT_BATCH_LIMIT) && (
+              <p className="kb-card-desc">每批最多处理 {AGENT_BATCH_LIMIT} 个会话，请减少本批选择。</p>
+            )}
+          </div>}
+        </div>
+      )}
+
+      {active && confirmation && <AgentSessionConfirmation details={confirmation} modelCurrent={modelCurrent}
+        onClose={() => setConfirmation(null)} onConfirm={confirm} />}
+    </section>
+  )
+}

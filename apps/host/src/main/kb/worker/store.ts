@@ -54,6 +54,8 @@ export interface UpsertDocumentInput {
   supersededBy: string | null
   related: string[]
   sourceType: KbSourceType
+  agentKind?: import('../../../shared/kb.ts').KbAgentKind
+  agentOccurredAt?: string
   capturedAt: string
   updatedAt: string
   aiStatus: KbAiStatus
@@ -80,6 +82,8 @@ export interface KbDocumentRecord {
   supersededBy: string | null
   related: string[]
   sourceType: KbSourceType
+  agentKind?: import('../../../shared/kb.ts').KbAgentKind
+  agentOccurredAt?: string
   capturedAt: string
   updatedAt: string
   aiStatus: KbAiStatus
@@ -158,6 +162,8 @@ CREATE TABLE IF NOT EXISTS documents (
   superseded_by TEXT,
   related TEXT NOT NULL,
   source_type TEXT NOT NULL,
+  agent_kind TEXT,
+  agent_occurred_at TEXT,
   captured_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   ai_status TEXT NOT NULL,
@@ -238,6 +244,8 @@ function mapDocumentRow(row: Record<string, unknown>): KbDocumentRecord {
     supersededBy: row.superseded_by === null || row.superseded_by === undefined ? null : String(row.superseded_by),
     related: parseJsonStringArray(row.related),
     sourceType: String(row.source_type) as KbSourceType,
+    ...(row.agent_kind ? { agentKind: String(row.agent_kind) as KbDocumentRecord['agentKind'] } : {}),
+    ...(row.agent_occurred_at ? { agentOccurredAt: String(row.agent_occurred_at) } : {}),
     capturedAt: String(row.captured_at),
     updatedAt: String(row.updated_at),
     aiStatus: String(row.ai_status) as KbAiStatus,
@@ -368,6 +376,8 @@ export class KbIndexStore {
     const names = new Set(cols.map((c) => String(c.name)))
     if (!names.has('source_remote_id')) db.exec('ALTER TABLE documents ADD COLUMN source_remote_id TEXT')
     if (!names.has('connector_id')) db.exec('ALTER TABLE documents ADD COLUMN connector_id TEXT')
+    if (!names.has('agent_kind')) db.exec('ALTER TABLE documents ADD COLUMN agent_kind TEXT')
+    if (!names.has('agent_occurred_at')) db.exec('ALTER TABLE documents ADD COLUMN agent_occurred_at TEXT')
     db.exec(
       'CREATE INDEX IF NOT EXISTS idx_documents_connector_remote ON documents(connector_id, source_remote_id)'
     )
@@ -603,7 +613,7 @@ export class KbIndexStore {
             content_hash = ?, mtime = ?, size = ?, title = ?, space = ?, category = ?,
             type = ?, tags = ?, privacy = ?, status = ?, supersedes = ?, superseded_by = ?,
             related = ?, source_type = ?, captured_at = ?, updated_at = ?, ai_status = ?,
-            source_remote_id = ?, connector_id = ?
+            source_remote_id = ?, connector_id = ?, agent_kind = ?, agent_occurred_at = ?
            WHERE id = ?`
         ).run(
           input.contentHash,
@@ -625,6 +635,8 @@ export class KbIndexStore {
           input.aiStatus,
           input.sourceRemoteId ?? null,
           input.connectorId ?? null,
+          input.agentKind ?? null,
+          input.agentOccurredAt ?? null,
           docId
         )
       } else {
@@ -633,8 +645,8 @@ export class KbIndexStore {
             `INSERT INTO documents (
               path, content_hash, mtime, size, title, space, category, type, tags,
               privacy, status, supersedes, superseded_by, related, source_type,
-              captured_at, updated_at, ai_status, source_remote_id, connector_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              captured_at, updated_at, ai_status, source_remote_id, connector_id, agent_kind, agent_occurred_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             input.path,
@@ -656,7 +668,9 @@ export class KbIndexStore {
             input.updatedAt,
             input.aiStatus,
             input.sourceRemoteId ?? null,
-            input.connectorId ?? null
+            input.connectorId ?? null,
+            input.agentKind ?? null,
+            input.agentOccurredAt ?? null
           )
         docId = Number(res.lastInsertRowid)
       }

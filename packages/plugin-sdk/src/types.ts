@@ -1238,7 +1238,8 @@ export interface KbSuggestedEntryType {
 export type KbPrivacy = 'normal' | 'private';
 export type KbEntryStatus = 'active' | 'superseded';
 export type KbAiStatus = 'done' | 'pending' | 'skipped';
-export type KbSourceType = 'screenshot' | 'clipboard' | 'file' | 'mcp' | 'confluence' | 'jira';
+export * from './kb-agents';
+export type KbSourceType = 'screenshot' | 'clipboard' | 'file' | 'mcp' | 'confluence' | 'jira' | 'agent';
 export type KbFileIngestMode = 'link' | 'copy';
 export type KbConnectorProvider = 'confluence' | 'jira';
 
@@ -1269,6 +1270,7 @@ export interface KbSourceMeta {
   mode?: KbFileIngestMode;
   sha256: string;
   remote?: KbRemoteSourceRef;
+  agent?: import('./kb-agents').KbAgentSource;
 }
 
 export interface KbAiMeta {
@@ -1437,6 +1439,7 @@ export interface KbChatCitation {
   status: KbEntryStatus;
   capturedAt: string;
   updatedAt: string;
+  agentOccurredAt?: string | null;
   isImage?: boolean;
   imageDataUrl?: string;
   snippet?: string;
@@ -1561,7 +1564,7 @@ export type KbRagStreamEvent =
       aborted?: boolean;
     };
 
-export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded';
+export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded' | 'agent-evidence';
 
 export interface KbTimelineEvent {
   id: string;
@@ -1664,6 +1667,7 @@ export interface KbSearchFilters {
   dateFrom?: string;
   dateTo?: string;
   sourceType?: KbSourceType;
+  agentKind?: import('./kb-agents').KbAgentKind;
   privacy?: KbPrivacy;
   excludePrivate?: boolean;
 }
@@ -1697,6 +1701,8 @@ export interface KbSearchHit {
   supersededBy: string | null;
   supersededByTitle?: string;
   sourceType: KbSourceType;
+  agentKind?: import('./kb-agents').KbAgentKind;
+  agentOccurredAt?: string;
   sourcePath?: string;
   sourceMode?: KbFileIngestMode;
   sourceSyncState?: KbSourceSyncState;
@@ -2077,6 +2083,7 @@ export interface KbConnectorPlanResult {
 }
 
 export interface KbPluginApi {
+  agents?: import('./kb-agents').KbAgentApi;
   ingestText(request: {
     text: string;
     sourceName?: string;

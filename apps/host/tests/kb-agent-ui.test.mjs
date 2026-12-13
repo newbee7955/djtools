@@ -1,0 +1,78 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+async function ui() {
+  const helpers = await import('../../../plugins/knowledge-base/src/utils/agent-sessions.ts')
+    .catch((error) => {
+      if (error.code === 'ERR_MODULE_NOT_FOUND') return {}
+      throw error
+    })
+  return helpers
+}
+
+const task = (key, state = 'new', revision = 1, extra = {}) => ({
+  key, state, revision, kind: 'codex', title: key, ...extra
+})
+
+test('the default selection view contains new, updated, and failed tasks only', async () => {
+  const { filterAgentTasks } = await ui()
+  assert.equal(typeof filterAgentTasks, 'function')
+  const tasks = ['new', 'updated', 'failed', 'review', 'done', 'ignored', 'unavailable']
+    .map((state) => task(state, state))
+  assert.deepEqual(filterAgentTasks(tasks).map((item) => item.state), ['new', 'updated', 'failed'])
+})
+
+test('status, client, project, keyword, archive and local date filters compose', async () => {
+  const { filterAgentTasks } = await ui()
+  assert.equal(typeof filterAgentTasks, 'function')
+  const selected = task('picked', 'done', 1, {
+    kind: 'chatgpt', title: 'FIX 登录', project: '豆角工具', archived: true,
+    updatedAt: new Date(2026, 11, 12, 23, 55).toISOString()
+  })
+  const tasks = [
+    { ...selected, key: 'active', archived: false },
+    { ...selected, key: 'unknown date', updatedAt: undefined },
+    { ...selected, key: 'out of range', updatedAt: new Date(2026, 11, 13, 0, 1).toISOString() },
+    { ...selected, key: 'wrong title', title: '另一个任务' },
+    { ...selected, key: 'wrong project', project: 'ERP' },
+    { ...selected, key: 'wrong kind', kind: 'codex' },
+    { ...selected, key: 'wrong state', state: 'review' },
+    selected
+  ]
+  assert.deepEqual(filterAgentTasks(tasks, {
+    state: 'done', kind: 'chatgpt', project: '豆角', query: 'fix 登录', archived: 'archived',
+    dateFrom: '2026-12-12', dateTo: '2026-12-12'
+  }), [selected])
+})
+
+test('page selection preserves other pages and drops changed or unprocessable versions', async () => {
+  const { toggleAgentPage, reconcileAgentSelection } = await ui()
+  assert.equal(typeof toggleAgentPage, 'function')
+  assert.equal(typeof reconcileAgentSelection, 'function')
+  let selected = toggleAgentPage(new Map(), [task('a'), task('b'), task('ineligible', 'review')], true)
+  selected = toggleAgentPage(selected, [task('c'), task('d', 'failed'), task('e', 'updated')], true)
+  selected = toggleAgentPage(selected, [task('b')], false)
+  selected = reconcileAgentSelection(selected, [task('a', 'updated', 2), task('c'), task('d', 'unavailable'), task('e', 'updated')])
+  assert.deepEqual([...selected.values()], [{ key: 'c', revision: 1 }, { key: 'e', revision: 1 }])
+})
+
+test('publication sends only explicitly approved eligible claims from unchanged versions', async () => {
+  const { getAgentPublishItems } = await ui()
+  assert.equal(typeof getAgentPublishItems, 'function')
+  const evidence = [{ id: 'e', role: 'user', text: '同意本版使用 200 条' }]
+  const claims = [
+    { id: 'valid', kind: 'decision', text: '使用 200 条', evidence },
+    { id: 'unchecked', kind: 'decision', text: '使用 201 条', evidence },
+    { id: 'blocked', kind: 'decision', text: '使用 2 条', evidence, blockedReason: '已被更正' },
+    { id: 'unverified', kind: 'unverified', text: '已上线', evidence },
+    { id: 'no-evidence', kind: 'fact', text: '测试通过', evidence: [] }
+  ]
+  const makeDraft = (key) => [key, {
+    review: { key, revision: 1, claims, warnings: [] },
+    approved: new Set(['valid', 'blocked', 'unverified', 'no-evidence'])
+  }]
+  const drafts = new Map(['ready', 'changed', 'published'].map(makeDraft))
+  const tasks = [task('ready', 'review'), task('changed', 'review', 2), task('published', 'done')]
+  assert.deepEqual(getAgentPublishItems(tasks, drafts), [{ key: 'ready', revision: 1, claimIds: ['valid'] }])
+  assert.deepEqual(getAgentPublishItems(tasks, new Map()), [])
+})

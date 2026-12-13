@@ -1,0 +1,153 @@
+import { opendir } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import type { AgentEvent, AgentRoot, AgentSourceRow } from '../adapter-types.ts'
+import { absoluteProject, arr, assertMark, digest, event, fileMark, incomplete, indexOnly, iso, jsonLines, makeRow, num, obj,
+  oversized, project, readDb, safeId, safeStat, selectColumns, SourceError, status, str, tableColumns, toolEvent,
+  unsupported, visibleText, yes, cleanVisible, type Obj } from './common.ts'
+
+const truncated = '会话正文明确标记为截断'
+const SUMMARY_FIELDS = ['conversation_id', 'cascade_id', 'id', 'title', 'name', 'parent_conversation_id',
+  'parent_cascade_id', 'parent_id', 'created_at', 'start_time', 'started_at', 'updated_at', 'last_modified',
+  'last_modified_at', 'last_modified_time', 'last_user_input_time', 'modified_at', 'step_count', 'num_steps',
+  'cwd', 'workspace_path', 'project', 'project_name', 'deleted', 'deleted_at', 'archived', 'is_archived',
+  'not_fully_idle', 'status', 'killed']
+
+function summaries(db: DatabaseSync): Obj[] {
+  const columns = tableColumns(db, 'conversation_summaries')
+  if (!['conversation_id', 'cascade_id', 'id'].some(name => columns.has(name))) throw new SourceError(unsupported)
+  return db.prepare('SELECT ' + selectColumns(columns, SUMMARY_FIELDS) + ' FROM conversation_summaries LIMIT 50000').all()
+}
+
+export async function scanAntigravity(root: AgentRoot): Promise<AgentSourceRow[]> {
+  const brain = join(root.path, 'brain')
+  const dbPath = join(root.path, 'conversation_summaries.db')
+  let dbProblem = false
+  const index = await readDb(root.path, dbPath, summaries).catch(() => { dbProblem = true; return undefined })
+  const rows = new Map<string, Obj>()
+  for (const meta of index ?? []) {
+    const id = safeId(meta.conversation_id ?? meta.cascade_id ?? meta.id)
+    if (id) rows.set(id, meta)
+  }
+  if ((await safeStat(root.path, brain))?.isDirectory()) {
+    const entries = await opendir(brain)
+    let count = 0
+    for await (const entry of entries) {
+      if (++count > 50_000) throw new SourceError(oversized)
+      const id = entry.isDirectory() ? safeId(entry.name) : undefined
+      if (id && !rows.has(id)) rows.set(id, {})
+    }
+  }
+  if (dbProblem && !rows.size) throw new SourceError(unsupported)
+  const output: AgentSourceRow[] = []
+  for (const [id, meta] of rows) {
+    if (yes(meta.deleted) || meta.deleted_at || meta.status === 'deleted') continue
+    const dir = join(brain, id, '.system_generated', 'logs')
+    const transcript = join(dir, 'transcript.jsonl')
+    const full = join(dir, 'transcript_full.jsonl')
+    const [mainMark, fullMark] = await Promise.all([
+      fileMark(root.path, transcript).catch(() => undefined), fileMark(root.path, full).catch(() => undefined)
+    ])
+    if (!mainMark && !fullMark && !Object.keys(meta).length) continue
+    const startedAt = iso(meta.created_at ?? meta.started_at ?? meta.start_time)
+    const updatedAt = iso(meta.updated_at ?? meta.last_modified_at ?? meta.last_modified_time ?? meta.last_modified
+      ?? meta.modified_at ?? meta.last_user_input_time)
+    const busy = yes(meta.not_fully_idle) || ['running', 'active', 'in_progress'].includes(str(meta.status)?.toLowerCase() ?? '')
+    const count = num(meta.step_count ?? meta.num_steps)
+    output.push(makeRow(root, id, {
+      title: cleanVisible(str(meta.title, meta.name)).slice(0, 240) || id,
+      project: project(str(meta.cwd, meta.workspace_path, meta.project_name, meta.project)),
+      parentId: safeId(meta.parent_conversation_id ?? meta.parent_cascade_id ?? meta.parent_id),
+      startedAt, updatedAt,
+      archived: yes(meta.archived) || yes(meta.is_archived),
+      unavailable: !mainMark && !fullMark ? indexOnly : busy ? incomplete : undefined,
+      hint: digest([updatedAt, mainMark, fullMark, busy, count]),
+      locator: {
+        ...absoluteProject(str(meta.cwd, meta.workspace_path)),
+        ...(mainMark ? { transcript, mainMark } : {}),
+        ...(fullMark ? { full, fullMark } : {}),
+      },
+    }))
+  }
+  return output
+}
+
+function isTruncated(record: Obj, tool = false): boolean {
+  const fields = record.truncated_fields ?? record.truncatedFields
+  const names = typeof fields === 'string' ? [fields] : Array.isArray(fields) ? fields : Object.keys(obj(fields))
+  if (names.some(name => tool || /^(?:content|text)(?:[.\[]|$)/i.test(String(name)))) return true
+  if (yes(record.truncated) || yes(record.is_truncated) || yes(record.content_truncated) || yes(obj(record.metadata).truncated)) return true
+  if ([record.type, record.step_type, record.status].some(value => str(value)?.toLowerCase() === 'truncated')) return true
+  const text = str(record.content, record.text, record.output)?.slice(-220)
+  return !!text && /(?:\[\s*truncated(?:\s+for\s+length)?\s*\]|<truncated\s*\/?>|…\s*\(\s*truncated\s*\))\s*$/i.test(text)
+}
+
+async function readTranscript(row: AgentSourceRow, path: string, mark: string): Promise<AgentEvent[]> {
+  const { root } = row.locator
+  await assertMark(root, path, mark)
+  const steps: Array<{ record: Obj; order: number; seq: number }> = []
+  for await (const record of jsonLines(root, path)) {
+    const type = str(record.step_type, record.type, record.role)?.toLowerCase() ?? ''
+    const tool = ['generic', 'tool', 'tool_result', 'run_command'].includes(type)
+    if (isTruncated(record, tool)) {
+      // Never treat partial stdout as successful evidence. Keep a recorded failure as counterevidence.
+      if (!tool) throw new SourceError(truncated)
+      if (status(record.status) !== 'failed' && !num(record.exit_code ?? record.exitCode ?? obj(record.result ?? record.tool_result).exit_code)) continue
+      record.output = ''
+    }
+    const seq = steps.length
+    steps.push({ record, seq, order: num(record.step_index) ?? seq })
+  }
+  await assertMark(root, path, mark)
+  const events: AgentEvent[] = []
+  let awaitingReply = false
+  let partial = false
+  let recognized = false
+  for (const { record, order, seq } of steps.sort((a, b) => a.order - b.order || a.seq - b.seq)) {
+    const type = str(record.step_type, record.type, record.role)?.toLowerCase()
+    const source = str(record.source)?.toLowerCase()
+    const rawStatus = str(record.status)?.toLowerCase()
+    const outcome = status(rawStatus)
+    const id = str(record.step_id, record.id) ?? 'step:' + order + ':' + seq
+    const at = iso(record.created_at ?? record.timestamp)
+    let value: AgentEvent | undefined
+    if (type === 'user_input' || type === 'user') {
+      recognized = true
+      if (source && !['user_explicit', 'user', 'operator'].includes(source)) continue
+      if (yes(record.synthetic) || rawStatus && outcome !== 'ok') continue
+      value = event(id, 'user', visibleText(record.content ?? record.text), at)
+      if (value) awaitingReply = true
+    } else if (type === 'planner_response' || type === 'assistant' || type === 'agent_response') {
+      recognized = true
+      if (source && !['model', 'assistant', 'agent'].includes(source)) continue
+      if (rawStatus && outcome === 'unknown') { partial = true; continue }
+      if (rawStatus && outcome === 'failed') continue
+      const phase = str(record.phase)?.toLowerCase()
+      if (arr(record.tool_calls ?? record.toolCalls).length || phase && !['final', 'final_answer'].includes(phase)) continue
+      value = event(id, 'assistant', visibleText(record.content ?? record.text), at)
+      if (value) { awaitingReply = false; partial = false }
+    } else if (['generic', 'tool', 'tool_result', 'run_command'].includes(type ?? '') && (!source || source === 'model' || source === 'tool')) {
+      if (outcome === 'unknown') continue
+      const result = obj(record.result ?? record.tool_result)
+      value = toolEvent(id, record.output ?? result.output ?? record.content, outcome,
+        record.exit_code ?? record.exitCode ?? result.exit_code, at)
+    }
+    if (value) events.push(value)
+  }
+  if (!recognized) throw new SourceError(unsupported)
+  if (awaitingReply || partial) throw new SourceError(incomplete)
+  return events
+}
+
+export async function readAntigravity(row: AgentSourceRow): Promise<AgentEvent[]> {
+  const { transcript, full, mainMark, fullMark } = row.locator
+  if (transcript) {
+    try {
+      return await readTranscript(row, transcript, mainMark)
+    } catch (error) {
+      if (!(error instanceof SourceError) || error.message !== truncated || !full) throw error
+    }
+  }
+  if (full) return readTranscript(row, full, fullMark)
+  throw new SourceError(indexOnly)
+}

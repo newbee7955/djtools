@@ -366,8 +366,9 @@ export function detectConflictHints(
       if (alreadyLinked) continue
     }
 
-    const dateA = citA.updatedAt || citA.capturedAt || ''
-    const dateB = citB.updatedAt || citB.capturedAt || ''
+    const dateA = citationDate(citA)
+    const dateB = citationDate(citB)
+    if (!dateA || !dateB) continue
     let older = citA
     let newer = citB
     if (compareDatesAsc(dateA, dateB) > 0) {
@@ -382,15 +383,21 @@ export function detectConflictHints(
     hints.push({
       olderPath: older.path,
       olderTitle: older.title,
-      olderDate: older.updatedAt || older.capturedAt,
+      olderDate: citationDate(older),
       newerPath: newer.path,
       newerTitle: newer.title,
-      newerDate: newer.updatedAt || newer.capturedAt,
+      newerDate: citationDate(newer),
       reason: (pair.reason || '两条有效记录的结论存在冲突').slice(0, 200)
     })
   }
 
   return hints
+}
+
+function citationDate(citation: KbChatCitation): string {
+  // A null source date must never turn into the time a historical export was imported.
+  return citation.agentOccurredAt === undefined
+    ? citation.updatedAt || citation.capturedAt || '' : citation.agentOccurredAt || ''
 }
 
 interface EntryProbeInfo {
@@ -406,7 +413,8 @@ async function probeEntryMetadata(
   hit: KbSearchHit,
   maxImageBytes: number
 ): Promise<EntryProbeInfo> {
-  let isPrivate = hit.privacy === 'private'
+  // Agent hits must be verified against disk even if a stale index describes an active entry.
+  let isPrivate = hit.privacy === 'private' || hit.sourceType === 'agent'
   let isImage = hit.sourceType === 'screenshot'
   let imageDataUrl: string | undefined
   let supersedes: string[] = []
@@ -430,7 +438,9 @@ async function probeEntryMetadata(
       const md = await readFile(entryAbs, 'utf8')
       const { frontMatter: rawFm } = parseEntryMarkdown(md)
       const fm = normalizeParsedFrontMatter(rawFm)
-      if (fm.privacy === 'private') {
+      if (fm.privacy === 'private' ||
+          (hit.sourceType === 'agent' && fm.source.type !== 'agent') ||
+          (fm.source.type === 'agent' && (!fm.source.agent || fm.status !== 'active'))) {
         return {
           isPrivate: true,
           isImage,
@@ -438,6 +448,7 @@ async function probeEntryMetadata(
           supersededBy: null
         }
       }
+      isPrivate = hit.privacy === 'private'
       supersedes = fm.supersedes
       supersededBy = fm.supersededBy ?? supersededBy
       attachmentRelFromEntry = fm.attachment
@@ -515,7 +526,9 @@ function formatMaterialHeader(index: number, hit: KbSearchHit, primaryHeading: s
     `空间/分类：${sanitizePromptText(spaceCat, 300)}`,
     `类型：${sanitizePromptText(hit.type, 80)}`,
     `小节：${sanitizePromptText(primaryHeading || '正文', 300)}`,
-    `收录日期：${capturedDate} | 更新日期：${updatedDate}`,
+    hit.sourceType === 'agent'
+      ? `会话证据时间 ${hit.agentOccurredAt || '未知，无法据此判断新旧'}。请区分用户决策与执行事实。`
+      : `收录日期：${capturedDate} | 更新日期：${updatedDate}`,
     `状态：${formatStatusLabel(hit)}`,
     '内容：'
   ].join('\n')
@@ -841,6 +854,7 @@ export async function buildRagCitationsAndContext(
       status: doc.hit.status,
       capturedAt: doc.hit.capturedAt,
       updatedAt: doc.hit.updatedAt,
+      ...(doc.hit.sourceType === 'agent' ? { agentOccurredAt: doc.hit.agentOccurredAt ?? null } : {}),
       ...(probe.isImage ? { isImage: true } : {}),
       ...(probe.imageDataUrl ? { imageDataUrl: probe.imageDataUrl } : {}),
       snippet: doc.primarySnippetText.slice(0, 240)
@@ -896,6 +910,7 @@ async function buildFallbackCitations(rootDir: string, hits: readonly KbSearchHi
       status: hit.status,
       capturedAt: hit.capturedAt,
       updatedAt: hit.updatedAt,
+      ...(hit.sourceType === 'agent' ? { agentOccurredAt: hit.agentOccurredAt ?? null } : {}),
       ...(probe.isImage ? { isImage: true } : {}),
       ...(probe.imageDataUrl ? { imageDataUrl: probe.imageDataUrl } : {}),
       ...(topSnippet?.text ? { snippet: topSnippet.text.trim().slice(0, 240) } : {})
@@ -910,7 +925,7 @@ function buildNoMatchAnswer(citations: readonly KbChatCitation[]): string {
   }
   const lines = citations.map((c) => {
     const loc = c.category ? `${c.space} / ${c.category}` : c.space
-    const date = (c.updatedAt || c.capturedAt || '').slice(0, 10)
+    const date = citationDate(c).slice(0, 10)
     return `- [${c.index}] ${c.title}（${loc}${date ? `，${date}` : ''}）`
   })
   return ['知识库中未找到与该问题直接相关的资料，以下是最接近的参考条目：', '', ...lines].join('\n')
@@ -1322,7 +1337,7 @@ async function loadHitsForPaths(rootDir: string, paths: readonly string[]): Prom
       const markdown = await readFile(absPath, 'utf8')
       const { frontMatter: rawFm, body } = parseEntryMarkdown(markdown)
       const fm = normalizeParsedFrontMatter(rawFm)
-      if (fm.privacy === 'private') continue
+      if (fm.privacy === 'private' || (fm.source.type === 'agent' && (!fm.source.agent || fm.status !== 'active'))) continue
       const snippet = body.replace(/^#{1,6}\s+.*$/gm, '').replace(/\s+/g, ' ').trim().slice(0, 4000)
       if (!snippet) continue
       out.push({
@@ -1337,6 +1352,7 @@ async function loadHitsForPaths(rootDir: string, paths: readonly string[]): Prom
         status: fm.status,
         supersededBy: fm.supersededBy,
         sourceType: fm.source.type,
+        ...(fm.source.agent ? { agentKind: fm.source.agent.kind, agentOccurredAt: fm.source.agent.occurredAt } : {}),
         capturedAt: fm.capturedAt,
         updatedAt: fm.updatedAt || fm.capturedAt,
         score: 0,
