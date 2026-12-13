@@ -25,6 +25,7 @@ import { ObjectStorageService } from '../services/object-storage-service'
 import { LanTransferService } from '../services/lan-transfer-service'
 import { WorkspaceService } from '../services/workspace-service'
 import { registerDiskCleanerIpc } from '../services/disk-cleaner/ipc'
+import { registerAssistantIpc } from '../assistant/ipc'
 import type {
   NetworkRequestOptions,
   DownloadTaskRequest,
@@ -1821,4 +1822,5 @@ export function registerPluginIpcBridge(): void {
   )
 
   registerDiskCleanerIpc()
+  registerAssistantIpc()
 }

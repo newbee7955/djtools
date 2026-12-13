@@ -271,6 +271,16 @@ app.whenReady().then(async () => {
   void KbService.getInstance().init(mainWindow).catch((err) => {
     console.error('[Host] 初始化知识库服务失败:', err)
   })
+  const { AssistantService } = await import('./assistant/service')
+  void AssistantService.getInstance().init(mainWindow).catch((err) => {
+    console.error('[Host] 初始化智能助手服务失败:', err)
+  })
+  powerMonitor.on('resume', () => {
+    void AssistantService.getInstance().onSystemResume().catch(() => {})
+  })
+  powerMonitor.on('on-ac', () => {
+    void AssistantService.getInstance().onAcPowerRestored().catch(() => {})
+  })
 
   // 5. 启动主程序静默更新检测（延时 4 秒，不阻塞首屏）
   const { AppUpdateService } = await import('./services/app-update-service')
@@ -318,6 +328,7 @@ app.on('before-quit', (event) => {
       import('./services/screenshot-service').then(m => m.ScreenshotService.getInstance().unregisterGlobalShortcuts()),
       import('./services/screen-recording-service').then(m => m.ScreenRecordingService.getInstance().shutdown()),
       import('./services/disk-cleaner/service').then(m => m.DiskCleanerService.getInstance().shutdown()),
+      import('./assistant/service').then(m => m.AssistantService.getInstance().shutdown()),
       import('./services/remote-assist/remote-assist-service').then(m => m.RemoteAssistService.getInstance().disconnect('app-quit'))
     ])
     PluginViewContainerManager.getInstance().destroyAll()

@@ -96,9 +96,19 @@ export class AppTrayManager {
   }
 
   private hasActiveRemoteSession = false
+  private assistantState: { runningCount: number; pendingApprovalCount: number; schedulerPaused: boolean } = {
+    runningCount: 0,
+    pendingApprovalCount: 0,
+    schedulerPaused: false
+  }
 
   public updateRemoteAssistState(hasActive: boolean): void {
     this.hasActiveRemoteSession = hasActive
+    this.rebuildContextMenu()
+  }
+
+  public updateAssistantState(state: { runningCount: number; pendingApprovalCount: number; schedulerPaused: boolean }): void {
+    this.assistantState = { ...state }
     this.rebuildContextMenu()
   }
 
@@ -203,6 +213,35 @@ export class AppTrayManager {
         label: lowDelay ? '远控播放 · 恢复自适应缓冲…' : '远控播放 · 进入局域网低延迟模式…',
         click: () => this.switchPlayout(!lowDelay, trials).catch(error=>console.error('[Tray] 切换远控播放模式失败',error))
       })
+    }
+
+    if (isPluginAvailable('ai-assistant')) {
+      const assistantLabel =
+        this.assistantState.runningCount > 0 || this.assistantState.pendingApprovalCount > 0
+          ? `智能助手：${this.assistantState.runningCount} 个任务运行中 / 待审批 ${this.assistantState.pendingApprovalCount} 项`
+          : this.assistantState.schedulerPaused
+            ? '智能助手（定时任务已暂停）'
+            : '智能助手'
+      const assistantSubmenu: Electron.MenuItemConstructorOptions[] = [
+        {
+          label: '暂停所有定时任务',
+          type: 'checkbox',
+          checked: this.assistantState.schedulerPaused,
+          click: async () => {
+            const { AssistantService } = await import('./assistant/service')
+            await AssistantService.getInstance().setSchedulerPausedFromTray(!this.assistantState.schedulerPaused)
+          }
+        },
+        {
+          label: '停止所有助手任务',
+          enabled: this.assistantState.runningCount > 0 || this.assistantState.pendingApprovalCount > 0,
+          click: async () => {
+            const { AssistantService } = await import('./assistant/service')
+            await AssistantService.getInstance().stopAllFromTray()
+          }
+        }
+      ]
+      featureItems.push({ label: assistantLabel, submenu: assistantSubmenu })
     }
 
     if (featureItems.length > 0) {
