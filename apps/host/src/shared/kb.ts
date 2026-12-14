@@ -204,6 +204,7 @@ export type KbJobState =
   | 'reverted'
 
 export interface KbJobRecord {
+  indexedStatus?: KbEntryStatus
   id: string
   state: KbJobState
   sourceType: KbSourceType
@@ -747,6 +748,7 @@ export type KbRagStreamEvent =
 export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded' | 'agent-evidence'
 
 export interface KbTimelineEvent {
+  sourceType?: KbSourceType
   id: string
   kind: KbTimelineEventKind
   timestamp: string
@@ -769,6 +771,7 @@ export interface KbTimelineDayGroup {
 }
 
 export interface KbTimelineRequest {
+  sourceType?: KbSourceType
   space?: string
   type?: KbEntryType
   dateFrom?: string

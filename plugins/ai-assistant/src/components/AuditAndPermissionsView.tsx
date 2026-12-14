@@ -11,6 +11,9 @@ interface AuditAndPermissionsViewProps {
   status: AssistantStatus | null
   runs: AssistantRunSummary[]
   inspectedRun: AssistantRunRecord | null
+  activeRunId?: string
+  liveText?: string
+  onCancelRun?: (runId: string) => Promise<void>
   onSelectRun: (runId: string) => Promise<void>
   onPromoteRun: (runId: string) => Promise<void>
   onOpenPendingApproval: () => void
@@ -23,12 +26,17 @@ interface AuditAndPermissionsViewProps {
 
 export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
   const [sourceFilter, setSourceFilter] = useState<'all' | 'chat' | 'scenario' | 'schedule'>('all')
+  const inspected = props.inspectedRun
+  const isInspectedStreaming = Boolean(inspected && inspected.id === props.activeRunId && inspected.status === 'running')
+  const displayedOutputText = isInspectedStreaming
+    ? props.liveText || inspected?.outputText || ''
+    : inspected?.outputText || ''
 
   return (
-    <div className="grid h-full min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 lg:grid-cols-3">
+    <div className="grid h-full min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 lg:grid-cols-[minmax(240px,1fr)_minmax(0,1.6fr)_minmax(240px,1fr)] lg:grid-rows-1 lg:overflow-hidden">
       {/* 左侧 Run 审计时间线 */}
-      <div className="aa-card space-y-3 rounded-2xl p-4">
-        <div className="flex items-center justify-between">
+      <div className="aa-card flex min-h-0 flex-col gap-3 rounded-2xl p-4 lg:h-full">
+        <div className="flex shrink-0 items-center justify-between">
           <span className="text-sm font-semibold aa-text-heading">运行记录与审计</span>
           <select
             aria-label="筛选运行来源"
@@ -47,7 +55,7 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
           </select>
         </div>
 
-        <div className="max-h-[460px] space-y-2 overflow-y-auto">
+        <div className="max-h-[460px] min-h-0 flex-1 space-y-2 overflow-y-auto lg:max-h-none">
           {props.runs.length === 0 ? (
             <div className="py-8 text-center text-xs aa-text-subtle">暂无运行记录</div>
           ) : (
@@ -77,25 +85,49 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
       </div>
 
       {/* 中间 Run 详情与待审批 */}
-      <div className="aa-card space-y-3 rounded-2xl p-4">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-semibold aa-text-heading">执行详情</span>
-          {props.inspectedRun && props.inspectedRun.source !== 'chat' && (
-            <button
-              type="button"
-              onClick={() => void props.onPromoteRun(props.inspectedRun!.id)}
-              className="aa-btn aa-btn-sm aa-btn-soft"
-            >
-              转为对话继续追问
-            </button>
-          )}
+      <div
+        data-testid="audit-run-detail-card"
+        className="aa-card flex min-h-0 flex-col gap-3 rounded-2xl p-4 lg:h-full"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold aa-text-heading">执行详情</span>
+            {props.inspectedRun &&
+              (props.inspectedRun.status === 'running' || props.inspectedRun.status === 'awaiting_approval') && (
+                <span className="aa-badge aa-badge-info">运行中</span>
+              )}
+          </div>
+          <div className="flex items-center gap-2">
+            {props.inspectedRun &&
+              props.onCancelRun &&
+              (props.inspectedRun.status === 'running' || props.inspectedRun.status === 'awaiting_approval') && (
+                <button
+                  type="button"
+                  onClick={() => void props.onCancelRun!(props.inspectedRun!.id)}
+                  className="aa-btn aa-btn-sm aa-btn-danger-soft"
+                >
+                  停止
+                </button>
+              )}
+            {props.inspectedRun && props.inspectedRun.source !== 'chat' && (
+              <button
+                type="button"
+                onClick={() => void props.onPromoteRun(props.inspectedRun!.id)}
+                className="aa-btn aa-btn-sm aa-btn-soft"
+              >
+                转为对话继续追问
+              </button>
+            )}
+          </div>
         </div>
 
         {!props.inspectedRun ? (
-          <div className="py-12 text-center text-xs aa-text-subtle">选择左侧运行记录查看完整步骤、审批历史与产出</div>
+          <div className="flex flex-1 items-center justify-center py-12 text-center text-xs aa-text-subtle">
+            选择左侧运行记录查看完整步骤、审批历史与产出
+          </div>
         ) : (
-          <div className="space-y-3 text-xs">
-            <div className="aa-subcard rounded-xl p-3">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 text-xs">
+            <div className="aa-subcard shrink-0 rounded-xl p-3">
               <div className="font-semibold aa-text-heading">{props.inspectedRun.title}</div>
               <div className="mt-1 text-[11px] aa-text-muted">
                 Run ID: {props.inspectedRun.id} · 状态: {props.inspectedRun.status}
@@ -103,7 +135,7 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
             </div>
 
             {props.inspectedRun.pendingApproval && (
-              <div className="aa-banner-warn flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs">
+              <div className="aa-banner-warn flex shrink-0 items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs">
                 <span className="truncate">
                   待确认操作：{props.inspectedRun.pendingApproval.title} ({props.inspectedRun.pendingApproval.toolName})
                 </span>
@@ -117,7 +149,13 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
               </div>
             )}
 
-            <div className="space-y-1.5">
+            <div
+              className={
+                displayedOutputText
+                  ? 'max-h-44 shrink-0 space-y-1.5 overflow-y-auto'
+                  : 'min-h-0 flex-1 space-y-1.5 overflow-y-auto'
+              }
+            >
               {props.inspectedRun.steps.map((s) => (
                 <div key={s.id} className="aa-subcard rounded-lg p-2.5">
                   <div className="flex justify-between font-medium aa-text-heading">
@@ -130,25 +168,32 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
               ))}
             </div>
 
-            {props.inspectedRun.outputText && (
-              <div className="aa-subcard max-h-72 overflow-y-auto rounded-xl p-3.5">
-                <MarkdownContent content={props.inspectedRun.outputText} />
+            {displayedOutputText && (
+              <div
+                data-testid="audit-run-output"
+                className="aa-subcard min-h-[240px] flex-1 overflow-y-auto rounded-xl p-3.5"
+              >
+                <MarkdownContent content={displayedOutputText} />
               </div>
             )}
 
-            <ArtifactsBar
-              runId={props.inspectedRun.id}
-              artifacts={props.inspectedRun.artifacts}
-              onOpenArtifact={props.onOpenArtifact}
-              onUndoOrganize={props.onUndoOrganize}
-            />
+            {props.inspectedRun.artifacts.length > 0 && (
+              <div className="shrink-0">
+                <ArtifactsBar
+                  runId={props.inspectedRun.id}
+                  artifacts={props.inspectedRun.artifacts}
+                  onOpenArtifact={props.onOpenArtifact}
+                  onUndoOrganize={props.onUndoOrganize}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {/* 右侧 授权目录与工具可用性 */}
-      <div className="space-y-4">
-        <div className="aa-card space-y-3 rounded-2xl p-4">
+      <div className="flex min-h-0 flex-col gap-4 lg:h-full">
+        <div className="aa-card flex shrink-0 flex-col gap-3 rounded-2xl p-4">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold aa-text-heading">已授权办公目录</span>
             <button
@@ -159,7 +204,7 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
               + 添加目录
             </button>
           </div>
-          <div className="space-y-2 text-xs">
+          <div className="max-h-44 space-y-2 overflow-y-auto text-xs">
             {(props.status?.authorizedDirs ?? []).length === 0 ? (
               <div className="aa-text-subtle">尚未添加授权目录，系统盘根目录与系统目录已禁止授权。</div>
             ) : (
@@ -182,11 +227,11 @@ export function AuditAndPermissionsView(props: AuditAndPermissionsViewProps) {
           </div>
         </div>
 
-        <div className="aa-card space-y-2 rounded-2xl p-4">
-          <div className="text-sm font-semibold aa-text-heading">
+        <div className="aa-card flex min-h-0 flex-1 flex-col gap-2 rounded-2xl p-4">
+          <div className="shrink-0 text-sm font-semibold aa-text-heading">
             内部工具可用状态（{props.status?.tools.length ?? 0} 个）
           </div>
-          <div className="max-h-72 space-y-1.5 overflow-y-auto text-xs">
+          <div className="max-h-72 min-h-0 flex-1 space-y-1.5 overflow-y-auto text-xs lg:max-h-none">
             {(props.status?.tools ?? []).map((t) => (
               <div
                 key={t.name}

@@ -7,6 +7,41 @@ const material = (...events) => prepareMaterial({id:'x', title:'fixture', instan
   events.map(([role,text,status],i)=>({role,text,id:String(i),status})), 'salt').evidence
 const lines = p => p.split('\n').filter(s=>s.startsWith('{')).map(s=>JSON.parse(s))
 
+test('only two-pass user-confirmed proposals receive implemented status, later denial wins',async()=>{
+  for(const [user,request,review,expected,later] of [
+    ['我已确认批量保存方案已实施。','implemented','implemented','implemented'],
+    ['我已确认批量保存方案已实施。','implemented','unknown','unknown'],
+    ['我已确认批量保存方案已实施。','implemented','implemented','unknown','更正，批量保存方案尚未实施。'],
+    ['批量保存方案已经实施了吗？','implemented','implemented','unknown'],
+    ['我确认另一个查询方案已实施，批量保存尚未开始。','implemented','implemented','unknown'],
+    ['如果批量保存方案已实施，请帮我检查一下。','implemented','implemented','unknown'],
+    ['据说批量保存方案已实施。','implemented','implemented','unknown'],
+    ['请设计批量保存方案。','implemented','implemented','unknown'],
+    ['计划采用批量保存。','planned','planned','planned'],
+    ['请设计批量保存方案。',undefined,undefined,'unknown']
+  ]) {
+    const all=material(['assistant','方案采用批量保存。'],['user',user],['user',later||'谢谢'])
+    const res=await summarizeClaims(all,all,[],async p=>{
+      if(p.startsWith('独立复核')) return JSON.stringify({reviews:[
+        {candidateId:'c1',verdict:'supported',implementation:review,reason:'与证据一致'}]})
+      return JSON.stringify({claims:[{kind:'proposal',text:'样品采用批量保存。',implementation:request,
+        evidenceIds:lines(p).filter(e=>e.sequence<2).map(e=>e.id)}]})
+    })
+    assert.equal(res.claims[0]?.implementation,expected,user)
+  }
+})
+
+test('script invented by the model never reaches another model pass or the ledger',async()=>{
+  const all=material(['assistant','设计采用批量保存。'])
+  let calls=0
+  const {claims}=await summarizeClaims(all,all,[],async p=>{
+    calls++
+    return JSON.stringify({claims:[{kind:'proposal',text:'SELECT * FROM samples;',evidenceIds:[lines(p)[0].id]}]})
+  })
+  assert.deepEqual(claims,[])
+  assert.equal(calls,1)
+})
+
 test('reusable experience must have corroboration and cannot claim a successful fix', async () => {
   const all = material(['user','确认状态标志不一致会导致退回异常。'],['assistant','排查退回异常应核对状态标志。'],['user','谢谢'])
   const res = await summarizeClaims(all,all,[],async p=>{

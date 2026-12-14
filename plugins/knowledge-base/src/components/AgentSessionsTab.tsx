@@ -18,9 +18,11 @@ import {
   agentBatches,
   agentProjects,
   agentRef,
+  agentTaskOutcome,
   filterAgentTasks,
   getAgentPublishItems,
   isAgentPending,
+  isAgentReprocessable,
   reconcileAgentSelection,
   toggleAgentPage,
   type AgentReviewDraft,
@@ -31,6 +33,7 @@ import { AGENT_STATE_META, AgentSessionFilters, AgentSessionSources } from './Ag
 import { AgentSessionConfirmation, AgentSessionReview } from './AgentSessionReview'
 
 const PAGE_SIZE = 20
+const OUTCOME_LABELS = { published: '已入库', summary: '仅摘要', empty: '无有效知识', skipped: '已跳过' }
 const ACTION_LABELS = {
   load: '加载会话清单',
   scan: '扫描会话来源',
@@ -76,6 +79,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
   const [notice, setNotice] = useState('')
   const actionRef = useRef<Action | null>(null)
   const stopped = useRef(false)
+  const batchDone = useRef(0)
   const [batchStatus, setBatchStatus] = useState<{ index: number; count: number; offset: number; total: number; size: number }>()
   const [progressAt, setProgressAt] = useState(0)
   const [startedAt, setStartedAt] = useState(0)
@@ -134,6 +138,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
     if (!api) return
     return api.onProgress((event) => {
       if (actionRef.current === event.action) {
+        batchDone.current = event.done
         setProgress(event)
         setProgressAt(Date.now())
       }
@@ -145,13 +150,15 @@ export function AgentSessionsTab({ api, active, onPublished }: {
   const projects = useMemo(() => agentProjects(snapshot?.tasks ?? [], filters), [snapshot, filters])
   const reviews = useMemo(() => filterAgentTasks(snapshot?.tasks ?? [], { ...filters, state: 'review' }), [snapshot, filters])
   const publishItems = useMemo(() => getAgentPublishItems(reviews, drafts), [reviews, drafts])
-  const pending = filtered.filter(isAgentPending)
-  const checkedTasks = pending.filter(task => selected.has(task.key))
+  const reprocessing = filters.state === 'done' || filters.state === 'done-unpublished'
+  const isSelectable = reprocessing ? isAgentReprocessable : isAgentPending
+  const selectable = filtered.filter(isSelectable)
+  const checkedTasks = selectable.filter(task => selected.has(task.key))
   const claimCount = publishItems.reduce((count, item) => count + item.claimIds.length, 0)
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const visiblePage = Math.min(page, pageCount)
   const pageTasks = filtered.slice((visiblePage - 1) * PAGE_SIZE, visiblePage * PAGE_SIZE)
-  const pageSelectable = pageTasks.filter(isAgentPending)
+  const pageSelectable = pageTasks.filter(isSelectable)
   const pageSelected = pageSelectable.filter((task) => selected.has(task.key)).length
   const reviewCount = reviews.length
   const isCancelable = busy === 'parse' || busy === 'scan' || busy === 'publish'
@@ -182,11 +189,12 @@ export function AgentSessionsTab({ api, active, onPublished }: {
     void run(action, async () => {
       const batches = agentBatches(items)
       const warnings = new Set<string>()
-      const outcomes = { autoPublished: 0, summary: 0, review: 0, done: 0, failed: 0 }
+      const outcomes = { autoPublished: 0, published: 0, summary: 0, empty: 0, skipped: 0, review: 0, failed: 0 }
       const priorAutoCounts = new Map(snapshot?.tasks.map(task => [task.key, task.autoPublishedCount ?? 0]))
       for (const [index, batch] of batches.entries()) {
         if (stopped.current) break
         setBatchStatus({ index: index + 1, count: batches.length, offset: index * AGENT_BATCH_LIMIT, total: items.length, size: batch.length })
+        batchDone.current = 0
         setProgress(null)
         setProgressAt(Date.now())
         const next = await send(batch)
@@ -196,12 +204,14 @@ export function AgentSessionsTab({ api, active, onPublished }: {
           onPublished()
           continue
         }
-        const refs = new Map(batch.map(task => [task.key, task.revision]))
+        const processed = stopped.current ? batch.slice(0, batchDone.current) : batch
+        const refs = new Map(processed.map(task => [task.key, task.revision]))
         let newlyPublished = 0
         for (const task of next.tasks) {
           if (refs.get(task.key) !== task.revision) continue
-          if (task.state === 'review' || task.state === 'done' || task.state === 'failed') outcomes[task.state]++
-          if (task.summaryOnly) outcomes.summary++
+          const outcome = agentTaskOutcome(task)
+          if (outcome) outcomes[outcome]++
+          if (task.state === 'review' || task.state === 'failed') outcomes[task.state]++
           newlyPublished += Math.max(0, (task.autoPublishedCount ?? 0) - (priorAutoCounts.get(task.key) ?? 0))
         }
         outcomes.autoPublished += newlyPublished
@@ -210,13 +220,15 @@ export function AgentSessionsTab({ api, active, onPublished }: {
       if (action === 'publish') {
         setNotice(stopped.current ? '批次已停止，请核对会话状态。' : '入库批次已结束。请查看会话状态和提示。')
       } else {
-        setNotice(`${stopped.current ? '解析已停止' : '解析批次已结束'}。自动私密入库 ${outcomes.autoPublished} 条 · 已完成 ${outcomes.done} 个（仅摘要 ${outcomes.summary} 个） · 待审核 ${outcomes.review} 个 · 待重试 ${outcomes.failed} 个`)
+        setNotice(`${stopped.current ? '解析已停止' : '解析批次已结束'}。自动私密入库 ${outcomes.autoPublished} 条 · 已入库 ${outcomes.published} 个会话 · 仅摘要 ${outcomes.summary} 个 · 无有效知识 ${outcomes.empty} 个 · 已跳过 ${outcomes.skipped} 个 · 待审核 ${outcomes.review} 个 · 待重试 ${outcomes.failed} 个`)
       }
     })
   }
 
   const parse = (tasks: KbAgentTask[], mode: KbAgentMode, modelToken?: string, includeDocs = false, ingestion: KbAgentIngestion = 'auto') => {
-    runBatches('parse', tasks, async batch => {
+    const eligible = mode === 'ai' ? tasks.filter(task => isAgentPending(task) || task.state === 'review' || isAgentReprocessable(task))
+      : tasks.filter(isAgentPending)
+    runBatches('parse', eligible, async batch => {
       const refresh = batch.filter(task => task.state === 'review' || task.state === 'done')
       const result = await api.parse(batch.map(task => ({
         ...agentRef(task),
@@ -227,6 +239,11 @@ export function AgentSessionsTab({ api, active, onPublished }: {
       if (refresh.length) {
         setOpened(null)
         setDrafts(prev => {
+          const next = new Map(prev)
+          refresh.forEach(task => next.delete(task.key))
+          return next
+        })
+        setSelected(prev => {
           const next = new Map(prev)
           refresh.forEach(task => next.delete(task.key))
           return next
@@ -260,6 +277,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
     if (confirmation.tasks.some((task) => {
       const now = current.get(task.key)
       return now?.revision !== task.revision || now.state !== task.state
+        || (confirmation.type === 'ai' && task.state === 'done' && !isAgentReprocessable(now))
     })) {
       setError('本批次的会话清单已变化，请重新核对勾选。')
       return
@@ -407,16 +425,16 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                     const checked = event.currentTarget.checked
                     setSelected((prev) => toggleAgentPage(prev, pageSelectable, checked))
                   }} />
-                选择本页待处理
+                {reprocessing ? '选择本页未入库会话' : '选择本页待处理'}
               </label>}
-              {pending.length > 0 && <label className="kb-agent-check">
-                <input type="checkbox" checked={checkedTasks.length === pending.length} disabled={Boolean(busy)}
-                  ref={node => { if (node) node.indeterminate = checkedTasks.length > 0 && checkedTasks.length < pending.length }}
+              {selectable.length > 0 && <label className="kb-agent-check">
+                <input type="checkbox" checked={checkedTasks.length === selectable.length} disabled={Boolean(busy)}
+                  ref={node => { if (node) node.indeterminate = checkedTasks.length > 0 && checkedTasks.length < selectable.length }}
                   onChange={event => {
                     const checked = event.currentTarget.checked
-                    setSelected(prev => toggleAgentPage(prev, pending, checked))
+                    setSelected(prev => toggleAgentPage(prev, selectable, checked))
                   }} />
-                全选筛选结果中的待处理会话（跨页 {pending.length}）
+                全选筛选结果中的{reprocessing ? '未入库' : '待处理'}会话（跨页 {selectable.length}）
               </label>}
               <span className="kb-agent-meta">{filtered.length} 个匹配会话</span>
             </div>
@@ -433,12 +451,13 @@ export function AgentSessionsTab({ api, active, onPublished }: {
           </div>}
           {pageTasks.map((task) => {
             const meta = AGENT_STATE_META[task.state]
+            const outcome = agentTaskOutcome(task)
             const reviewOpen = opened?.key === task.key && opened.revision === task.revision
             const draft = reviewOpen ? drafts.get(task.key) : undefined
             return (
               <article key={task.key} className="kb-row kb-agent-flow">
                 <div className="kb-agent-topline">
-                  {isAgentPending(task) ? (
+                  {isSelectable(task) ? (
                     <label className="kb-agent-check kb-agent-title">
                       <input type="checkbox" checked={selected.has(task.key)} disabled={Boolean(busy)}
                         onChange={(event) => {
@@ -450,7 +469,10 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                   ) : <h3 className="kb-agent-title">{task.title}</h3>}
                   <div className="kb-agent-actions">
                     <span className="kb-badge kb-badge-muted">{AGENT_KIND_LABELS[task.kind]}</span>
-                    <span className={`kb-badge ${meta.badge}`}>{task.summaryOnly ? '摘要已完成' : meta.label}</span>
+                    <span className={`kb-badge ${outcome && outcome !== 'published' ? 'kb-badge-muted' : meta.badge}`}>
+                      {outcome === 'published' && task.publishedCount !== undefined
+                        ? `已入库 ${task.publishedCount} 条` : outcome ? OUTCOME_LABELS[outcome] : meta.label}
+                    </span>
                     {task.archived && <span className="kb-badge kb-badge-muted">已归档</span>}
                     {task.parentId && <span className="kb-badge kb-badge-muted">子会话</span>}
                   </div>
@@ -459,7 +481,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                   <span className="kb-agent-path">项目 {task.project ?? '未归属项目'}</span>
                   {task.startedAt && <span>开始 {formatDateTime(task.startedAt)}</span>}
                   {task.updatedAt && <span>最后活动 {formatDateTime(task.updatedAt)}</span>}
-                  {task.publishedCount !== undefined && task.publishedCount > 0 && <span>已入库 {task.publishedCount} 条</span>}
+                  {outcome !== 'published' && Boolean(task.publishedCount) && <span>已入库 {task.publishedCount} 条</span>}
                   {Boolean(task.autoPublishedCount) && <span>自动私密入库 {task.autoPublishedCount} 条</span>}
                 </div>
                 {task.projectPath && <div className="kb-agent-meta kb-agent-path">{task.projectPaths?.join(' · ') || task.projectPath}</div>}
@@ -476,7 +498,7 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                   {Boolean(task.autoPublishedCount) && typeof api.undo === 'function' &&
                     <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)}
                       onClick={() => setConfirmation({ type: 'undo', tasks: [task] })}>撤销自动入库</button>}
-                  {(task.state === 'review' || task.state === 'done' && !task.publishedCount) && snapshot.model && snapshot.modelToken &&
+                  {(task.state === 'review' || isAgentReprocessable(task)) && snapshot.model && snapshot.modelToken &&
                     <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy) || draft?.review.privateOnly}
                       onClick={() => startAi([task])}>用模型重新分析</button>}
                   {task.state === 'ignored' ? (
@@ -514,10 +536,10 @@ export function AgentSessionsTab({ api, active, onPublished }: {
                 <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy)} onClick={() => setSelected(new Map())}>清空会话选择</button>
               </div>
               <div className="kb-agent-actions">
-                <button type="button" className="kb-btn kb-btn-sm kb-btn-primary" disabled={Boolean(busy)}
-                  onClick={() => parse(checkedTasks, 'local')}>本地解析</button>
+                {!reprocessing && <button type="button" className="kb-btn kb-btn-sm kb-btn-primary" disabled={Boolean(busy)}
+                  onClick={() => parse(checkedTasks, 'local')}>本地解析</button>}
                 <button type="button" className="kb-btn kb-btn-sm" disabled={Boolean(busy) || !snapshot.model || !snapshot.modelToken}
-                  onClick={() => startAi(checkedTasks)}>使用配置模型</button>
+                  onClick={() => startAi(checkedTasks)}>{reprocessing ? '批量用模型重新处理' : '使用配置模型'}</button>
               </div>
               {!snapshot.model && <span className="kb-agent-meta">请先在知识库设置中开启 AI 处理，并在应用设置中配置对话模型。</span>}
               {snapshot.model && !snapshot.modelToken && <span className="kb-agent-meta">当前模型配置无法确认，请刷新会话清单。</span>}

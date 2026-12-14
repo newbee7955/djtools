@@ -5,6 +5,7 @@ import type {
   ArtifactRecord,
   AssistantEvent,
   AssistantStatus,
+  CreateSessionInput,
   KernelMessage,
   ListRunsFilter,
   PreApprovalRule,
@@ -17,7 +18,9 @@ import type {
   SendMessageInput,
   SessionRecord,
   SessionSummary,
-  ToolCallingProbeStatus
+  SessionWorkspaceAccessMode,
+  ToolCallingProbeStatus,
+  UpdateSessionInput
 } from '../../../shared/assistant.ts'
 import type { AiClientError } from '../../ai/openai-compat.ts'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
@@ -29,7 +32,7 @@ import {
   FULL_AUTO_MAX_DURATION_MS,
   FULL_AUTO_MAX_STEPS
 } from '../safety/approval-gate.ts'
-import { validateAuthorizedRoot } from '../safety/authorized-dirs.ts'
+import { mergeAuthorizedDirs, validateAuthorizedRoot } from '../safety/authorized-dirs.ts'
 import { redactSensitiveText } from '../safety/redact.ts'
 import { createScenarioDefinitions, findScenarioDefinition, toScenarioDescriptors } from '../scenarios/index.ts'
 import {
@@ -57,7 +60,7 @@ export interface AssistantRuntimeDeps {
   getActiveProvider: () => ActiveProviderSnapshot | null
   protectedPaths?: ProtectedPathOptions
   getDefaultDownloadDir?: () => string
-  pickAuthorizedDirectory: () => Promise<string | null>
+  pickAuthorizedDirectory: (title?: string) => Promise<string | null>
   getAutoStartEnabled: () => boolean
   setAutoStartEnabled: (enabled: boolean) => Promise<boolean> | boolean
   isWhisperInstalled: () => boolean
@@ -71,6 +74,8 @@ export interface AssistantRuntimeDeps {
 interface ActiveRunHandle {
   run: RunRecord
   controller: AbortController
+  workspaceDir?: string
+  workspaceAccessMode?: SessionWorkspaceAccessMode
   sessionTrustedWriteTools?: Set<string>
   preApproved?: readonly PreApprovalRule[]
   fullAutoCommandsUsed: number
@@ -81,6 +86,7 @@ export class AssistantRuntime {
   private readonly deps: AssistantRuntimeDeps
   private readonly gate = new ApprovalGate()
   private readonly activeRuns = new Map<string, ActiveRunHandle>()
+  private readonly deletedSessionIds = new Set<string>()
   private readonly scenarios: ScenarioDefinition[]
   private scheduler: AssistantScheduler | null = null
   private startupAtMs = Date.now()
@@ -235,20 +241,80 @@ export class AssistantRuntime {
     return { authorizedDirs: cfg.authorizedDirs }
   }
 
+  public async pickWorkspaceDir(): Promise<{
+    canceled: boolean
+    dirPath?: string
+    error?: string
+  }> {
+    const picked = await this.deps.pickAuthorizedDirectory('选择会话工作目录')
+    if (!picked) {
+      return { canceled: true }
+    }
+    try {
+      const checked = await validateAuthorizedRoot(picked, this.deps.protectedPaths)
+      return { canceled: false, dirPath: checked.canonical }
+    } catch (err: unknown) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : '目录不符合安全授权条件'
+      }
+    }
+  }
+
   public listSessions(): SessionSummary[] {
     return this.deps.store.listSessions()
   }
 
-  public async createSession(input?: { title?: string }): Promise<SessionRecord> {
+  public async createSession(input?: CreateSessionInput): Promise<SessionRecord> {
     const now = Date.now()
+    const rawWorkspaceDir = input?.workspaceDir?.trim()
+    let workspaceDir: string | undefined
+    let workspaceAccessMode: SessionWorkspaceAccessMode | undefined
+    if (rawWorkspaceDir) {
+      const checked = await validateAuthorizedRoot(rawWorkspaceDir, this.deps.protectedPaths)
+      workspaceDir = checked.canonical
+      workspaceAccessMode = input?.workspaceAccessMode === 'full-access' ? 'full-access' : 'approval'
+    }
     const session: SessionRecord = {
       id: `sess_${randomUUID().slice(0, 12)}`,
       title: input?.title?.trim() || '新对话',
       createdAt: now,
       updatedAt: now,
+      ...(workspaceDir ? { workspaceDir, workspaceAccessMode } : {}),
       sessionTrustedWriteTools: [],
       messages: [],
       runIds: []
+    }
+    return await this.deps.store.saveSession(session)
+  }
+
+  public async updateSession(input: UpdateSessionInput): Promise<SessionRecord> {
+    const session = await this.deps.store.getSession(input.sessionId)
+    if (!session) throw new Error('会话不存在')
+
+    if (typeof input.title === 'string' && input.title.trim()) {
+      session.title = input.title.trim()
+    }
+
+    if (input.workspaceDir === null || input.workspaceDir === '') {
+      delete session.workspaceDir
+      delete session.workspaceAccessMode
+    } else if (typeof input.workspaceDir === 'string' && input.workspaceDir.trim()) {
+      const checked = await validateAuthorizedRoot(input.workspaceDir.trim(), this.deps.protectedPaths)
+      session.workspaceDir = checked.canonical
+      session.workspaceAccessMode =
+        input.workspaceAccessMode ?? session.workspaceAccessMode ?? 'approval'
+    } else if (input.workspaceAccessMode && session.workspaceDir) {
+      session.workspaceAccessMode =
+        input.workspaceAccessMode === 'full-access' ? 'full-access' : 'approval'
+    }
+
+    session.updatedAt = Date.now()
+    for (const h of this.activeRuns.values()) {
+      if (h.run.sessionId === session.id) {
+        h.workspaceDir = session.workspaceDir
+        h.workspaceAccessMode = session.workspaceAccessMode
+      }
     }
     return await this.deps.store.saveSession(session)
   }
@@ -258,6 +324,12 @@ export class AssistantRuntime {
   }
 
   public async deleteSession(sessionId: string): Promise<boolean> {
+    this.deletedSessionIds.add(sessionId)
+    for (const h of this.activeRuns.values()) {
+      if (h.run.sessionId === sessionId) {
+        await this.cancelRun(h.run.id, '会话已删除')
+      }
+    }
     return await this.deps.store.deleteSession(sessionId)
   }
 
@@ -301,12 +373,16 @@ export class AssistantRuntime {
     return await this.deps.store.getRun(runId)
   }
 
-  private buildSystemPrompt(): string {
-    const dirs = this.deps.store.getConfig().authorizedDirs
+  private buildSystemPrompt(session?: SessionRecord): string {
+    const dirs = mergeAuthorizedDirs(this.deps.store.getConfig().authorizedDirs, session?.workspaceDir)
     const downloadDir = this.deps.getDefaultDownloadDir?.()
+    const workspaceLine = session?.workspaceDir
+      ? `当前会话工作目录：${session.workspaceDir}（权限模式：${session.workspaceAccessMode === 'full-access' ? '工作目录完全访问，目录内操作免手动授权' : '标准确认'}；未另行指定路径时，文件读写、下载与 shell_exec / python_run 默认工作目录均优先使用此目录）。\n`
+      : ''
     return (
       '你是豆角工具箱内置的「智能助手」，专注日常办公处理、文件与网络资源获取、受控本机命令/Python 脚本执行与豆角工具箱联动（不做 AI 编程/IDE 开发助手）。\n' +
       `当前系统：${os.platform()} ${os.release()} (${os.arch()})；默认使用中文简洁准确作答。\n` +
+      workspaceLine +
       `已授权办公目录：${dirs.length > 0 ? dirs.join(' ; ') : '暂无（需要读取/整理办公目录时请提示用户添加授权目录）'}。\n` +
       (downloadDir ? `默认下载保存目录：${downloadDir}。\n` : '') +
       '工具使用规范：\n' +
@@ -339,6 +415,13 @@ export class AssistantRuntime {
       return { status: 'failed', output: null, errorCode: 'PLUGIN_DISABLED', errorMessage: avail.reason }
     }
 
+    const effectiveAuthorizedDirs = mergeAuthorizedDirs(
+      this.deps.store.getConfig().authorizedDirs,
+      handle.workspaceDir
+    )
+    const defaultCwd =
+      handle.workspaceDir || this.deps.store.getConfig().authorizedDirs[0] || os.tmpdir()
+
     const gateOutcome = await this.gate.evaluateAndAwait({
       run: handle.run,
       stepId: input.stepId,
@@ -349,8 +432,10 @@ export class AssistantRuntime {
       triggeredAfterUntrustedData: input.triggeredAfterUntrustedData || handle.lastToolReadUntrusted,
       sessionTrustedWriteTools: handle.sessionTrustedWriteTools,
       preApproved: handle.preApproved,
-      authorizedDirs: this.deps.store.getConfig().authorizedDirs,
-      defaultCwd: this.deps.store.getConfig().authorizedDirs[0] || os.tmpdir(),
+      authorizedDirs: effectiveAuthorizedDirs,
+      workspaceDir: handle.workspaceDir,
+      workspaceAccessMode: handle.workspaceAccessMode,
+      defaultCwd,
       fullAutoCommandsUsed: handle.fullAutoCommandsUsed,
       signal: handle.controller.signal,
       protectedPaths: this.deps.protectedPaths,
@@ -403,6 +488,7 @@ export class AssistantRuntime {
       const result = await this.deps.registry.executeDirect(input.toolName, gateOutcome.effectiveArgs, {
         runId: handle.run.id,
         stepId: input.stepId,
+        workspaceDir: handle.workspaceDir,
         signal: handle.controller.signal,
         onShellOutput: (stream, chunk) => {
           this.emit({
@@ -500,6 +586,8 @@ export class AssistantRuntime {
     const handle: ActiveRunHandle = {
       run,
       controller: new AbortController(),
+      workspaceDir: session.workspaceDir,
+      workspaceAccessMode: session.workspaceAccessMode,
       sessionTrustedWriteTools: new Set(session.sessionTrustedWriteTools),
       fullAutoCommandsUsed: 0,
       lastToolReadUntrusted: false
@@ -522,7 +610,7 @@ export class AssistantRuntime {
       const sysMsg: KernelMessage = {
         id: 'sys',
         role: 'system',
-        content: this.buildSystemPrompt(),
+        content: this.buildSystemPrompt(session),
         createdAt: run.createdAt
       }
       const res = await runAgentLoop({
@@ -566,11 +654,13 @@ export class AssistantRuntime {
       })
 
       // 将新增的 assistant / tool 消息同步回 session
-      const newMessages = res.messages.slice(1)
-      session.messages = newMessages
-      session.sessionTrustedWriteTools = Array.from(handle.sessionTrustedWriteTools ?? [])
-      session.updatedAt = Date.now()
-      await this.deps.store.saveSession(session)
+      if (!this.deletedSessionIds.has(session.id)) {
+        const newMessages = res.messages.slice(1)
+        session.messages = newMessages
+        session.sessionTrustedWriteTools = Array.from(handle.sessionTrustedWriteTools ?? [])
+        session.updatedAt = Date.now()
+        await this.deps.store.saveSession(session)
+      }
 
       step.status = 'completed'
       step.finishedAt = Date.now()
@@ -861,8 +951,18 @@ export class AssistantRuntime {
   public async undoOrganize(batchId: string): Promise<{ restoredCount: number; skippedCount: number; errors: string[] }> {
     const batch = await this.deps.store.getUndoBatch(batchId)
     if (!batch) throw new Error('找不到对应的文件整理撤销记录')
+    const sessionWorkspaceDirs = this.deps.store
+      .listSessions()
+      .map((s) => s.workspaceDir)
+      .filter((d): d is string => Boolean(d))
+    const combinedDirs = [...this.deps.store.getConfig().authorizedDirs]
+    for (const dir of sessionWorkspaceDirs) {
+      if (!combinedDirs.some((d) => d.toLowerCase() === dir.toLowerCase())) {
+        combinedDirs.push(dir)
+      }
+    }
     const res = await officeUndoOrganize(batch, {
-      authorizedDirs: this.deps.store.getConfig().authorizedDirs,
+      authorizedDirs: combinedDirs,
       protectedPaths: this.deps.protectedPaths
     })
     batch.undoneAt = Date.now()

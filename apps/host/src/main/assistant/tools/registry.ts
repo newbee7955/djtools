@@ -7,6 +7,7 @@ import type { KernelToolDefinition } from '../kernel/types.ts'
 export interface AssistantToolContext {
   runId: string
   stepId: string
+  workspaceDir?: string
   signal?: AbortSignal
   onShellOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
 }

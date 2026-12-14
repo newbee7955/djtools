@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KbEntryType,
   KbEntryTypeConfig,
+  KbSourceType,
   KbStatusResponse,
   KbTimelineDayGroup,
   KbTimelineRequest,
@@ -11,6 +12,7 @@ import type {
 } from '@doujiao/plugin-sdk'
 import {
   TIMELINE_KIND_META,
+  SOURCE_TYPE_LABELS,
   extractEntryDisplayTitle,
   formatDateTime,
   formatShortDate,
@@ -23,6 +25,7 @@ interface TimelineTabProps {
   status: KbStatusResponse | null
   entryTypes?: KbEntryTypeConfig[]
   active: boolean
+  indexRevision: number
   evolutionTarget: { path: string; seq: number } | null
   onGetTimeline: (req?: KbTimelineRequest) => Promise<KbTimelineResponse>
   onGetTopicEvolution: (relativePath: string) => Promise<KbTopicEvolutionResponse>
@@ -69,6 +72,7 @@ export function TimelineTab({
   status,
   entryTypes,
   active,
+  indexRevision,
   evolutionTarget,
   onGetTimeline,
   onGetTopicEvolution,
@@ -80,6 +84,7 @@ export function TimelineTab({
 
   // Global timeline state
   const [spaceFilter, setSpaceFilter] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<'' | KbSourceType>('')
   const [typeFilter, setTypeFilter] = useState<'' | KbEntryType>('')
   const [groups, setGroups] = useState<KbTimelineDayGroup[]>([])
   const [total, setTotal] = useState(0)
@@ -116,6 +121,7 @@ export function TimelineTab({
 
       try {
         const req: KbTimelineRequest = {
+          ...(sourceFilter ? { sourceType: sourceFilter } : {}),
           ...(spaceFilter ? { space: spaceFilter } : {}),
           ...(typeFilter ? { type: typeFilter } : {}),
           limit: PAGE_SIZE,
@@ -145,7 +151,7 @@ export function TimelineTab({
         }
       }
     },
-    [spaceFilter, typeFilter, onGetTimeline]
+    [spaceFilter, typeFilter, sourceFilter, onGetTimeline]
   )
 
   const openEvolution = useCallback(
@@ -179,7 +185,7 @@ export function TimelineTab({
     if (mode === 'global') {
       void loadGlobalTimeline(false)
     }
-  }, [active, mode, loadGlobalTimeline])
+  }, [active, mode, loadGlobalTimeline, indexRevision])
 
   // Handle cross-tab evolution target jump
   useEffect(() => {
@@ -228,6 +234,11 @@ export function TimelineTab({
 
           {mode === 'global' ? (
             <div className="flex flex-wrap items-center gap-2">
+              <select className="kb-select !h-8" value={sourceFilter} aria-label="时间线来源"
+                onChange={e => setSourceFilter(e.target.value as '' | KbSourceType)}>
+                <option value="">全部来源</option>
+                {Object.entries(SOURCE_TYPE_LABELS).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
               <select
                 className="kb-select !h-8"
                 value={spaceFilter}
@@ -254,12 +265,13 @@ export function TimelineTab({
                 ))}
               </select>
 
-              {(spaceFilter || typeFilter) && (
+              {(spaceFilter || typeFilter || sourceFilter) && (
                 <button
                   type="button"
                   className="kb-btn kb-btn-sm"
                   onClick={() => {
                     setSpaceFilter('')
+                    setSourceFilter('')
                     setTypeFilter('')
                   }}
                 >
@@ -355,6 +367,7 @@ export function TimelineTab({
                                   <span className="kb-badge kb-badge-muted">
                                     {getEntryTypeLabel(ev.type, effectiveEntryTypes)}
                                   </span>
+                                  {ev.sourceType && <span className="kb-badge kb-badge-muted">{SOURCE_TYPE_LABELS[ev.sourceType]}</span>}
                                   {ev.privacy === 'private' && <span className="kb-badge kb-badge-purple">私密</span>}
                                 </div>
 

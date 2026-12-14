@@ -1,4 +1,5 @@
 import type { MaterialEvent } from './core-material.ts'
+import { isScriptMaterial } from './script-filter.ts'
 
 const MAX_SESSION_EXCERPTS = 12
 const MAX_SESSION_CHARS = 2400
@@ -34,7 +35,7 @@ function inspectable(text: string): string {
 /** Detect recognizable private scaffolding in whole records and generated claims. */
 export function safeModelText(text: string): boolean {
   const normalized = inspectable(text).replace(/\\[nrt]/g, escape => escape === '\\t' ? '\t' : '\n')
-  return !normalized.match(BLOCK) && !UNSAFE.some(pattern => pattern.test(normalized))
+  return !normalized.match(BLOCK) && !UNSAFE.some(pattern => pattern.test(normalized)) && !isScriptMaterial(normalized)
 }
 
 /** Discard records touching a block, including spillover into later records. */

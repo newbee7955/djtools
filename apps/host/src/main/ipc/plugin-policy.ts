@@ -101,7 +101,7 @@ register(
 )
 register(
   'assistant',
-  'get-status probe-tool-calling add-authorized-dir remove-authorized-dir list-sessions create-session get-session delete-session send-message promote-run-to-session list-scenarios run-scenario get-run list-runs approve-action cancel-run undo-organize list-tasks save-task delete-task toggle-task run-task-now set-scheduler-paused enable-auto-start open-artifact',
+  'get-status probe-tool-calling add-authorized-dir remove-authorized-dir pick-workspace-dir list-sessions create-session update-session get-session delete-session send-message promote-run-to-session list-scenarios run-scenario get-run list-runs approve-action cancel-run undo-organize list-tasks save-task delete-task toggle-task run-task-now set-scheduler-paused enable-auto-start open-artifact',
   'ai.assistant',
 )
 export function requiredCapabilities(channel: string): readonly string[] {
@@ -301,7 +301,7 @@ shape('kb', {
   'get-status select-directory open-existing-directory list-pending-entries capture-clipboard capture-screenshot rebuild-index pause-index resume-index download-model cancel-model-download list-chats preview-source-remap select-directory-ingest get-taxonomy':
     '',
   'list-source-statuses': 'b?',
-  'list-jobs': 'n?',
+  'list-jobs': 'n? s?',
   'reprocess-entry undo-job cancel-ask get-chat delete-chat topic-evolution open-source-file reveal-source-file scan-directory-ingest': 's',
   'open-entry': 's s?',
   'rename-chat mark-superseded': 's s',
@@ -324,12 +324,12 @@ shape('kb', {
   'connector-status': 's?'
 })
 shape('assistant', {
-  'get-status list-sessions list-scenarios list-tasks add-authorized-dir enable-auto-start': '',
+  'get-status list-sessions list-scenarios list-tasks add-authorized-dir pick-workspace-dir enable-auto-start': '',
   'probe-tool-calling': 's?',
   'remove-authorized-dir get-session delete-session get-run cancel-run undo-organize delete-task run-task-now promote-run-to-session':
     's',
   'create-session list-runs': 'o?',
-  'send-message run-scenario approve-action save-task open-artifact': 'o',
+  'update-session send-message run-scenario approve-action save-task open-artifact': 'o',
   'toggle-task': 's b',
   'set-scheduler-paused': 'b',
 })
@@ -1046,6 +1046,8 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
       }
     }
   }
+  if (channel === 'plugin:kb:list-jobs' && args[1] !== undefined &&
+      !['agent','confluence','jira'].some(type => type === args[1])) throw Error('收录记录来源无效')
   if (channel === 'plugin:kb:list-jobs' && args[0] !== undefined) {
     const limit = args[0] as number
     if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Error('任务列表数量限制无效')
@@ -1242,6 +1244,9 @@ export function validatePluginArguments(channel: string, args: unknown[]) {
     for (const [key, value] of Object.entries(req)) {
       if (value === undefined) continue
       switch (key) {
+        case 'sourceType':
+          if (typeof value !== 'string' || !(KB_SOURCE_TYPES as readonly string[]).includes(value)) throw Error('时间线来源筛选无效')
+          break
         case 'space':
           if (typeof value !== 'string' || value.length > 100) throw Error('时间线空间筛选无效')
           break

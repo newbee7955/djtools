@@ -25,12 +25,18 @@ export function registerAssistantIpc(): void {
   pluginHandler('plugin:assistant:remove-authorized-dir', async (event, dirPath: string) =>
     (await getRuntime(event.sender)).removeAuthorizedDir(dirPath)
   )
+  pluginHandler('plugin:assistant:pick-workspace-dir', async (event) =>
+    (await getRuntime(event.sender)).pickWorkspaceDir()
+  )
 
   pluginHandler('plugin:assistant:list-sessions', async (event) =>
     (await getRuntime(event.sender)).listSessions()
   )
   pluginHandler('plugin:assistant:create-session', async (event, input) =>
     (await getRuntime(event.sender)).createSession(input)
+  )
+  pluginHandler('plugin:assistant:update-session', async (event, input) =>
+    (await getRuntime(event.sender)).updateSession(input)
   )
   pluginHandler('plugin:assistant:get-session', async (event, sessionId: string) =>
     (await getRuntime(event.sender)).getSession(sessionId)

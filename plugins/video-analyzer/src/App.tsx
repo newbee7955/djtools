@@ -24,6 +24,7 @@ import {
   type FollowUpTurn
 } from './lib/prompt'
 import ThinkingPanel from './components/ThinkingPanel'
+import SheetLightbox from './components/SheetLightbox'
 import { buildSheets, computeSheetLayout, defaultPerSheet, sampleEvenly } from './lib/sheets'
 import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -213,6 +214,7 @@ export default function App(): JSX.Element {
   const [sessions, setSessions] = useState<Record<string, AnalysisSession>>({})
   const sessionsRef = useRef<Record<string, AnalysisSession>>({})
   const [pending, setPending] = useState<PendingAnalysis | null>(null)
+  const [previewSheetIndex, setPreviewSheetIndex] = useState<number | null>(null)
   const [systemDraft, setSystemDraft] = useState('')
   const [userDraft, setUserDraft] = useState('')
   const analysisGateRef = useRef<{ resolve: (approved: boolean) => void } | null>(null)
@@ -239,6 +241,10 @@ export default function App(): JSX.Element {
   useEffect(() => {
     itemsRef.current = items
   }, [items])
+
+  useEffect(() => {
+    setPreviewSheetIndex(null)
+  }, [pending])
 
   useEffect(() => {
     if (!activeStream) return
@@ -2137,7 +2143,10 @@ export default function App(): JSX.Element {
           </div>
 
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-slate-300">分镜拼图（将随请求发送）</div>
+            <div className="flex items-center gap-2">
+              <div className="text-xs font-semibold text-slate-300">分镜拼图（将随请求发送）</div>
+              <span className="text-[11px] text-slate-500">点击图片查看原图</span>
+            </div>
             {pending.sheetRelPaths.length > 0 ? (
               <div className="text-[11px] text-slate-400 font-mono break-all">
                 {pending.sheetRelPaths.join('　')}
@@ -2147,12 +2156,22 @@ export default function App(): JSX.Element {
             )}
             <div className="flex flex-wrap gap-2">
               {pending.sheetPreviews.map((src, index) => (
-                <img
+                <button
                   key={index}
-                  src={src}
-                  alt={`分镜拼图 ${index + 1}`}
-                  className="h-32 rounded border border-slate-700 object-contain bg-slate-950"
-                />
+                  type="button"
+                  onClick={() => setPreviewSheetIndex(index)}
+                  title={`点击查看原图 · 分镜拼图 ${index + 1}`}
+                  className="group relative rounded border border-slate-700 hover:border-emerald-500/80 bg-slate-950 overflow-hidden cursor-zoom-in transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/70"
+                >
+                  <img
+                    src={src}
+                    alt={`分镜拼图 ${index + 1}`}
+                    className="block h-32 object-contain bg-slate-950"
+                  />
+                  <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-slate-950/80 px-1.5 py-0.5 text-[10px] text-slate-200 border border-slate-700/80 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
+                    查看原图
+                  </span>
+                </button>
               ))}
             </div>
           </div>
@@ -2518,6 +2537,16 @@ export default function App(): JSX.Element {
       <footer className="text-[10px] text-slate-500">
         本机完成：音轨提取 · whisper 转写 · 关键帧 · 帧打分（pHash / OCR / 向量）。发送给 AI：转写文字 + 分镜拼图。
       </footer>
+
+      {pending && previewSheetIndex !== null && pending.sheetPreviews.length > 0 && (
+        <SheetLightbox
+          images={pending.sheetPreviews}
+          labels={pending.sheetRelPaths}
+          index={previewSheetIndex}
+          onIndexChange={setPreviewSheetIndex}
+          onClose={() => setPreviewSheetIndex(null)}
+        />
+      )}
     </div>
   )
 }

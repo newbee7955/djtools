@@ -1,4 +1,5 @@
 import type { AssistantToolDefinition } from './registry.ts'
+import { mergeAuthorizedDirs } from '../safety/authorized-dirs.ts'
 import { executeControlledShell } from '../safety/shell-executor.ts'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
 
@@ -31,14 +32,17 @@ export function createShellExecTool(deps: {
     execute: async (args, context) => {
       const shell = args.shell === 'cmd' ? 'cmd' : 'powershell'
       const command = String(args.command ?? '')
-      const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
+      const cwd =
+        typeof args.cwd === 'string' && args.cwd.trim()
+          ? args.cwd.trim()
+          : context.workspaceDir?.trim() || undefined
       const timeoutSec = typeof args.timeoutSec === 'number' ? args.timeoutSec : 30
 
       const res = await executeControlledShell({
         shell,
         command,
         cwd,
-        authorizedDirs: deps.getAuthorizedDirs(),
+        authorizedDirs: mergeAuthorizedDirs(deps.getAuthorizedDirs(), context.workspaceDir),
         protectedPaths: deps.protectedPaths,
         logsDir: deps.getLogsDir(),
         runId: context.runId,

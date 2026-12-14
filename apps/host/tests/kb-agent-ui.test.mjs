@@ -79,6 +79,25 @@ test('page selection preserves other pages and drops changed or unprocessable ve
   assert.deepEqual([...selected.values()], [{ key: 'c', revision: 1 }, { key: 'e', revision: 1 }])
 })
 
+test('completed without publication supports selection and excludes published and inaccessible sessions', async () => {
+  const { filterAgentTasks, toggleAgentPage, reconcileAgentSelection, agentTaskOutcome } = await ui()
+  const eligible = ['empty', 'summary', 'skipped'].map(outcome => task(outcome, 'done', 1, { outcome }))
+  const historical = task('legacy', 'done', 1, { summaryOnly: true })
+  const published = task('published', 'done', 1, { outcome: 'published', publishedCount: 1 })
+  const staleOutcome = task('stale-outcome', 'done', 1, { outcome: 'empty', publishedCount: 2 })
+  const unavailable = task('unavailable', 'unavailable')
+  const ignored = task('ignored', 'ignored')
+  const tasks = [...eligible, historical, published, staleOutcome, unavailable, ignored]
+  assert.deepEqual(filterAgentTasks(tasks, { state: 'done-unpublished' }), [...eligible, historical])
+  assert.equal(agentTaskOutcome(historical), 'summary')
+  assert.equal(agentTaskOutcome(staleOutcome), 'published')
+  const selected = toggleAgentPage(new Map(), tasks, true)
+  assert.deepEqual([...selected.keys()], ['empty', 'summary', 'skipped', 'legacy'])
+  assert.deepEqual([...reconcileAgentSelection(selected, [
+    { ...eligible[0], publishedCount: 1 }, { ...eligible[1], revision: 2 }, { ...eligible[2], state: 'ignored' }, historical
+  ]).keys()], ['legacy'])
+})
+
 test('publication sends only explicitly approved eligible claims from unchanged versions', async () => {
   const { getAgentPublishItems } = await ui()
   assert.equal(typeof getAgentPublishItems, 'function')

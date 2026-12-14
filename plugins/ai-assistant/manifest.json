@@ -3,12 +3,12 @@
   "id": "ai-assistant",
   "publisher": "doujiao-official",
   "name": "智能助手",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
-  "changelog": "精简大模型工具集至 26 个核心工具：隐藏截图与 OCR、系统诊断与办公文档重复工具；新增文件读写/检索/回收站/压缩包工具（fs_search/fs_write/fs_manage/archive_write）、安全网页抓取与批量下载（web_fetch/net_download）、B站/抖音与 yt-dlp 统一视频解析下载（video_parse/video_download）及受控 Python 执行（python_run）。",
+  "changelog": "修复「运行记录与权限」执行详情未纵向铺满问题并支持运行中实时输出与停止；定时任务「立即试跑」新增运行状态反馈条与一键直达结果入口；优化左侧历史会话列表、删除二次确认与工作目录完全访问权限。",
   "icon": "🤖",
   "engines": {
-    "doujiao": ">=1.6.9",
+    "doujiao": ">=1.7.1",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {

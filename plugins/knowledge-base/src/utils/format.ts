@@ -144,6 +144,7 @@ export function extractEntryDisplayTitle(relativePath: string): string {
 }
 
 export function isJobUndoable(job: KbJobRecord, nowMs = Date.now()): { undoable: boolean; expired24h: boolean } {
+  if (job.indexedStatus) return { undoable: false, expired24h: false }
   if (PRE_CONFIRM_UNDOABLE_STATES.has(job.state)) {
     return { undoable: true, expired24h: false }
   }

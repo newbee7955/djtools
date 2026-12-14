@@ -56,15 +56,17 @@ body { margin: 0; padding: 0; }
    body 的 color:!important 会级联覆盖这些颜色，
    需要单独声明回来避免按钮文字不可见。
    ───────────────────────────────────────────── */
-[data-theme="light"] .text-white {
+[data-theme="light"] button.text-white,
+[data-theme="light"] .bg-indigo-600.text-white,
+[data-theme="light"] .bg-emerald-600.text-white {
   color: #ffffff !important;
 }
-[data-theme="light"] .text-emerald-400 { color: #34d399 !important; }
-[data-theme="light"] .text-emerald-300 { color: #6ee7b7 !important; }
-[data-theme="light"] .text-indigo-400  { color: #818cf8 !important; }
-[data-theme="light"] .text-indigo-300  { color: #a5b4fc !important; }
-[data-theme="light"] .text-indigo-200  { color: #c7d2fe !important; }
-[data-theme="light"] .text-rose-400    { color: #fb7185 !important; }
-[data-theme="light"] .text-amber-400   { color: #fbbf24 !important; }
-[data-theme="light"] .text-red-400     { color: #f87171 !important; }
+[data-theme="light"] .text-emerald-400,
+[data-theme="light"] .text-emerald-300 { color: #047857 !important; }
+[data-theme="light"] .text-indigo-400,
+[data-theme="light"] .text-indigo-300,
+[data-theme="light"] .text-indigo-200  { color: #4338ca !important; }
+[data-theme="light"] .text-rose-400    { color: #be123c !important; }
+[data-theme="light"] .text-amber-400   { color: #b45309 !important; }
+[data-theme="light"] .text-red-400     { color: #dc2626 !important; }
 

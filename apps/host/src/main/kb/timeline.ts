@@ -132,6 +132,7 @@ function createTimelineEvent(
     date,
     path: normalizedPath,
     title: doc.title,
+    sourceType: doc.sourceType,
     space: doc.space,
     category: doc.category,
     type: doc.type,
@@ -175,6 +176,7 @@ export function buildGlobalTimeline(
   const events: InternalTimelineEvent[] = []
 
   for (const { doc, path } of normalizedDocs) {
+    if (req.sourceType && doc.sourceType !== req.sourceType) continue
     if (spaceFilter && doc.space !== spaceFilter) continue
     if (typeFilter && doc.type !== typeFilter) continue
     if (excludePrivate && doc.privacy === 'private') continue

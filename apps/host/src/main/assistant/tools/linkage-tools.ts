@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { AssistantToolDefinition } from './registry.ts'
 import type { ArtifactKind, ScenarioId } from '../../../shared/assistant.ts'
-import { assertPathInsideAuthorizedDirs } from '../safety/authorized-dirs.ts'
+import { assertPathInsideAuthorizedDirs, mergeAuthorizedDirs } from '../safety/authorized-dirs.ts'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
 
 export const ENCRYPTED_NOTE_HEADER = '---BEGIN DOUJIAO ENCRYPTED NOTE v1---'
@@ -59,7 +59,7 @@ export function createLinkageTools(deps: LinkageDeps): AssistantToolDefinition[]
       execute: async (args, ctx) => {
         const checked = await assertPathInsideAuthorizedDirs(
           String(args.inputPath),
-          deps.getAuthorizedDirs(),
+          mergeAuthorizedDirs(deps.getAuthorizedDirs(), ctx.workspaceDir),
           deps.protectedPaths
         )
         if (!deps.transcribe) {

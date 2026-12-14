@@ -1,31 +1,32 @@
 [
   {
     "id": "ai-assistant",
-    "version": "1.0.2",
+    "version": "1.0.4",
     "publisher": "doujiao-official",
     "name": "智能助手",
     "description": "面向日常办公、Windows 排障、受控本机命令执行与工具箱联动的本地智能助手，支持 7 个预制办公场景与定时任务调度。",
     "icon": "🤖",
-    "changelog": "精简大模型工具集至 26 个核心工具：隐藏截图与 OCR、系统诊断与办公文档重复工具；新增文件读写/检索/回收站/压缩包工具（fs_search/fs_write/fs_manage/archive_write）、安全网页抓取与批量下载（web_fetch/net_download）、B站/抖音与 yt-dlp 统一视频解析下载（video_parse/video_download）及受控 Python 执行（python_run）。",
+    "changelog": "修复「运行记录与权限」执行详情未纵向铺满问题并支持运行中实时输出与停止；定时任务「立即试跑」新增运行状态反馈条与一键直达结果入口；优化左侧历史会话列表、删除二次确认与工作目录完全访问权限。",
     "permissions": [
       {
         "capability": "ai.assistant"
       }
     ],
     "engines": {
-      "doujiao": ">=1.6.9",
+      "doujiao": ">=1.7.1",
       "pluginApi": "^1.0.0"
     },
-    "size": 70687,
-    "sha256": "db31433675281b612f7932d770771a751dd61ca3d24475f15351c22b27016346"
+    "size": 75917,
+    "sha256": "816d899a4c7aaccf226e56fee8177cd2f54575b35f99b515b87b47747b564403"
   },
   {
     "id": "clipboard-history",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "publisher": "doujiao-official",
     "name": "剪贴板历史记录",
     "description": "系统剪贴板实时监听、文本与图片历史记录持久化、一键回写复制、常用置顶与快捷检索",
     "icon": "📋",
+    "changelog": "优化浅色主题下按钮文字与背景对比度。",
     "permissions": [
       {
         "capability": "clipboard.history"
@@ -38,8 +39,8 @@
       "doujiao": ">=1.2.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 56374,
-    "sha256": "5f92fcbd17cd751193e4d1c697fb2d45fc6250c052f253ab8654dd7b4f001023"
+    "size": 56435,
+    "sha256": "de58238e1d567d599bb5692adb896f21b45f45539f8a1755e4af871db2e333ef"
   },
   {
     "id": "drop-shelf",
@@ -65,23 +66,23 @@
   },
   {
     "id": "knowledge-base",
-    "version": "1.7.0",
+    "version": "1.7.1",
     "publisher": "doujiao-official",
     "name": "知识库",
     "description": "AI 个人知识库，支持 AI 会话增量导入与审核、多入口自动归类收录、本地向量与中文全文混合检索、搜索总结、多轮问答、时间线、源文件和 Confluence/Jira 增量同步。",
     "icon": "📚",
-    "changelog": "AI 会话在本机筛选脱敏片段，过滤思考过程、工具调用和输出。按主题合并并复核，支持自动私密入库、手动审核和仅生成摘要。显示实时处理进度，可按会话版本撤销自动入库。",
+    "changelog": "通过复核的设计方案可自动私密入库，标注实施状态。AI 会话过滤 SQL 和脚本，区分已入库、仅摘要、无有效知识与已跳过，支持跨页批量重处理已完成但未入库的会话。时间线和收录记录支持按 AI 会话、Confluence 和 Jira 来源筛选。",
     "permissions": [
       {
         "capability": "knowledge.base"
       }
     ],
     "engines": {
-      "doujiao": ">=1.7.0",
+      "doujiao": ">=1.7.1",
       "pluginApi": "^1.0.0"
     },
-    "size": 111257,
-    "sha256": "e8d8ee0a74fada2420b93c819d16fe91ca08ccab22b81154e48144503eeecd35"
+    "size": 112275,
+    "sha256": "bcdd7c811d92ba931ae760161d66be5a3cdfeab2ef33640b6d7007bc47358ca6"
   },
   {
     "id": "lan-transfer",
@@ -104,12 +105,12 @@
   },
   {
     "id": "markdown-editor",
-    "version": "1.5.3",
+    "version": "1.5.4",
     "publisher": "doujiao-official",
     "name": "Markdown 编辑器",
     "description": "专业级 Markdown 写作套件，支持 Typora 式「编辑即预览」即时渲染与所见即所得、多层级子目录分类管理、本地时间轴快照、Git 版本控制与 Diff 对照，纯预览完整支持表格 HTML、LaTeX 数学公式与 Mermaid 图表",
     "icon": "📝",
-    "changelog": "【v1.5.3】纯预览改用 Vditor 官方渲染管线，完整支持表格内换行等 HTML 标签、LaTeX 数学公式、代码高亮与 Mermaid；修复亮色主题下加粗文字和标题发白不可见的问题；【v1.5.2】纯预览模式新增 Mermaid 图表渲染（流程图/时序图/思维导图等，本地离线渲染，语法错误自动保留源码）；【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动",
+    "changelog": "【v1.5.4】优化浅色主题下按钮文字与状态对比度；【v1.5.3】纯预览改用 Vditor 官方渲染管线，完整支持表格内换行等 HTML 标签、LaTeX 数学公式、代码高亮与 Mermaid；修复亮色主题下加粗文字和标题发白不可见的问题；【v1.5.2】纯预览模式新增 Mermaid 图表渲染（流程图/时序图/思维导图等，本地离线渲染，语法错误自动保留源码）；【v1.4.0】重大升级：集成 Vditor 所见即所得编辑内核，全面支持 Typora 级「编辑即预览」即时渲染模式与所见即所得，支持本地完全离线毫秒级冷启动",
     "permissions": [
       {
         "capability": "workspace"
@@ -122,17 +123,17 @@
       "doujiao": ">=0.2.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 6131655,
-    "sha256": "a28605e5413bb6d695ae819f926c1eb207e3ef07ccce9df2e88b40374e7219e4"
+    "size": 6131640,
+    "sha256": "ad47da0f28cd9ad3f0d44087b29444566605fce921099b70aa3f05c97acb0913"
   },
   {
     "id": "notepad",
-    "version": "1.4.3",
+    "version": "1.4.4",
     "publisher": "doujiao-official",
     "name": "轻便记事本",
     "description": "零负担极速纯文本随手记，支持全局主密码文件级强加密保护、多层级子目录新建与分类管理、本地时间轴快照、Git 版本控制与 Diff 对照、自定义另存为路径与默认保存目录配置",
     "icon": "🗒️",
-    "changelog": "【v1.4.1】重构记事本密码锁机制：采用全局主密码统一保护，设置一次全局生效；会话期解锁一次全部加密便签立即可读可写，告别每个文件重复输入密码；开启加密一键直接落盘，支持密码修改、清除与自动锁定策略配置",
+    "changelog": "【v1.4.4】优化浅色主题下按钮文字对比度；【v1.4.1】重构记事本密码锁机制：采用全局主密码统一保护，设置一次全局生效；会话期解锁一次全部加密便签立即可读可写，告别每个文件重复输入密码；开启加密一键直接落盘，支持密码修改、清除与自动锁定策略配置",
     "permissions": [
       {
         "capability": "workspace"
@@ -145,8 +146,8 @@
       "doujiao": ">=0.2.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 72081,
-    "sha256": "6c0ccfc8c907445da652d9f5fb3c9026e78ef602cffc8489b72dd633aa4ff194"
+    "size": 72084,
+    "sha256": "aa6b6c8631ac29868741f208b37949401a1114c2fd8bc48a1010e3056a9b411b"
   },
   {
     "id": "object-storage",
@@ -266,12 +267,12 @@
   },
   {
     "id": "video-analyzer",
-    "version": "1.4.9",
+    "version": "1.4.10",
     "publisher": "doujiao-official",
     "name": "AI 视频分析",
     "description": "本地提取字幕、语音转写与关键帧，交给你的 AI 生成带时间戳的视频解读报告；支持 B站（含合集）与抖音链接",
     "icon": "🎞️",
-    "changelog": "新增大模型思考过程实时折叠展示与等待计时；支持分析报告生成后多轮追问（默认仅发文字上下文，可按需勾选附带分镜拼图，自动保存 qa.md 并支持收录知识库）；首轮分析与追问均支持「停止生成」即时中断底层流式请求。",
+    "changelog": "发送前确认页的分镜拼图支持鼠标点击查看大图与 1:1 原图，支持滚轮缩放、拖拽平移、多张切换与快捷键关闭。",
     "permissions": [
       {
         "capability": "media.convert"
@@ -339,8 +340,8 @@
       "doujiao": ">=1.6.0 <2.0.0",
       "pluginApi": "^1.0.0"
     },
-    "size": 1726967,
-    "sha256": "34dbd3f065cb11ab86d4992a0a57ed4d9b81f7518deacc6c82e3d36b8927af2e"
+    "size": 1730044,
+    "sha256": "cf1712936d5c796c43eab1b53b873f34898460e99e69b2d8a329bd2b5a1ffb14"
   },
   {
     "id": "video-downloader",

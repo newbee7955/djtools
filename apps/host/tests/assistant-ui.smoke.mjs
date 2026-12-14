@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { chromium } from 'playwright'
-import { validatePluginArguments } from '../src/main/ipc/plugin-policy.ts'
+import { permitsPluginFrame, requiredCapabilities, validatePluginArguments } from '../src/main/ipc/plugin-policy.ts'
 import { createScenarioDefinitions, toScenarioDescriptors } from '../src/main/assistant/scenarios/index.ts'
 
 function findBrowserExecutable() {
@@ -125,8 +125,33 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
     '| 12-13 01:30 | SCM / 7000 | `AndrowsSvr` 启动失败 | 疑似卸载残留 |'
   ].join('\n')
 
-  await page.exposeFunction('invokeAssistant', (op, args) => {
-    validatePluginArguments(`plugin:assistant:${op}`, args)
+  await page.exposeFunction('invokeAssistant', async (op, args) => {
+    const channel = `plugin:assistant:${op}`
+    assert.ok(
+      requiredCapabilities(channel).includes('ai.assistant'),
+      `${channel} must be authorized for ai.assistant`
+    )
+    const fakeFrame = { url: 'doujiao-plugin://ai-assistant/index.html' }
+    const fakeWc = { mainFrame: fakeFrame }
+    assert.equal(
+      permitsPluginFrame(
+        { sender: fakeWc, senderFrame: fakeFrame },
+        fakeWc,
+        {
+          id: 'ai-assistant',
+          enabled: true,
+          manifest: {
+            id: 'ai-assistant',
+            publisher: 'doujiao-official',
+            permissions: [{ capability: 'ai.assistant' }]
+          }
+        },
+        channel
+      ),
+      true,
+      `${channel} must pass permitsPluginFrame`
+    )
+    validatePluginArguments(channel, args)
 
     switch (op) {
       case 'get-status':
@@ -141,26 +166,55 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
           pendingApprovalCount: 1,
           whisperInstalled: true
         }
+      case 'pick-workspace-dir':
+        return { canceled: false, dirPath: 'D:\\Projects\\DemoApp' }
       case 'list-sessions':
         return sessions.map((s) => ({
           id: s.id,
           title: s.title,
           createdAt: s.createdAt,
           updatedAt: s.updatedAt,
+          ...(s.workspaceDir ? { workspaceDir: s.workspaceDir } : {}),
+          ...(s.workspaceDir && s.workspaceAccessMode ? { workspaceAccessMode: s.workspaceAccessMode } : {}),
           messageCount: s.messages.length
         }))
       case 'create-session': {
+        const inp = args[0] ?? {}
         const s = {
           id: `sess-${sessions.length + 1}`,
-          title: args[0]?.title || '新对话',
+          title: inp.title || (inp.workspaceDir ? '工作区测试会话' : `普通对话 ${sessions.length + 1}`),
           createdAt: Date.now(),
           updatedAt: Date.now(),
+          ...(inp.workspaceDir
+            ? {
+                workspaceDir: inp.workspaceDir,
+                workspaceAccessMode: inp.workspaceAccessMode === 'full-access' ? 'full-access' : 'approval'
+              }
+            : {}),
           sessionTrustedWriteTools: [],
           messages: [],
           runIds: []
         }
         sessions.push(s)
         return s
+      }
+      case 'update-session': {
+        const inp = args[0]
+        const target = sessions.find((s) => s.id === inp.sessionId)
+        if (!target) throw new Error('会话不存在')
+        if (inp.workspaceAccessMode && target.workspaceDir) {
+          target.workspaceAccessMode = inp.workspaceAccessMode
+        }
+        target.updatedAt = Date.now()
+        return { ...target }
+      }
+      case 'delete-session': {
+        const idx = sessions.findIndex((s) => s.id === args[0])
+        if (idx >= 0) {
+          sessions.splice(idx, 1)
+          return true
+        }
+        return false
       }
       case 'get-session':
         return sessions.find((s) => s.id === args[0]) ?? null
@@ -299,7 +353,7 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
             { id: 'save', index: 1, kind: 'tool', title: '保存汇报结果', status: 'completed', summary: '已保存', toolCalls: [] }
           ],
           artifacts: [{ id: 'art-1', kind: 'markdown', title: '周报-2026-12-13.md', path: '周报-2026-12-13.md', createdAt: Date.now() }],
-          outputText: '# 本周工作周报\n- 顺利完成',
+          outputText: ['# 本周工作周报', ...Array.from({ length: 30 }, (_, i) => `- 第 ${i + 1} 项重点进展与汇总数据`)].join('\n'),
           approvals: []
         }
         runs.set(run.id, run)
@@ -309,8 +363,8 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
       case 'save-task': {
         const inp = args[0]
         const saved = {
-          id: `task-${tasks.length + 1}`,
           ...inp,
+          id: inp.id || `task-${tasks.length + 1}`,
           nextRunAt: Date.now() + 3600_000,
           consecutiveFailures: 0,
           createdAt: Date.now(),
@@ -318,6 +372,40 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
         }
         tasks.push(saved)
         return saved
+      }
+      case 'run-task-now': {
+        const taskId = args[0]
+        const task = tasks.find((t) => t.id === taskId)
+        const runId = `run-sched-${runs.size + 1}`
+        const runningRun = {
+          id: runId,
+          source: 'schedule',
+          taskId,
+          status: 'running',
+          title: `定时：${task?.name ?? '任务'}`,
+          mode: task?.mode ?? 'standard',
+          createdAt: Date.now(),
+          startedAt: Date.now(),
+          steps: [{ id: 'st-sched', index: 0, kind: 'agent', title: '执行定时巡检', status: 'running', toolCalls: [] }],
+          artifacts: [],
+          approvals: []
+        }
+        runs.set(runId, runningRun)
+        setTimeout(() => void dispatchEventToPage({ type: 'run-status', runId, status: 'running', run: runningRun }), 10)
+        await new Promise((resolve) => setTimeout(resolve, 450))
+        const completedRun = {
+          ...runningRun,
+          status: 'completed',
+          finishedAt: Date.now(),
+          steps: [{ id: 'st-sched', index: 0, kind: 'agent', title: '执行定时巡检', status: 'completed', summary: '巡检完成', toolCalls: [] }],
+          outputText: ['# 定时巡检结果', ...Array.from({ length: 28 }, (_, i) => `- 巡检条目 ${i + 1}：状态正常`)].join('\n')
+        }
+        runs.set(runId, completedRun)
+        if (task) {
+          task.lastRun = { runId, status: 'completed', at: Date.now(), summary: '巡检完成' }
+        }
+        setTimeout(() => void dispatchEventToPage({ type: 'run-status', runId, status: 'completed', run: completedRun }), 10)
+        return completedRun
       }
       default:
         return null
@@ -350,8 +438,10 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
         probeToolCalling: (id) => call('probe-tool-calling', id),
         addAuthorizedDir: () => call('add-authorized-dir'),
         removeAuthorizedDir: (d) => call('remove-authorized-dir', d),
+        pickWorkspaceDir: () => call('pick-workspace-dir'),
         listSessions: () => call('list-sessions'),
         createSession: (i) => call('create-session', i),
+        updateSession: (i) => call('update-session', i),
         getSession: (id) => call('get-session', id),
         deleteSession: (id) => call('delete-session', id),
         sendMessage: (i) => call('send-message', i),
@@ -432,11 +522,58 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
   assert.equal(approvalsReceived.length, 1)
   assert.equal(approvalsReceived[0].editedCommand, 'Get-Process | Select-Object -First 3')
 
+  // 2.5 验证新建会话弹窗（选择工作目录 + 开启完全访问权限）、分组平铺展示与删除二次确认
+  await page.getByRole('button', { name: '+ 新对话' }).click()
+  const newSessionDialog = page.getByRole('dialog', { name: '新建对话' })
+  await newSessionDialog.waitFor()
+  await newSessionDialog.getByRole('button', { name: '选择文件夹...' }).click()
+  await newSessionDialog.getByText('D:\\Projects\\DemoApp').waitFor()
+  await newSessionDialog.getByRole('button', { name: /完全访问权限/ }).click()
+  await newSessionDialog.getByRole('button', { name: '创建对话' }).click()
+
+  await page.getByTestId('ws-group-d:\\projects\\demoapp').waitFor()
+  await page.getByTestId('active-workspace-bar').waitFor()
+  await page.getByTestId('flat-session-list').waitFor()
+  await page.getByTestId('ws-group-d:\\projects\\demoapp').getByText('完全访问').waitFor()
+
+  // 在顶部工作目录栏切换回标准确认，验证徽章与状态联动更新
+  await page.getByTestId('active-workspace-bar').getByRole('button', { name: '标准确认' }).click()
+  await page.getByTestId('ws-group-d:\\projects\\demoapp').getByText('完全访问').waitFor({ state: 'detached' })
+  assert.equal(await page.getByTestId('ws-group-d:\\projects\\demoapp').getByText('完全访问').count(), 0)
+
+  // 删除会话先弹出确认提示：点取消保留会话，点确认删除移除会话
+  const wsSessionCard = page.getByTestId('ws-group-d:\\projects\\demoapp').locator('.aa-session-item').first()
+  await wsSessionCard.hover()
+  await wsSessionCard.getByRole('button', { name: '删除会话' }).click()
+  const deleteDialog = page.getByRole('dialog', { name: '删除会话' })
+  await deleteDialog.waitFor()
+  await deleteDialog.getByRole('button', { name: '取消' }).click()
+  await deleteDialog.waitFor({ state: 'detached' })
+  assert.equal(await page.getByTestId('ws-group-d:\\projects\\demoapp').count(), 1)
+
+  await wsSessionCard.hover()
+  await wsSessionCard.getByRole('button', { name: '删除会话' }).click()
+  await page.getByRole('dialog', { name: '删除会话' }).getByRole('button', { name: '确认删除' }).click()
+  await page.getByTestId('ws-group-d:\\projects\\demoapp').waitFor({ state: 'detached' })
+  assert.equal(await page.getByTestId('ws-group-d:\\projects\\demoapp').count(), 0)
+
   // 3. 办公场景运行周报并展示产出物与 Markdown 渲染
   await page.getByRole('button', { name: '办公场景' }).click()
   await page.getByRole('button', { name: '立即运行' }).click()
   await page.getByText('周报-2026-12-13.md').first().waitFor()
   await page.locator('h1', { hasText: '本周工作周报' }).waitFor()
+
+  // 3.5 运行记录与权限：执行详情卡片与输出区域应铺满视口剩余高度（不再被 max-h-72 限制为 288px）
+  await page.getByRole('button', { name: '运行记录与权限' }).click()
+  await page.getByRole('button', { name: /周报 \/ 日报生成/ }).first().click()
+  const detailCard = page.getByTestId('audit-run-detail-card')
+  await detailCard.getByText('周报 / 日报生成').waitFor()
+  const detailCardBox = await detailCard.boundingBox()
+  assert.ok(detailCardBox && detailCardBox.height >= 650, `执行详情卡片应纵向铺满视口（实际高度 ${detailCardBox?.height}px）`)
+  const auditOutput = page.getByTestId('audit-run-output')
+  await auditOutput.waitFor()
+  const auditOutputBox = await auditOutput.boundingBox()
+  assert.ok(auditOutputBox && auditOutputBox.height > 295, `执行详情输出区域应自适应铺满（实际高度 ${auditOutputBox?.height}px）`)
 
   // 4. 定时任务：完全自动模式必须勾选风险确认才能保存
   await page.getByRole('button', { name: '定时任务', exact: true }).click()
@@ -448,6 +585,17 @@ test('built ai-assistant plugin renders light theme, modal/dock approval, GFM ma
   await page.getByLabel(/我已知晓上述风险/).check()
   await page.getByRole('button', { name: '保存任务' }).click()
   await page.getByText('完全自动', { exact: true }).waitFor()
+
+  // 4.5 立即试跑定时任务：展示试跑中状态与提示条，结束后可点击「查看本次结果 →」跳转至运行记录与权限并铺满输出区
+  await page.getByRole('button', { name: '立即试跑' }).click()
+  await page.getByRole('button', { name: '试跑中...' }).waitFor()
+  const scheduleFeedback = page.getByTestId('schedule-run-feedback')
+  await scheduleFeedback.waitFor()
+  await scheduleFeedback.getByText(/试跑已完成/).waitFor()
+  await scheduleFeedback.getByRole('button', { name: '查看本次结果 →' }).click()
+  await page.getByTestId('audit-run-detail-card').getByText('定时：自动巡检').waitFor()
+  const schedOutputBox = await page.getByTestId('audit-run-output').boundingBox()
+  assert.ok(schedOutputBox && schedOutputBox.height > 320, `定时任务执行详情输出应铺满（实际高度 ${schedOutputBox?.height}px）`)
 
   // 5. open-run Intent 跳转定位到挂起审批的定时任务 Run 并弹出确认框
   await page.evaluate(() => window.__emitIntent({ type: 'open-run', runId: 'run-intent-1' }))

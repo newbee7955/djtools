@@ -31,6 +31,8 @@ interface RecordsTabProps {
   entryTypes?: KbEntryTypeConfig[]
   pendingEntries: KbPendingEntry[]
   jobs: KbJobRecord[]
+  recordSource: '' | 'agent' | 'confluence' | 'jira'
+  onRecordSourceChange: (source: RecordsTabProps['recordSource']) => void
   sourceStatuses: KbSourceEntryStatus[]
   busy: boolean
   onRefresh: () => Promise<void>
@@ -53,6 +55,8 @@ export function RecordsTab({
   entryTypes,
   pendingEntries,
   jobs,
+  recordSource,
+  onRecordSourceChange,
   sourceStatuses,
   busy,
   onRefresh,
@@ -883,10 +887,18 @@ export function RecordsTab({
             <h2 className="!mb-0">最近收录记录</h2>
             <span className="kb-badge kb-badge-muted">{jobs.length} 条</span>
           </div>
-          <span className="text-xs" style={{ color: 'var(--kb-text-muted)' }}>
-            已保存条目支持 24 小时内一键撤销（移入回收站）
-          </span>
+          <select className="kb-select !h-8" aria-label="收录记录来源" value={recordSource}
+            onChange={e => {
+              setShowAllJobs(false)
+              onRecordSourceChange(e.target.value as RecordsTabProps['recordSource'])
+            }}>
+            <option value="">全部来源</option>
+            <option value="agent">AI 会话</option>
+            <option value="confluence">Confluence</option>
+            <option value="jira">Jira</option>
+          </select>
         </div>
+        <p className="kb-card-desc">显示最近 100 条记录。AI 会话和连接器条目在索引完成后显示。自动入库可在「AI 会话」中撤销，普通导入支持 24 小时内撤销。</p>
 
         {jobs.length === 0 ? (
           <div className="kb-empty !py-6">暂无收录历史记录。</div>
@@ -906,7 +918,9 @@ export function RecordsTab({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`kb-badge ${stateMeta.badgeClass}`}>{stateMeta.label}</span>
+                        <span className={`kb-badge ${job.indexedStatus === 'superseded' ? 'kb-badge-muted' : stateMeta.badgeClass}`}>
+                          {job.indexedStatus === 'superseded' ? '已失效' : job.indexedStatus ? '已入库' : stateMeta.label}
+                        </span>
                         <span className="kb-badge kb-badge-muted">
                           {SOURCE_TYPE_LABELS[job.sourceType] || job.sourceType}
                         </span>
@@ -928,6 +942,7 @@ export function RecordsTab({
 
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--kb-text-subtle)' }}>
                         <span>{formatDateTime(job.createdAt)}</span>
+                        {job.indexedStatus && job.updatedAt > job.createdAt && <span>更新于 {formatDateTime(job.updatedAt)}</span>}
                         {job.writtenPath && <span className="font-mono">{job.writtenPath}</span>}
                         {job.duplicateOf && (
                           <span style={{ color: 'var(--kb-amber)' }}>

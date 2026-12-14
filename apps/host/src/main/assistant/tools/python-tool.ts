@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
-import { assertPathInsideAuthorizedDirs } from '../safety/authorized-dirs.ts'
+import { assertPathInsideAuthorizedDirs, mergeAuthorizedDirs } from '../safety/authorized-dirs.ts'
 import {
   resolvePythonExecutable,
   type PythonExecutableInfo
@@ -105,14 +105,21 @@ export function createPythonRunTool(deps: {
       }
 
       const code = String(args.code ?? '')
-      const rawCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
+      const rawCwd =
+        typeof args.cwd === 'string' && args.cwd.trim()
+          ? args.cwd.trim()
+          : context.workspaceDir?.trim() || undefined
       const scriptArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : []
       const timeoutSec = Math.min(
         MAX_SHELL_TIMEOUT_SEC,
         Math.max(1, Math.round(typeof args.timeoutSec === 'number' ? args.timeoutSec : DEFAULT_SHELL_TIMEOUT_SEC))
       )
 
-      const cwd = await resolvePythonCwd(rawCwd, deps.getAuthorizedDirs(), deps.protectedPaths)
+      const cwd = await resolvePythonCwd(
+        rawCwd,
+        mergeAuthorizedDirs(deps.getAuthorizedDirs(), context.workspaceDir),
+        deps.protectedPaths
+      )
       const seq = deps.nextSeq()
       const scriptsDir = path.join(deps.getLogsDir(), 'scripts')
       await mkdir(scriptsDir, { recursive: true })

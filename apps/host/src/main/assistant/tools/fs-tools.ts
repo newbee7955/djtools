@@ -21,7 +21,7 @@ import { ZipArchive } from 'archiver'
 import yauzl, { type Entry, type ZipFile } from 'yauzl'
 import type { ArtifactKind } from '../../../shared/assistant.ts'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
-import { assertPathInsideAuthorizedDirs } from '../safety/authorized-dirs.ts'
+import { assertPathInsideAuthorizedDirs, mergeAuthorizedDirs } from '../safety/authorized-dirs.ts'
 import { redactSensitiveText } from '../safety/redact.ts'
 import { AssistantToolError, type AssistantToolDefinition } from './registry.ts'
 
@@ -292,9 +292,10 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       additionalProperties: false
     },
     execute: async (args, context) => {
+      const allowedDirs = mergeAuthorizedDirs(deps.getAuthorizedDirs(), context.workspaceDir)
       const mode = String(args.mode) as 'files' | 'text' | 'stat' | 'archive'
       const rawPath = String(args.path ?? '').trim()
-      const auth = await assertPathInsideAuthorizedDirs(rawPath, deps.getAuthorizedDirs(), deps.protectedPaths)
+      const auth = await assertPathInsideAuthorizedDirs(rawPath, allowedDirs, deps.protectedPaths)
       const targetPath = auth.canonical
 
       if (mode === 'stat') {
@@ -557,10 +558,11 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       required: ['action', 'path'],
       additionalProperties: false
     },
-    execute: async (args) => {
+    execute: async (args, context) => {
+      const allowedDirs = mergeAuthorizedDirs(deps.getAuthorizedDirs(), context.workspaceDir)
       const action = String(args.action) as 'mkdir' | 'create' | 'append' | 'overwrite'
       const rawPath = String(args.path ?? '').trim()
-      const auth = await assertPathInsideAuthorizedDirs(rawPath, deps.getAuthorizedDirs(), deps.protectedPaths)
+      const auth = await assertPathInsideAuthorizedDirs(rawPath, allowedDirs, deps.protectedPaths)
       const targetPath = auth.canonical
       const createParents = args.createParents !== false
 
@@ -579,7 +581,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
 
       const parentDir = path.dirname(targetPath)
       if (createParents) {
-        await assertPathInsideAuthorizedDirs(parentDir, deps.getAuthorizedDirs(), deps.protectedPaths)
+        await assertPathInsideAuthorizedDirs(parentDir, allowedDirs, deps.protectedPaths)
         await mkdir(parentDir, { recursive: true })
       }
 
@@ -665,11 +667,12 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       required: ['action', 'sourcePath'],
       additionalProperties: false
     },
-    execute: async (args) => {
+    execute: async (args, context) => {
+      const allowedDirs = mergeAuthorizedDirs(deps.getAuthorizedDirs(), context.workspaceDir)
       const action = String(args.action) as 'move' | 'copy' | 'trash'
       const srcAuth = await assertPathInsideAuthorizedDirs(
         String(args.sourcePath ?? '').trim(),
-        deps.getAuthorizedDirs(),
+        allowedDirs,
         deps.protectedPaths
       )
       const sourcePath = srcAuth.canonical
@@ -705,7 +708,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       if (!rawDest) {
         throw new AssistantToolError('INVALID_ARGS', `${action} 操作必须提供 destPath 参数`)
       }
-      const dstAuth = await assertPathInsideAuthorizedDirs(rawDest, deps.getAuthorizedDirs(), deps.protectedPaths)
+      const dstAuth = await assertPathInsideAuthorizedDirs(rawDest, allowedDirs, deps.protectedPaths)
       const destPath = dstAuth.canonical
 
       if (isSameOrSubPathWin(destPath, sourcePath)) {
@@ -722,7 +725,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       }
 
       const destParent = path.dirname(destPath)
-      await assertPathInsideAuthorizedDirs(destParent, deps.getAuthorizedDirs(), deps.protectedPaths)
+      await assertPathInsideAuthorizedDirs(destParent, allowedDirs, deps.protectedPaths)
       await mkdir(destParent, { recursive: true })
 
       if (action === 'copy') {
@@ -798,6 +801,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       additionalProperties: false
     },
     execute: async (args, context) => {
+      const allowedDirs = mergeAuthorizedDirs(deps.getAuthorizedDirs(), context.workspaceDir)
       const action = String(args.action) as 'pack' | 'extract'
       const overwrite = Boolean(args.overwrite)
 
@@ -811,7 +815,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
           throw new AssistantToolError('UNSUPPORTED_ARCHIVE', 'outputPath 必须以 .zip 结尾')
         }
 
-        const outAuth = await assertPathInsideAuthorizedDirs(rawOutput, deps.getAuthorizedDirs(), deps.protectedPaths)
+        const outAuth = await assertPathInsideAuthorizedDirs(rawOutput, allowedDirs, deps.protectedPaths)
         const outputPath = outAuth.canonical
         const outExists = await lstat(outputPath).catch((err: NodeJS.ErrnoException) => {
           if (err?.code === 'ENOENT') return null
@@ -823,7 +827,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
 
         const validatedSources: Array<{ path: string; isDir: boolean; name: string }> = []
         for (const s of rawSources) {
-          const auth = await assertPathInsideAuthorizedDirs(s, deps.getAuthorizedDirs(), deps.protectedPaths)
+          const auth = await assertPathInsideAuthorizedDirs(s, allowedDirs, deps.protectedPaths)
           const st = await lstat(auth.canonical).catch(() => null)
           if (!st) throw new AssistantToolError('NOT_FOUND', `待打包路径不存在：${auth.canonical}`)
           if (st.isSymbolicLink()) throw new AssistantToolError('SYMLINK_FORBIDDEN', `拒绝打包符号链接：${auth.canonical}`)
@@ -835,7 +839,7 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
           })
         }
 
-        await assertPathInsideAuthorizedDirs(path.dirname(outputPath), deps.getAuthorizedDirs(), deps.protectedPaths)
+        await assertPathInsideAuthorizedDirs(path.dirname(outputPath), allowedDirs, deps.protectedPaths)
         await mkdir(path.dirname(outputPath), { recursive: true })
 
         const tmpZip = `${outputPath}.part-${randomUUID().slice(0, 8)}`
@@ -893,8 +897,8 @@ export function createFsTools(deps: FsToolsDeps): AssistantToolDefinition[] {
       if (!rawArchive || !rawDestDir) {
         throw new AssistantToolError('INVALID_ARGS', 'extract 操作必须提供 archivePath 和 destDir')
       }
-      const arcAuth = await assertPathInsideAuthorizedDirs(rawArchive, deps.getAuthorizedDirs(), deps.protectedPaths)
-      const destAuth = await assertPathInsideAuthorizedDirs(rawDestDir, deps.getAuthorizedDirs(), deps.protectedPaths)
+      const arcAuth = await assertPathInsideAuthorizedDirs(rawArchive, allowedDirs, deps.protectedPaths)
+      const destAuth = await assertPathInsideAuthorizedDirs(rawDestDir, allowedDirs, deps.protectedPaths)
       const archivePath = arcAuth.canonical
       const destDir = destAuth.canonical
 

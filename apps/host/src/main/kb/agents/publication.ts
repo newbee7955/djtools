@@ -8,6 +8,7 @@ import {
 } from '../entry-writer.ts'
 import { markEntrySuperseded } from '../relations.ts'
 import { detectSensitiveContent } from '../sensitive.ts'
+import { isScriptMaterial } from './script-filter.ts'
 
 export async function suspendAgentEntries(root: string, paths: string[]): Promise<void> {
   for (const path of paths) {
@@ -24,7 +25,7 @@ export async function publishAgentClaim(
 ): Promise<string> {
   const auto = claim.autoPublished === true
   if (auto && (privacy !== 'private' || !claim.modelReviewed || previous.length ||
-      (claim.kind !== 'decision' && claim.kind !== 'experience'))) throw Error('此结论需要人工审核')
+      (claim.kind !== 'decision' && claim.kind !== 'experience' && claim.kind !== 'proposal'))) throw Error('此结论需要人工审核')
   if (claim.blockedReason || claim.kind === 'unverified' || !claim.text.trim() ||
       (claim.kind === 'experience' && !claim.evidence.some(e => e.role === 'assistant')) ||
       !claim.evidence.length || !claim.evidence.some(e => claim.kind === 'proposal'
@@ -32,17 +33,20 @@ export async function publishAgentClaim(
         : e.role === (claim.kind === 'fact' ? 'tool' : 'user'))) {
     throw Error('结论缺少可核验证据')
   }
+  if (isScriptMaterial(claim.text)) throw Error('SQL 或脚本不能直接收录为知识')
   const text = claim.text.replace(/[\r\n\t]+/g, ' ').trim()
   if (detectSensitiveContent(text).sensitive) throw Error('结论包含敏感信息，无法收录')
-  const labels = { proposal: '设计方案（实施状态未核实）', decision: '用户决策', experience: '实践经验', fact: '执行记录' }
-  const label = labels[claim.kind]
+  const labels = { proposal: '设计方案', decision: '用户决策', experience: '实践经验', fact: '执行记录' }
+  const implementation = claim.implementation ?? (claim.kind === 'proposal' ? 'unknown' : undefined)
+  const statusLabels = { implemented: '已实施', planned: '计划实施', unknown: '实施状态未核实' }
+  const label = labels[claim.kind] + (implementation ? '（' + statusLabels[implementation] + '）' : '')
   const at = claim.at ?? claim.evidence.find(e => e.at)?.at
   const sha256 = createHash('sha256').update(JSON.stringify([task.key, claim.id])).digest('hex')
   const agent: KbAgentSource = {
     kind: task.kind, key: task.key, revision: task.revision,
     claimId: claim.id, claimKind: claim.kind, evidenceIds: claim.evidence.map(e => e.id),
     startedAt: task.startedAt, lastActivityAt: task.updatedAt,
-    occurredAt: at, reviewedAt: new Date().toISOString(), reviewMode: auto ? 'model' : 'manual'
+    occurredAt: at, reviewedAt: new Date().toISOString(), reviewMode: auto ? 'model' : 'manual', implementation
   }
   for (const path of previous) {
     const { absPath } = validateEditableEntryPath(root, path)

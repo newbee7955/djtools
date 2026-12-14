@@ -4,6 +4,7 @@ import { sanitizePromptText } from '../prompt-safety.ts'
 import { detectSensitiveContent } from '../sensitive.ts'
 import type { AgentEvent, AgentSourceRow } from './adapter-types.ts'
 import { containsPrivateBlock, safeModelText } from './model-excerpts.ts'
+import { removeScriptMaterial, type ScriptFilterState } from './script-filter.ts'
 
 export interface MaterialEvent extends KbAgentEvidence {
   sequence: number
@@ -95,7 +96,9 @@ export function cleanMaterialText(text: string, max = MAX_EXCERPT, designDocumen
 export function cleanMetadata(text: string | undefined, max = 240): string | undefined {
   if (!text) return undefined
   const value = cleanMaterialText(text, max)
-  return value.restricted ? '[私密会话]' : value.text || undefined
+  if (value.restricted) return '[私密会话]'
+  const filtered = removeScriptMaterial(text)
+  return (filtered.removed ? cleanMaterialText(filtered.text, max).text : value.text) || undefined
 }
 
 function toolExcerpt(text: string): string {
@@ -129,6 +132,7 @@ export function prepareMaterial(source: AgentSourceRow, events: AgentEvent[], sa
   const fingerprints: string[] = []
   const seen = new Set<string>()
   const privateBlocks: string[] = []
+  const scriptState: ScriptFilterState = {}
   const key = sessionKey(source)
   for (const event of events) {
     const text = event.text.normalize('NFC').replace(/\r\n/g, '\n').trim()
@@ -141,13 +145,19 @@ export function prepareMaterial(source: AgentSourceRow, events: AgentEvent[], sa
     const cleaned = cleanMaterialText(text, text.length + 64, event.role === 'document')
     restricted ||= cleaned.restricted
     redacted ||= cleaned.redacted
-    if (event.role !== 'tool' && (containsPrivateBlock(text, privateBlocks) || !safeModelText(text))) {
+    const scriptFiltered = event.role === 'tool'
+      ? { text, removed: false }
+      : removeScriptMaterial(text, event.role === 'document' ? {} : scriptState)
+    if (event.role !== 'tool' && (containsPrivateBlock(text, privateBlocks) || !safeModelText(scriptFiltered.text))) {
       redacted = true
       continue
     }
+    redacted ||= scriptFiltered.removed
     const excerpt = event.role === 'tool'
       ? toolExcerpt(cleaned.text) || (event.status === 'failed' ? '工具返回失败。' : '')
-      : cleaned.text
+      : scriptFiltered.removed
+        ? cleanMaterialText(scriptFiltered.text, text.length + 64, event.role === 'document').text
+        : cleaned.text
     const parts = event.role === 'document' ? excerpt.match(/[\s\S]{1,1500}/gu) ?? [] : excerptParts(excerpt)
     for (const [index, part] of parts.entries()) {
       if (!part || part === '[已脱敏]') continue

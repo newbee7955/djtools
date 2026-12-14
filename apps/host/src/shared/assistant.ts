@@ -191,11 +191,28 @@ export interface RunSummary {
   error?: string
 }
 
+export type SessionWorkspaceAccessMode = 'approval' | 'full-access'
+
+export interface CreateSessionInput {
+  title?: string
+  workspaceDir?: string
+  workspaceAccessMode?: SessionWorkspaceAccessMode
+}
+
+export interface UpdateSessionInput {
+  sessionId: string
+  title?: string
+  workspaceDir?: string | null
+  workspaceAccessMode?: SessionWorkspaceAccessMode
+}
+
 export interface SessionRecord {
   id: string
   title: string
   createdAt: number
   updatedAt: number
+  workspaceDir?: string
+  workspaceAccessMode?: SessionWorkspaceAccessMode
   /** 本会话内勾选“允许此类写入”的工具名 */
   sessionTrustedWriteTools: string[]
   messages: KernelMessage[]
@@ -207,6 +224,8 @@ export interface SessionSummary {
   title: string
   createdAt: number
   updatedAt: number
+  workspaceDir?: string
+  workspaceAccessMode?: SessionWorkspaceAccessMode
   messageCount: number
   lastRunId?: string
 }

@@ -124,6 +124,7 @@ export function AgentSessionFilters({ filters, projects, lastScan, onChange }: F
             <option value="pending">待处理</option>
             <option value="all">全部状态</option>
             {Object.entries(AGENT_STATE_META).map(([state, { label }]) => <option key={state} value={state}>{label}</option>)}
+            <option value="done-unpublished">已完成但未入库</option>
           </select>
         </label>
         <label className="kb-field">

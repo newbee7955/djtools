@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AssistantCreateSessionInput,
   AssistantKernelMessage,
   AssistantRunRecord,
   AssistantSessionRecord,
   AssistantSessionSummary,
+  AssistantSessionWorkspaceAccessMode,
   AssistantStatus,
-  AssistantToolCallLogEntry
+  AssistantToolCallLogEntry,
+  AssistantUpdateSessionInput
 } from '@doujiao/plugin-sdk'
 import { ArtifactsBar } from './ArtifactsBar'
 import { MarkdownContent } from './MarkdownContent'
+import { NewSessionModal } from './NewSessionModal'
 
 interface ChatViewProps {
   status: AssistantStatus | null
@@ -19,7 +23,9 @@ interface ChatViewProps {
   liveReasoning: string
   liveShellOutput: string
   onSelectSession: (sessionId: string) => Promise<void>
-  onCreateSession: () => Promise<void>
+  onCreateSession: (input?: AssistantCreateSessionInput) => Promise<void>
+  onPickWorkspaceDir: () => Promise<{ canceled: boolean; dirPath?: string; error?: string }>
+  onUpdateSession: (input: AssistantUpdateSessionInput) => Promise<void>
   onDeleteSession: (sessionId: string) => Promise<void>
   onSendMessage: (text: string) => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
@@ -28,6 +34,35 @@ interface ChatViewProps {
   onUndoOrganize: (batchId: string) => Promise<void>
   onOpenPendingApproval?: () => void
   onSwitchToScenarios: () => void
+}
+
+function normalizeDirKey(dir: string): string {
+  return dir.trim().replace(/[\\/]+$/, '').toLowerCase()
+}
+
+function getDirBasename(dirPath: string): string {
+  const cleaned = dirPath.trim().replace(/[\\/]+$/, '')
+  const parts = cleaned.split(/[\\/]/)
+  return parts[parts.length - 1] || cleaned
+}
+
+function formatSessionTime(ts: number): string {
+  if (!ts || !Number.isFinite(ts)) return ''
+  const now = new Date()
+  const diffMs = Math.max(0, now.getTime() - ts)
+  if (diffMs < 60_000) return '刚刚'
+  if (diffMs < 3600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`
+  const d = new Date(ts)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  if (sameDay) return `${hh}:${mm}`
+  const mon = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${mon}/${day} ${hh}:${mm}`
 }
 
 interface DisplayToolItem {
@@ -251,8 +286,115 @@ export function ChatView(props: ChatViewProps) {
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
   const [processOpenByTurn, setProcessOpenByTurn] = useState<Record<string, boolean>>({})
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const [newSessionOpen, setNewSessionOpen] = useState(false)
+  const [newSessionInitialDir, setNewSessionInitialDir] = useState<string | undefined>(undefined)
+  const [deleteTarget, setDeleteTarget] = useState<AssistantSessionSummary | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [updatingMode, setUpdatingMode] = useState(false)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
+
+  useEffect(() => {
+    if (!deleteTarget) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) {
+        setDeleteTarget(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [deleteTarget, deleting])
+
+  const { workspaceGroups, flatSessions, recentDirs } = useMemo(() => {
+    const groupMap = new Map<
+      string,
+      { key: string; dirPath: string; latestUpdatedAt: number; sessions: AssistantSessionSummary[] }
+    >()
+    const flat: AssistantSessionSummary[] = []
+
+    const sortedAll = [...props.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+    for (const s of sortedAll) {
+      const ws = s.workspaceDir?.trim()
+      if (!ws) {
+        flat.push(s)
+        continue
+      }
+      const key = normalizeDirKey(ws)
+      const existing = groupMap.get(key)
+      if (existing) {
+        existing.sessions.push(s)
+        if (s.updatedAt > existing.latestUpdatedAt) {
+          existing.latestUpdatedAt = s.updatedAt
+        }
+      } else {
+        groupMap.set(key, {
+          key,
+          dirPath: ws,
+          latestUpdatedAt: s.updatedAt,
+          sessions: [s]
+        })
+      }
+    }
+
+    const groups = Array.from(groupMap.values()).sort(
+      (a, b) => b.latestUpdatedAt - a.latestUpdatedAt
+    )
+
+    const seenDir = new Set<string>()
+    const recent: string[] = []
+    for (const g of groups) {
+      if (!seenDir.has(g.key)) {
+        seenDir.add(g.key)
+        recent.push(g.dirPath)
+      }
+    }
+    for (const dir of props.status?.authorizedDirs ?? []) {
+      const key = normalizeDirKey(dir)
+      if (key && !seenDir.has(key)) {
+        seenDir.add(key)
+        recent.push(dir)
+      }
+    }
+
+    return {
+      workspaceGroups: groups,
+      flatSessions: flat,
+      recentDirs: recent.slice(0, 6)
+    }
+  }, [props.sessions, props.status?.authorizedDirs])
+
+  const handleOpenNewSession = (initialDir?: string) => {
+    setNewSessionInitialDir(initialDir)
+    setNewSessionOpen(true)
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    try {
+      await props.onDeleteSession(deleteTarget.id)
+      setDeleteTarget(null)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const handleToggleWorkspaceAccessMode = async (mode: AssistantSessionWorkspaceAccessMode) => {
+    if (!props.activeSession?.workspaceDir || updatingMode) return
+    const currentMode: AssistantSessionWorkspaceAccessMode =
+      props.activeSession.workspaceAccessMode === 'full-access' ? 'full-access' : 'approval'
+    if (currentMode === mode) return
+    setUpdatingMode(true)
+    try {
+      await props.onUpdateSession({
+        sessionId: props.activeSession.id,
+        workspaceAccessMode: mode
+      })
+    } finally {
+      setUpdatingMode(false)
+    }
+  }
 
   const sessionActiveRun =
     props.activeRun &&
@@ -294,53 +436,170 @@ export function ChatView(props: ChatViewProps) {
 
   const probe = props.status?.toolCallingProbe
 
+  const renderSessionItem = (s: AssistantSessionSummary) => {
+    const selected = props.activeSession?.id === s.id
+    const isFullAccess = Boolean(s.workspaceDir && s.workspaceAccessMode === 'full-access')
+    const msgLabel = s.messageCount > 0 ? `${s.messageCount} 条` : '空对话'
+    return (
+      <div
+        key={s.id}
+        data-testid={`session-item-${s.id}`}
+        className={`aa-session-item group ${selected ? 'aa-session-item-active' : ''}`}
+      >
+        <button
+          type="button"
+          onClick={() => void props.onSelectSession(s.id)}
+          title={s.title}
+          className="aa-session-select-btn"
+        >
+          <div className="aa-session-title">{s.title}</div>
+          <div className="aa-session-meta">
+            <span>{formatSessionTime(s.updatedAt)}</span>
+            <span aria-hidden="true">·</span>
+            <span>{msgLabel}</span>
+            {isFullAccess && (
+              <span
+                className="aa-badge-full-access"
+                title="此会话已在工作目录下开启完全访问权限"
+              >
+                完全访问
+              </span>
+            )}
+          </div>
+        </button>
+        <button
+          type="button"
+          aria-label="删除会话"
+          title="删除会话"
+          onClick={(e) => {
+            e.stopPropagation()
+            setDeleteTarget(s)
+          }}
+          className="aa-session-delete-btn"
+        >
+          <svg className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path
+              fillRule="evenodd"
+              d="M8.75 2.5a1.75 1.75 0 0 0-1.75 1.75V5H4.25a.75.75 0 0 0 0 1.5h.568l.677 9.48A2.25 2.25 0 0 0 7.74 18h4.52a2.25 2.25 0 0 0 2.245-2.02l.677-9.48h.568a.75.75 0 0 0 0-1.5H13v-.75A1.75 1.75 0 0 0 11.25 2.5h-2.5Zm2.75 2.5v-.75a.25.25 0 0 0-.25-.25h-2.5a.25.25 0 0 0-.25.25V5h3ZM7.012 15.873 6.323 6.5h7.354l-.689 9.373a.75.75 0 0 1-.748.627H7.76a.75.75 0 0 1-.748-.627Z"
+              clipRule="evenodd"
+            />
+          </svg>
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden">
       {/* 左侧会话历史栏 */}
-      <aside className="aa-sidebar flex w-60 shrink-0 flex-col">
-        <div className="flex items-center justify-between border-b border-[var(--aa-border)] p-3" style={{ borderBottom: '1px solid var(--aa-border)' }}>
-          <span className="text-xs font-semibold aa-text-secondary">历史会话</span>
+      <aside className="aa-sidebar aa-sidebar-panel flex shrink-0 flex-col">
+        <div className="aa-sidebar-header flex items-center justify-between gap-2 px-3 py-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-semibold aa-text-heading">历史会话</span>
+            {props.sessions.length > 0 && (
+              <span className="aa-sidebar-count">{props.sessions.length}</span>
+            )}
+          </div>
           <button
             type="button"
-            onClick={() => void props.onCreateSession()}
+            onClick={() => handleOpenNewSession(undefined)}
             className="aa-btn aa-btn-sm aa-btn-primary"
           >
             + 新对话
           </button>
         </div>
-        <div className="flex-1 space-y-1 overflow-y-auto p-2">
+
+        <div className="aa-sidebar-scroll flex-1 overflow-y-auto p-2">
           {props.sessions.length === 0 ? (
-            <div className="px-2 py-6 text-center text-xs aa-text-subtle">暂无对话记录</div>
+            <div className="aa-sidebar-empty px-3 py-8 text-center">
+              <div className="text-xs font-medium aa-text-secondary">暂无对话记录</div>
+              <div className="mt-1 text-[11px] aa-text-subtle">
+                点击右上角「+ 新对话」或直接发送消息
+              </div>
+            </div>
           ) : (
-            props.sessions.map((s) => {
-              const selected = props.activeSession?.id === s.id
-              return (
-                <div
-                  key={s.id}
-                  className={`aa-list-item group flex items-center justify-between rounded-lg px-2.5 py-2 text-xs ${
-                    selected ? 'aa-list-item-active font-medium' : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void props.onSelectSession(s.id)}
-                    className="min-w-0 flex-1 truncate text-left"
-                    style={{ background: 'transparent', border: 'none', color: 'inherit' }}
-                  >
-                    {s.title}
-                  </button>
-                  <button
-                    type="button"
-                    title="删除会话"
-                    onClick={() => void props.onDeleteSession(s.id)}
-                    className="ml-1 hidden rounded px-1 aa-text-muted hover:text-red-500 group-hover:inline"
-                    style={{ background: 'transparent', border: 'none' }}
-                  >
-                    ×
-                  </button>
+            <div className="space-y-2.5">
+              {/* 按工作目录分组展示的会话 */}
+              {workspaceGroups.length > 0 && (
+                <div className="space-y-2" data-testid="workspace-session-groups">
+                  {workspaceGroups.map((group) => {
+                    const collapsed = Boolean(collapsedGroups[group.key])
+                    return (
+                      <div
+                        key={group.key}
+                        className="aa-ws-group"
+                        data-testid={`ws-group-${group.key}`}
+                      >
+                        <div className="aa-ws-group-header">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({
+                                ...prev,
+                                [group.key]: !prev[group.key]
+                              }))
+                            }
+                            title={group.dirPath}
+                            className="aa-ws-group-toggle"
+                          >
+                            <svg
+                              className={`h-3 w-3 shrink-0 transition-transform ${collapsed ? '' : 'rotate-90'}`}
+                              viewBox="0 0 20 20"
+                              fill="currentColor"
+                              aria-hidden="true"
+                            >
+                              <path
+                                fillRule="evenodd"
+                                d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.168 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z"
+                                clipRule="evenodd"
+                              />
+                            </svg>
+                            <svg
+                              className="h-3.5 w-3.5 shrink-0 aa-text-primary"
+                              viewBox="0 0 20 20"
+                              fill="currentColor"
+                              aria-hidden="true"
+                            >
+                              <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3h3.086a1.5 1.5 0 0 1 1.06.44l.915.914A.5.5 0 0 0 9.914 4.5H15.5A2.5 2.5 0 0 1 18 7v7.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 2 14.5v-9Z" />
+                            </svg>
+                            <span className="min-w-0 flex-1 truncate font-semibold">
+                              {getDirBasename(group.dirPath)}
+                            </span>
+                            <span className="aa-ws-group-count">{group.sessions.length}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="在此工作目录新建对话"
+                            title="在此工作目录新建对话"
+                            onClick={() => handleOpenNewSession(group.dirPath)}
+                            className="aa-ws-group-add"
+                          >
+                            +
+                          </button>
+                        </div>
+                        {!collapsed && (
+                          <div className="aa-ws-group-list">
+                            {group.sessions.map((s) => renderSessionItem(s))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
-              )
-            })
+              )}
+
+              {/* 分隔线（同时存在目录分组与无目录会话时显示） */}
+              {workspaceGroups.length > 0 && flatSessions.length > 0 && (
+                <div className="aa-session-flat-divider" aria-hidden="true" />
+              )}
+
+              {/* 没有工作目录的会话直接平铺展示 */}
+              {flatSessions.length > 0 && (
+                <div className="space-y-1" data-testid="flat-session-list">
+                  {flatSessions.map((s) => renderSessionItem(s))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </aside>
@@ -379,6 +638,65 @@ export function ChatView(props: ChatViewProps) {
             </button>
           </div>
         </div>
+
+        {/* 当前会话工作目录与权限状态栏 */}
+        {props.activeSession?.workspaceDir && (
+          <div
+            className="aa-workspace-bar flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-xs"
+            data-testid="active-workspace-bar"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <svg
+                className="h-3.5 w-3.5 shrink-0 aa-text-primary"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3h3.086a1.5 1.5 0 0 1 1.06.44l.915.914A.5.5 0 0 0 9.914 4.5H15.5A2.5 2.5 0 0 1 18 7v7.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 2 14.5v-9Z" />
+              </svg>
+              <span className="shrink-0 aa-text-muted">工作目录：</span>
+              <span
+                className="aa-workspace-path truncate font-medium aa-text-heading"
+                title={props.activeSession.workspaceDir}
+              >
+                {props.activeSession.workspaceDir}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div
+                className="aa-perm-switch"
+                role="group"
+                aria-label="工作目录权限模式"
+                title="切换为「完全访问」后，该工作目录内的文件读写、下载与命令/脚本将自动放行，无需手动点击授权"
+              >
+                <button
+                  type="button"
+                  disabled={updatingMode}
+                  onClick={() => void handleToggleWorkspaceAccessMode('approval')}
+                  className={`aa-perm-switch-btn ${
+                    props.activeSession.workspaceAccessMode !== 'full-access'
+                      ? 'aa-perm-switch-btn-active'
+                      : ''
+                  }`}
+                >
+                  标准确认
+                </button>
+                <button
+                  type="button"
+                  disabled={updatingMode}
+                  onClick={() => void handleToggleWorkspaceAccessMode('full-access')}
+                  className={`aa-perm-switch-btn ${
+                    props.activeSession.workspaceAccessMode === 'full-access'
+                      ? 'aa-perm-switch-btn-full-active'
+                      : ''
+                  }`}
+                >
+                  完全访问
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 消息流 */}
         <div
@@ -684,6 +1002,61 @@ export function ChatView(props: ChatViewProps) {
           </div>
         </div>
       </section>
+
+      <NewSessionModal
+        open={newSessionOpen}
+        initialWorkspaceDir={newSessionInitialDir}
+        recentDirs={recentDirs}
+        onPickWorkspaceDir={props.onPickWorkspaceDir}
+        onConfirm={props.onCreateSession}
+        onClose={() => setNewSessionOpen(false)}
+      />
+
+      {deleteTarget && (
+        <div
+          className="aa-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="aa-delete-session-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleting) setDeleteTarget(null)
+          }}
+        >
+          <div className="aa-modal aa-modal-sm space-y-4">
+            <div>
+              <h3 id="aa-delete-session-title" className="text-sm font-bold aa-text-heading">
+                删除会话
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed aa-text-secondary">
+                确定要删除会话「<span className="font-semibold aa-text-heading">{deleteTarget.title}</span>」吗？删除后对话记录不可恢复。
+              </p>
+              {deleteTarget.workspaceDir && (
+                <p className="mt-1.5 text-[11px] aa-text-muted">
+                  注：仅删除对话历史记录，不会删除本地目录（{deleteTarget.workspaceDir}）中的任何文件。
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="aa-btn aa-btn-sm"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+                className="aa-btn aa-btn-sm aa-btn-danger-solid"
+              >
+                {deleting ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

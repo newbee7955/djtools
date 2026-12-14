@@ -1526,9 +1526,9 @@ export function registerPluginIpcBridge(): void {
     return KbService.getInstance().openExistingDirectory()
   })
 
-  handle('plugin:kb:list-jobs', async (_event, limit?: number) => {
+  handle('plugin:kb:list-jobs', async (_event, limit?: number, source?: 'agent' | 'confluence' | 'jira') => {
     const { KbService } = await import('../kb/kb-service')
-    return KbService.getInstance().listJobs(limit)
+    return KbService.getInstance().listJobs(limit, source)
   })
 
   handle('plugin:kb:list-pending-entries', async () => {

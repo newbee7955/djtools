@@ -177,11 +177,28 @@ export interface AssistantRunSummary {
   error?: string;
 }
 
+export type AssistantSessionWorkspaceAccessMode = 'approval' | 'full-access';
+
+export interface AssistantCreateSessionInput {
+  title?: string;
+  workspaceDir?: string;
+  workspaceAccessMode?: AssistantSessionWorkspaceAccessMode;
+}
+
+export interface AssistantUpdateSessionInput {
+  sessionId: string;
+  title?: string;
+  workspaceDir?: string | null;
+  workspaceAccessMode?: AssistantSessionWorkspaceAccessMode;
+}
+
 export interface AssistantSessionRecord {
   id: string;
   title: string;
   createdAt: number;
   updatedAt: number;
+  workspaceDir?: string;
+  workspaceAccessMode?: AssistantSessionWorkspaceAccessMode;
   sessionTrustedWriteTools: string[];
   messages: AssistantKernelMessage[];
   runIds: string[];
@@ -192,6 +209,8 @@ export interface AssistantSessionSummary {
   title: string;
   createdAt: number;
   updatedAt: number;
+  workspaceDir?: string;
+  workspaceAccessMode?: AssistantSessionWorkspaceAccessMode;
   messageCount: number;
   lastRunId?: string;
 }
@@ -360,8 +379,10 @@ export interface AssistantPluginApi {
   probeToolCalling(providerId?: string): Promise<AssistantToolCallingProbeStatus>;
   addAuthorizedDir(): Promise<{ canceled: boolean; dirPath?: string; authorizedDirs: string[]; error?: string }>;
   removeAuthorizedDir(dirPath: string): Promise<{ authorizedDirs: string[] }>;
+  pickWorkspaceDir(): Promise<{ canceled: boolean; dirPath?: string; error?: string }>;
   listSessions(): Promise<AssistantSessionSummary[]>;
-  createSession(input?: { title?: string }): Promise<AssistantSessionRecord>;
+  createSession(input?: AssistantCreateSessionInput): Promise<AssistantSessionRecord>;
+  updateSession(input: AssistantUpdateSessionInput): Promise<AssistantSessionRecord>;
   getSession(sessionId: string): Promise<AssistantSessionRecord | null>;
   deleteSession(sessionId: string): Promise<boolean>;
   sendMessage(input: AssistantSendMessageInput): Promise<AssistantRunRecord>;

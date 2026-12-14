@@ -78,6 +78,10 @@ function toSessionSummary(session: SessionRecord): SessionSummary {
     title: session.title,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
+    ...(session.workspaceDir ? { workspaceDir: session.workspaceDir } : {}),
+    ...(session.workspaceDir && session.workspaceAccessMode
+      ? { workspaceAccessMode: session.workspaceAccessMode }
+      : {}),
     messageCount: session.messages.length,
     lastRunId: session.runIds[session.runIds.length - 1]
   }

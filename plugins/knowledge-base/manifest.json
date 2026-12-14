@@ -3,12 +3,12 @@
   "id": "knowledge-base",
   "publisher": "doujiao-official",
   "name": "知识库",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "AI 个人知识库，支持 AI 会话增量导入与审核、多入口自动归类收录、本地向量与中文全文混合检索、搜索总结、多轮问答、时间线、源文件和 Confluence/Jira 增量同步。",
-  "changelog": "AI 会话在本机筛选脱敏片段，过滤思考过程、工具调用和输出。按主题合并并复核，支持自动私密入库、手动审核和仅生成摘要。显示实时处理进度，可按会话版本撤销自动入库。",
+  "changelog": "通过复核的设计方案可自动私密入库，标注实施状态。AI 会话过滤 SQL 和脚本，区分已入库、仅摘要、无有效知识与已跳过，支持跨页批量重处理已完成但未入库的会话。时间线和收录记录支持按 AI 会话、Confluence 和 Jira 来源筛选。",
   "icon": "📚",
   "engines": {
-    "doujiao": ">=1.7.0",
+    "doujiao": ">=1.7.1",
     "pluginApi": "^1.0.0"
   },
   "entrypoints": {

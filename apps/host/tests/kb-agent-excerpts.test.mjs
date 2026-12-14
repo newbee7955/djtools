@@ -1,12 +1,74 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { prepareMaterial } from '../src/main/kb/agents/core-material.ts'
 import { modelExcerpts, safeModelText } from '../src/main/kb/agents/model-excerpts.ts'
 import { visibleText } from '../src/main/kb/agents/adapters/common.ts'
+import { isScriptMaterial } from '../src/main/kb/agents/script-filter.ts'
+import { linkedDesigns } from '../src/main/kb/agents/linked-designs.ts'
 
 const source = { kind: 'codex', id: 'session', instance: 'one', title: '方案', hint: '', locator: {} }
 const event = (id, role, text) => ({ id, role, text })
 const prepare = events => prepareMaterial(source, events, 'test-salt')
+
+test('script names adjacent to Chinese prose, shell arguments and embedded scripts stay local',()=>{
+  const filtered = prepare([
+    event('s1','assistant','执行 fix.sh脚本即可。'),
+    event('s2','user','run.py运行脚本。'),
+    event('s3','assistant','执行 SELECT 1;'),
+    event('s4','assistant','USE inventory;'),
+    event('s5','assistant','<script type="module">\n隐藏内容不能用于生成方案。\n</script>'),
+    event('s6','assistant','采用 SQL 优化批量保存。')
+  ])
+  assert.deepEqual(filtered.evidence.map(e=>e.text),['采用 SQL 优化批量保存。'])
+})
+
+test('removes executable material before constructing either local or model evidence', () => {
+  const fence = String.fromCharCode(96).repeat(3)
+  const design = '约定按订单号幂等，SQL 使用参数化查询。'
+  const designRow = '| order_id | BIGINT | 主键 |'
+  const result = prepare([
+    event('mixed', 'user', design + '\n请运行 scripts/reconcile.SQL。\nSELECT id\nFROM hidden_orders;'),
+    event('open', 'assistant', fence + 'bash\necho sensitive'),
+    event('inside', 'assistant', '不该被收录的脚本内容'),
+    event('close', 'assistant', fence),
+    event('doc', 'document', '订单方案.md\n' + designRow + '\n' + fence +
+      'python\nprint("hidden-data")\n' + fence + '\n方案按主键分页。')
+  ])
+  assert.equal(result.evidence[0].text, design)
+  assert.equal(result.evidence[1].text, '订单方案.md\n' + designRow + '\n方案按主键分页。')
+  assert.doesNotMatch(JSON.stringify(modelExcerpts(result.evidence)), /reconcile|hidden|sensitive|不该被收录/)
+  for (const text of [
+    'fixtures/setup.sql', 'docs/design/setup.sql.md', '请执行 build%2Eps1。',
+    '上线步骤：npm run deploy', '请运行 PowerShell -File release',
+    'SELECT customer_id FROM orders', '先执行 DELETE FROM orders WHERE id = 8',
+    'const result = runJob()', fence + '\nrun()\n' + fence, 'SELECT\n  payload\nFROM\n  sensitive'
+  ]) assert.equal(isScriptMaterial(text), true, text)
+  for (const text of [design, designRow, '迁移采用 SQL JOIN 聚合，运行前验证索引。', '设计说明.md']) {
+    assert.equal(isScriptMaterial(text), false, text)
+  }
+})
+
+test('script names disguised as Markdown and document links inside script blocks are never read', async t => {
+  const projectPath = await mkdtemp(join(tmpdir(), 'kb-script-link-'))
+  t.after(() => rm(projectPath, { recursive: true, force: true }))
+  const folder = join(projectPath, 'docs', 'design')
+  await mkdir(folder, { recursive: true })
+  await Promise.all([
+    writeFile(join(folder, 'setup.sql.md'), Buffer.from([0xff])),
+    writeFile(join(folder, 'hidden.md'), Buffer.from([0xff])),
+    writeFile(join(folder, 'design.md'), '使用批量保存。')
+  ])
+  const fence = String.fromCharCode(96).repeat(3)
+  const docs = await linkedDesigns({ ...source, locator: { projectPath } }, [
+    event('a', 'assistant', '见 docs/design/setup%2Esql.md'),
+    event('b', 'assistant', fence + 'sh\ncat docs/design/hidden.md\n' + fence),
+    event('c', 'assistant', '见 docs/design/design.md')
+  ], [])
+  assert.deepEqual(docs.map(doc => doc.text), ['design.md\n使用批量保存。'])
+})
 
 test('escaped traces, command envelopes and tool-call markup never become excerpts', () => {
   for (const line of [

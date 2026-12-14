@@ -3,8 +3,9 @@
   "id": "clipboard-history",
   "publisher": "doujiao-official",
   "name": "剪贴板历史记录",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "系统剪贴板实时监听、文本与图片历史记录持久化、一键回写复制、常用置顶与快捷检索",
+  "changelog": "优化浅色主题下按钮文字与背景对比度。",
   "icon": "📋",
   "engines": {
     "doujiao": ">=1.2.0 <2.0.0",

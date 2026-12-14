@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type {
   AssistantPreApprovalRule,
+  AssistantRunRecord,
   AssistantSaveScheduledTaskInput,
   AssistantScenarioDescriptor,
   AssistantScheduledTask,
@@ -13,14 +14,16 @@ interface SchedulesViewProps {
   tasks: AssistantScheduledTask[]
   scenarios: AssistantScenarioDescriptor[]
   draftFromScenario: { scenario: AssistantScenarioDescriptor; params: Record<string, unknown> } | null
+  runningRunIdByTask?: Record<string, string>
   onClearDraft: () => void
   onSaveTask: (input: AssistantSaveScheduledTaskInput) => Promise<void>
   onDeleteTask: (taskId: string) => Promise<void>
   onToggleTask: (taskId: string, enabled: boolean) => Promise<void>
-  onRunTaskNow: (taskId: string) => Promise<void>
+  onRunTaskNow: (taskId: string) => Promise<AssistantRunRecord>
   onSetPaused: (paused: boolean) => Promise<void>
   onEnableAutoStart: () => Promise<void>
   onInspectRun: (runId: string) => Promise<void>
+  onOpenAudit: (runId?: string) => Promise<void>
 }
 
 function describeTrigger(t: AssistantTriggerConfig): string {
@@ -59,6 +62,13 @@ export function SchedulesView(props: SchedulesViewProps) {
   const [preApproved, setPreApproved] = useState<AssistantPreApprovalRule[]>([])
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [runningTaskIds, setRunningTaskIds] = useState<Record<string, boolean>>({})
+  const [runFeedback, setRunFeedback] = useState<{
+    kind: 'info' | 'ok' | 'error'
+    taskId?: string
+    message: string
+    runId?: string
+  } | null>(null)
 
   useEffect(() => {
     if (!props.draftFromScenario) return
@@ -203,6 +213,53 @@ export function SchedulesView(props: SchedulesViewProps) {
     }
   }
 
+  const handleRunNow = async (task: AssistantScheduledTask) => {
+    if (runningTaskIds[task.id]) return
+    setRunningTaskIds((prev) => ({ ...prev, [task.id]: true }))
+    setRunFeedback({
+      kind: 'info',
+      taskId: task.id,
+      message: `正在试跑定时任务「${task.name}」… 实时进度与完整结果可在「运行记录与权限」查看。`
+    })
+    try {
+      const run = await props.onRunTaskNow(task.id)
+      if (run.status === 'completed') {
+        setRunFeedback({
+          kind: 'ok',
+          taskId: task.id,
+          runId: run.id,
+          message: `定时任务「${task.name}」试跑已完成，完整结果已保存至「运行记录与权限」。`
+        })
+      } else if (run.status === 'awaiting_approval') {
+        setRunFeedback({
+          kind: 'info',
+          taskId: task.id,
+          runId: run.id,
+          message: `定时任务「${task.name}」等待人工确认操作，请在弹窗或「运行记录与权限」中审批。`
+        })
+      } else {
+        setRunFeedback({
+          kind: 'error',
+          taskId: task.id,
+          runId: run.id,
+          message: `定时任务「${task.name}」${run.status === 'canceled' ? '已取消' : '试跑失败'}${run.error ? `：${run.error}` : '，请前往「运行记录与权限」查看详情。'}`
+        })
+      }
+    } catch (err: unknown) {
+      setRunFeedback({
+        kind: 'error',
+        taskId: task.id,
+        message: `试跑失败：${err instanceof Error ? err.message : '未知错误'}`
+      })
+    } finally {
+      setRunningTaskIds((prev) => {
+        const next = { ...prev }
+        delete next[task.id]
+        return next
+      })
+    }
+  }
+
   const schedulableScenarios = props.scenarios.filter((s) => s.supportsSchedule)
 
   return (
@@ -211,7 +268,7 @@ export function SchedulesView(props: SchedulesViewProps) {
         <div>
           <h2 className="text-base font-semibold aa-text-heading">定时任务调度</h2>
           <p className="mt-0.5 text-xs aa-text-muted">
-            仅在豆角工具箱运行期间（含托盘常驻）调度；休眠或关机错过的任务按单任务策略跳过或 24 小时内补跑一次。
+            仅在豆角工具箱运行期间（含托盘常驻）调度；休眠或关机错过的任务按单任务策略跳过或 24 小时内补跑一次，完整执行记录与结果可在「运行记录与权限」查看。
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -232,6 +289,38 @@ export function SchedulesView(props: SchedulesViewProps) {
           </button>
         </div>
       </div>
+
+      {runFeedback && (
+        <div
+          data-testid="schedule-run-feedback"
+          className={`${runFeedback.kind === 'error' ? 'aa-banner-danger' : 'aa-banner-info'} flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs`}
+        >
+          <span>{runFeedback.message}</span>
+          <div className="flex items-center gap-2">
+            {(runFeedback.runId || (runFeedback.taskId && runningTaskIds[runFeedback.taskId])) && (
+              <button
+                type="button"
+                onClick={() =>
+                  void props.onOpenAudit(
+                    runFeedback.runId ??
+                      (runFeedback.taskId ? props.runningRunIdByTask?.[runFeedback.taskId] : undefined)
+                  )
+                }
+                className="aa-btn aa-btn-sm aa-btn-primary"
+              >
+                {runFeedback.runId ? '查看本次结果 →' : '查看运行进度 →'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRunFeedback(null)}
+              className="aa-btn aa-btn-sm aa-btn-ghost"
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
 
       {props.tasks.length > 0 && props.status && !props.status.autoStartEnabled && (
         <div className="aa-banner-info flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
@@ -288,7 +377,7 @@ export function SchedulesView(props: SchedulesViewProps) {
                       onClick={() => void props.onInspectRun(task.lastRun!.runId)}
                       className="aa-btn aa-btn-sm aa-btn-ghost aa-text-primary ml-2 shrink-0"
                     >
-                      查看
+                      查看结果
                     </button>
                   )}
                 </div>
@@ -297,10 +386,11 @@ export function SchedulesView(props: SchedulesViewProps) {
               <div className="mt-3 flex items-center justify-end gap-2 text-xs">
                 <button
                   type="button"
-                  onClick={() => void props.onRunTaskNow(task.id)}
+                  disabled={Boolean(runningTaskIds[task.id])}
+                  onClick={() => void handleRunNow(task)}
                   className="aa-btn aa-btn-sm"
                 >
-                  立即试跑
+                  {runningTaskIds[task.id] ? '试跑中...' : '立即试跑'}
                 </button>
                 <button
                   type="button"

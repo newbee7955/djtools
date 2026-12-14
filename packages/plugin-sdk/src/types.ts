@@ -1583,6 +1583,7 @@ export type KbRagStreamEvent =
 export type KbTimelineEventKind = 'captured' | 'updated' | 'superseded' | 'agent-evidence';
 
 export interface KbTimelineEvent {
+  sourceType?: KbSourceType;
   id: string;
   kind: KbTimelineEventKind;
   timestamp: string;
@@ -1605,6 +1606,7 @@ export interface KbTimelineDayGroup {
 }
 
 export interface KbTimelineRequest {
+  sourceType?: KbSourceType;
   space?: string;
   type?: KbEntryType;
   dateFrom?: string;
@@ -1646,6 +1648,8 @@ export interface KbTopicEvolutionResponse {
 }
 
 export interface KbJobRecord {
+  /** A direct entry from the index. It has no import-job undo action. */
+  indexedStatus?: KbEntryStatus;
   id: string;
   state: KbJobState;
   sourceType: KbSourceType;
@@ -2140,7 +2144,7 @@ export interface KbPluginApi {
   updateConfig(patch: KbConfigPatch): Promise<KbStatusResponse>;
   selectDirectory(): Promise<KbDirectorySelectionResult>;
   openExistingDirectory(): Promise<KbDirectorySelectionResult>;
-  listJobs(limit?: number): Promise<KbJobRecord[]>;
+  listJobs(limit?: number, sourceType?: 'agent' | 'confluence' | 'jira'): Promise<KbJobRecord[]>;
   listPendingEntries(): Promise<KbPendingEntry[]>;
   reprocessEntry(relativePath: string): Promise<KbReprocessResult>;
   undoJob(jobId: string): Promise<KbJobRecord>;

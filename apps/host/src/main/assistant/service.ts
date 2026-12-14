@@ -424,11 +424,11 @@ export class AssistantService {
         getDefaultDownloadDir,
         getDriver: () => new OpenAiCompatDriver(aiCore, { timeoutMsOverride: 180_000 }),
         getActiveProvider: () => aiCore.getActiveChatProviderInfo(),
-        pickAuthorizedDirectory: async () => {
+        pickAuthorizedDirectory: async (title?: string) => {
           const win = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow : BrowserWindow.getFocusedWindow()
           if (!win) throw new Error('主窗口不可用')
           const selected = await dialog.showOpenDialog(win, {
-            title: '选择智能助手办公授权目录',
+            title: title || '选择智能助手办公授权目录',
             properties: ['openDirectory']
           })
           return selected.canceled ? null : selected.filePaths[0] ?? null

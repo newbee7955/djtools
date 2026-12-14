@@ -104,3 +104,13 @@ export async function assertPathInsideAuthorizedDirs(
 
   return { normalized, canonical, matchedRoot }
 }
+
+export function mergeAuthorizedDirs(base: readonly string[], extraDir?: string): string[] {
+  const trimmed = extraDir?.trim()
+  if (!trimmed) return [...base]
+  const lower = trimmed.toLowerCase()
+  if (base.some((d) => d.toLowerCase() === lower)) {
+    return [trimmed, ...base.filter((d) => d.toLowerCase() !== lower)]
+  }
+  return [trimmed, ...base]
+}

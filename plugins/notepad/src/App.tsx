@@ -1797,7 +1797,7 @@ export default function App(): JSX.Element {
                 {/* 组 2：版本控制与历史快照 */}
                 <button
                   onClick={() => setShowHistoryDrawer(true)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-700 hover:text-slate-900 border border-slate-700 text-xs flex items-center gap-1.5 font-medium transition-colors shadow-xs"
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 text-xs flex items-center gap-1.5 font-medium transition-colors shadow-xs"
                   title="打开时间轴版本快照与 Git 变更对比"
                 >
                   <span>⏱️</span>

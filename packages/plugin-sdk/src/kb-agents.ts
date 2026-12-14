@@ -26,6 +26,7 @@ export interface KbAgentTask extends KbAgentRef {
   publishedCount?: number
   autoPublishedCount?: number
   summaryOnly?: boolean
+  outcome?: 'published' | 'summary' | 'empty' | 'skipped'
 }
 export interface KbAgentEvidence { id: string; role: 'user' | 'assistant' | 'tool' | 'document'; text: string; at?: string }
 export interface KbAgentClaim {
@@ -33,6 +34,7 @@ export interface KbAgentClaim {
   kind: 'decision' | 'fact' | 'proposal' | 'experience' | 'unverified'
   modelReviewed?: boolean
   autoPublished?: boolean
+  implementation?: 'implemented' | 'planned' | 'unknown'
   text: string
   at?: string
   evidence: KbAgentEvidence[]
@@ -89,6 +91,7 @@ export interface KbAgentSource {
   claimId: string
   claimKind: 'decision' | 'fact' | 'proposal' | 'experience'
   reviewMode?: 'model' | 'manual'
+  implementation?: 'implemented' | 'planned' | 'unknown'
   startedAt?: string
   lastActivityAt?: string
   occurredAt?: string

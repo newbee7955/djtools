@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { analyzeCommand } from '../src/main/assistant/safety/command-guard.ts'
 import { ApprovalGate, FULL_AUTO_MAX_COMMANDS } from '../src/main/assistant/safety/approval-gate.ts'
 import { assertPathInsideAuthorizedDirs, validateAuthorizedRoot } from '../src/main/assistant/safety/authorized-dirs.ts'
 import { AssistantToolRegistry } from '../src/main/assistant/tools/registry.ts'
+import { permitsPluginFrame, requiredCapabilities, validatePluginArguments } from '../src/main/ipc/plugin-policy.ts'
 import { AiToolsRuntime } from '../src/main/mcp/ai-tools-runtime.ts'
 import { createHostTools } from '../src/main/mcp/host-tools.ts'
 
@@ -500,4 +501,408 @@ test('AssistantToolRegistry exposes only core tools when exposeToModel=false hid
   assert.equal(scenarioTools.includes('sys_overview'), true)
   const directRes = await reg.executeDirect('sys_overview', {}, { runId: 'r', stepId: 's' })
   assert.deepEqual(directRes.output, { ok: true })
+})
+
+test('ApprovalGate auto-approves workspace-scoped operations under full-access while guarding outside paths and hard blocks', async (t) => {
+  const wsDir = await mkdtemp(path.join(tmpdir(), 'doujiao-ws-full-'))
+  const otherDir = await mkdtemp(path.join(tmpdir(), 'doujiao-ws-other-'))
+  await mkdir(path.join(wsDir, 'sub'), { recursive: true })
+  await writeFile(path.join(wsDir, 'sub', 'a.txt'), 'hi', 'utf8')
+  t.after(async () => {
+    await rm(wsDir, { recursive: true, force: true })
+    await rm(otherDir, { recursive: true, force: true })
+  })
+
+  const gate = new ApprovalGate()
+  const expectNoPrompt = (name) => () => {
+    throw new Error(`Expected no approval prompt for ${name}`)
+  }
+
+  // 1. fs_write, fs_manage(trash), net_download inside workspaceDir auto-approve
+  const writeOk = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 's1',
+    toolName: 'fs_write',
+    title: '写入文件',
+    riskClass: 'write',
+    args: { action: 'create', path: path.join(wsDir, 'sub', 'note.txt'), content: 'hello' },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: wsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: wsDir,
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('fs_write')
+  })
+  assert.equal(writeOk.approved, true)
+
+  const trashInsideOk = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 's2',
+    toolName: 'fs_manage',
+    title: '移入回收站',
+    riskClass: 'write',
+    args: { action: 'trash', sourcePath: path.join(wsDir, 'sub', 'a.txt') },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: wsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: wsDir,
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('fs_manage(trash)')
+  })
+  assert.equal(trashInsideOk.approved, true)
+
+  const dlInsideOk = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 's3',
+    toolName: 'net_download',
+    title: '下载文件',
+    riskClass: 'write',
+    args: { url: 'https://example.com/a.txt' },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: wsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: wsDir,
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('net_download')
+  })
+  assert.equal(dlInsideOk.approved, true)
+
+  // 2. shell_exec & python_run scoped inside workspaceDir auto-approve (including workspace rm -Recurse and os.remove)
+  const shellInsideOk = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 's4',
+    toolName: 'shell_exec',
+    title: 'Shell',
+    riskClass: 'exec',
+    args: { shell: 'powershell', command: 'Remove-Item -Recurse -Force ./sub', purpose: 'clean' },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: wsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: wsDir,
+    astParser: async () => ({
+      commands: [{ name: 'Remove-Item', rawText: 'Remove-Item -Recurse -Force ./sub', args: ['-Recurse', '-Force', './sub'], dynamicInvocation: false }],
+      hasRedirection: false,
+      hasScriptBlockCreate: false,
+      parseErrors: []
+    }),
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('shell_exec')
+  })
+  assert.equal(shellInsideOk.approved, true)
+
+  const pyInsideOk = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 's5',
+    toolName: 'python_run',
+    title: 'Python',
+    riskClass: 'exec',
+    args: { code: "import os\nos.remove('sub/a.txt')", purpose: 'clean' },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: wsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: wsDir,
+    pythonAstAnalyzer: async () => ({
+      imports: ['os'],
+      calls: ['os.remove'],
+      stringLiterals: ['sub/a.txt'],
+      usedPythonAst: true
+    }),
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('python_run')
+  })
+  assert.equal(pyInsideOk.approved, true)
+
+  // 3. Paths outside workspaceDir, parent traversal (..\), system-wide commands, high-risk Python imports, or standard 'approval' mode MUST still prompt
+  const promptCases = [
+    {
+      label: 'fs_write outside workspace',
+      ctx: {
+        toolName: 'fs_write',
+        title: '写入',
+        riskClass: 'write',
+        args: { action: 'create', path: path.join(otherDir, 'escape.txt'), content: 'x' },
+        workspaceDir: wsDir,
+        workspaceAccessMode: 'full-access'
+      }
+    },
+    {
+      label: 'shell_exec absolute path outside workspace',
+      ctx: {
+        toolName: 'shell_exec',
+        title: 'Shell',
+        riskClass: 'exec',
+        args: { shell: 'powershell', command: `Get-ChildItem "${otherDir}\\secret.txt"`, purpose: 'read' },
+        workspaceDir: wsDir,
+        workspaceAccessMode: 'full-access',
+        astParser: async () => ({
+          commands: [{ name: 'Get-ChildItem', rawText: 'Get-ChildItem', args: [`"${otherDir}\\secret.txt"`], dynamicInvocation: false }],
+          hasRedirection: false,
+          hasScriptBlockCreate: false,
+          parseErrors: []
+        })
+      }
+    },
+    {
+      label: 'shell_exec parent traversal escape',
+      ctx: {
+        toolName: 'shell_exec',
+        title: 'Shell',
+        riskClass: 'exec',
+        args: { shell: 'powershell', command: 'Remove-Item ..\\outside.txt', purpose: 'escape' },
+        workspaceDir: wsDir,
+        workspaceAccessMode: 'full-access',
+        astParser: async () => ({
+          commands: [{ name: 'Remove-Item', rawText: 'Remove-Item', args: ['..\\outside.txt'], dynamicInvocation: false }],
+          hasRedirection: false,
+          hasScriptBlockCreate: false,
+          parseErrors: []
+        })
+      }
+    },
+    {
+      label: 'shell_exec registry mutation',
+      ctx: {
+        toolName: 'shell_exec',
+        title: 'Shell',
+        riskClass: 'exec',
+        args: { shell: 'powershell', command: 'reg add HKCU\\Software\\Test', purpose: 'reg' },
+        workspaceDir: wsDir,
+        workspaceAccessMode: 'full-access',
+        astParser: async () => ({
+          commands: [{ name: 'reg', rawText: 'reg add HKCU\\Software\\Test', args: ['add', 'HKCU\\Software\\Test'], dynamicInvocation: false }],
+          hasRedirection: false,
+          hasScriptBlockCreate: false,
+          parseErrors: []
+        })
+      }
+    },
+    {
+      label: 'python_run with subprocess import',
+      ctx: {
+        toolName: 'python_run',
+        title: 'Python',
+        riskClass: 'exec',
+        args: { code: 'import subprocess\nsubprocess.run(["whoami"])', purpose: 'proc' },
+        workspaceDir: wsDir,
+        workspaceAccessMode: 'full-access',
+        pythonAstAnalyzer: async () => ({
+          imports: ['subprocess'],
+          calls: ['subprocess.run'],
+          stringLiterals: ['whoami'],
+          usedPythonAst: true
+        })
+      }
+    },
+    {
+      label: 'fs_write inside workspace in approval mode',
+      ctx: {
+        toolName: 'fs_write',
+        title: '写入',
+        riskClass: 'write',
+        args: { action: 'create', path: path.join(wsDir, 'sub', 'need-approval.txt'), content: 'x' },
+        workspaceDir: wsDir,
+        workspaceAccessMode: 'approval'
+      }
+    }
+  ]
+
+  for (const item of promptCases) {
+    let prompted = false
+    const res = await gate.evaluateAndAwait({
+      run: makeRun('interactive'),
+      stepId: 'sp',
+      ...item.ctx,
+      triggeredAfterUntrustedData: false,
+      defaultCwd: wsDir,
+      fullAutoCommandsUsed: 0,
+      signal: new AbortController().signal,
+      onPendingApproval: (req) => {
+        prompted = true
+        queueMicrotask(() =>
+          gate.submitDecision({ runId: 'run-safety', approvalId: req.id, decision: 'deny', reason: 'stop' })
+        )
+      }
+    })
+    assert.equal(prompted, true, `${item.label} should require manual approval`)
+    assert.equal(res.approved, false)
+  }
+
+  // 4. Hard-blocked commands stay blocked even under workspace full-access
+  let promptedOnBlocked = false
+  const blockedRes = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 'sb',
+    toolName: 'shell_exec',
+    title: 'Shell',
+    riskClass: 'exec',
+    args: { shell: 'powershell', command: 'Remove-Item C:\\Windows\\System32\\drivers', purpose: 'bad' },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: wsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: wsDir,
+    astParser: async () => ({
+      commands: [{ name: 'Remove-Item', rawText: 'Remove-Item C:\\Windows\\System32\\drivers', args: ['C:\\Windows\\System32\\drivers'], dynamicInvocation: false }],
+      hasRedirection: false,
+      hasScriptBlockCreate: false,
+      parseErrors: []
+    }),
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: () => {
+      promptedOnBlocked = true
+    }
+  })
+  assert.equal(promptedOnBlocked, false)
+  assert.equal(blockedRes.approved, false)
+  assert.equal(blockedRes.riskLevel, 'blocked')
+
+  // 5. Quoted paths with spaces & Python escaped backslashes inside/outside workspace
+  const spaceWsDir = await mkdtemp(path.join(tmpdir(), 'doujiao ws space-'))
+  await mkdir(path.join(spaceWsDir, 'my folder'), { recursive: true })
+  t.after(async () => {
+    await rm(spaceWsDir, { recursive: true, force: true })
+  })
+
+  const quotedShellInside = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 'ss1',
+    toolName: 'shell_exec',
+    title: 'Shell',
+    riskClass: 'exec',
+    args: {
+      shell: 'powershell',
+      command: `Get-ChildItem "${path.join(spaceWsDir, 'my folder', 'file.txt')}"`,
+      purpose: 'list'
+    },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: spaceWsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: spaceWsDir,
+    astParser: async () => ({
+      commands: [{ name: 'Get-ChildItem', rawText: 'Get-ChildItem', args: [], dynamicInvocation: false }],
+      hasRedirection: false,
+      hasScriptBlockCreate: false,
+      parseErrors: []
+    }),
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('quoted shell inside workspace with spaces')
+  })
+  assert.equal(quotedShellInside.approved, true)
+
+  const pyEscapedPathInside = path.join(spaceWsDir, 'my folder', 'out.txt').replace(/\\/g, '\\\\')
+  const pyInsideSpaceOk = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 'ss2',
+    toolName: 'python_run',
+    title: 'Python',
+    riskClass: 'exec',
+    args: {
+      code: `open("${pyEscapedPathInside}", "w").write("ok")`,
+      purpose: 'write'
+    },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: spaceWsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: spaceWsDir,
+    pythonAstAnalyzer: async () => ({
+      imports: [],
+      calls: ['open'],
+      stringLiterals: [path.join(spaceWsDir, 'my folder', 'out.txt')],
+      usedPythonAst: true
+    }),
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: expectNoPrompt('python escaped backslash inside workspace with spaces')
+  })
+  assert.equal(pyInsideSpaceOk.approved, true)
+
+  let promptedQuotedOutside = false
+  const pyOutsideSpace = await gate.evaluateAndAwait({
+    run: makeRun('interactive'),
+    stepId: 'ss3',
+    toolName: 'python_run',
+    title: 'Python',
+    riskClass: 'exec',
+    args: {
+      code: `open("${path.join(otherDir, 'outside file.txt').replace(/\\/g, '\\\\')}", "w").write("bad")`,
+      purpose: 'write'
+    },
+    triggeredAfterUntrustedData: false,
+    workspaceDir: spaceWsDir,
+    workspaceAccessMode: 'full-access',
+    defaultCwd: spaceWsDir,
+    pythonAstAnalyzer: async () => ({
+      imports: [],
+      calls: ['open'],
+      stringLiterals: [path.join(otherDir, 'outside file.txt')],
+      usedPythonAst: true
+    }),
+    fullAutoCommandsUsed: 0,
+    signal: new AbortController().signal,
+    onPendingApproval: (req) => {
+      promptedQuotedOutside = true
+      queueMicrotask(() =>
+        gate.submitDecision({ runId: 'run-safety', approvalId: req.id, decision: 'deny', reason: 'stop' })
+      )
+    }
+  })
+  assert.equal(promptedQuotedOutside, true)
+  assert.equal(pyOutsideSpace.approved, false)
+})
+
+test('every plugin:assistant:* IPC handler has ai.assistant capability grant and passes permitsPluginFrame', async () => {
+  const ipcSource = await readFile(path.join(import.meta.dirname, '../src/main/assistant/ipc.ts'), 'utf8')
+  const channels = [...ipcSource.matchAll(/pluginHandler\('(plugin:assistant:[^']+)'/g)].map((m) => m[1])
+  assert.ok(channels.length >= 20, 'should extract assistant IPC channels')
+  assert.ok(channels.includes('plugin:assistant:pick-workspace-dir'))
+  assert.ok(channels.includes('plugin:assistant:update-session'))
+
+  const fakeFrame = { url: 'doujiao-plugin://ai-assistant/index.html' }
+  const fakeWc = { mainFrame: fakeFrame }
+  const officialPlugin = {
+    id: 'ai-assistant',
+    enabled: true,
+    manifest: {
+      id: 'ai-assistant',
+      publisher: 'doujiao-official',
+      permissions: [{ capability: 'ai.assistant' }]
+    }
+  }
+  const thirdPartyPlugin = {
+    id: 'ai-assistant',
+    enabled: true,
+    manifest: {
+      id: 'ai-assistant',
+      publisher: 'third-party',
+      permissions: [{ capability: 'ai.assistant' }]
+    }
+  }
+
+  for (const ch of channels) {
+    assert.ok(
+      requiredCapabilities(ch).includes('ai.assistant'),
+      `${ch} must declare ai.assistant capability in plugin-policy.ts`
+    )
+    assert.equal(
+      permitsPluginFrame({ sender: fakeWc, senderFrame: fakeFrame }, fakeWc, officialPlugin, ch),
+      true,
+      `${ch} must permit official ai-assistant frame`
+    )
+    assert.equal(
+      permitsPluginFrame({ sender: fakeWc, senderFrame: fakeFrame }, fakeWc, thirdPartyPlugin, ch),
+      false,
+      `${ch} must reject non-official publisher`
+    )
+  }
+
+  assert.doesNotThrow(() => validatePluginArguments('plugin:assistant:pick-workspace-dir', []))
+  assert.doesNotThrow(() =>
+    validatePluginArguments('plugin:assistant:update-session', [{ sessionId: 'sess-1', workspaceAccessMode: 'full-access' }])
+  )
 })

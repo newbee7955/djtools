@@ -30,7 +30,7 @@ const LIGHT_THEME_CSS = `
     background-color: #f8fafc !important;
   }
 
-  /* 面板、卡片与内容容器：全面支持 95/90/80/70/60/50/40/30/20 等各类半透明度 */
+  /* 面板、卡片与内容容器：全面支持 98/95/90/80/70/60/50/40/30/20 等各类半透明度 */
   .bg-slate-900,
   .bg-card,
   .bg-slate-950\\/95,
@@ -43,6 +43,7 @@ const LIGHT_THEME_CSS = `
   .bg-slate-950\\/40,
   .bg-slate-950\\/30,
   .bg-slate-950\\/20,
+  .bg-slate-900\\/98,
   .bg-slate-900\\/95,
   .bg-slate-900\\/90,
   .bg-slate-900\\/85,
@@ -98,25 +99,30 @@ const LIGHT_THEME_CSS = `
     background-color: rgba(15, 23, 42, 0.55) !important;
   }
 
-  /* 非彩色实心按钮的文字层级：全转为高对比深色 */
+  /* 亮色底板上的文字层级：统一转为高对比深色，避免浅色次级按钮白底白字 */
   .text-foreground {
     color: #0f172a !important;
   }
 
-  .text-white:not(button):not(button *),
-  .text-slate-100:not(button):not(button *),
-  .text-slate-200:not(button):not(button *),
+  .text-white:not(button):not(button *):not(.album-media):not(.album-media *):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-indigo-600):not(.bg-rose-600):not(.bg-blue-600):not(.bg-amber-600):not(.bg-amber-500):not(.bg-red-600),
+  .text-slate-100:not(.album-media *),
+  .text-slate-200:not(.album-media *),
   .text-gray-100,
   .text-gray-200 {
     color: #0f172a !important;
   }
 
-  .text-slate-300,
+  button:is(.bg-slate-800, .bg-slate-900, .bg-slate-950, .bg-slate-800\\/95, .bg-slate-800\\/80, .bg-slate-800\\/70, .bg-slate-800\\/60, .bg-slate-800\\/50, .bg-slate-800\\/40, .bg-slate-900\\/95, .bg-slate-900\\/90, .bg-slate-900\\/80, .bg-slate-900\\/60, .bg-slate-900\\/50, .bg-slate-900\\/40).text-white,
+  button:is(.bg-slate-800, .bg-slate-900, .bg-slate-950, .bg-slate-800\\/95, .bg-slate-800\\/80, .bg-slate-800\\/70, .bg-slate-800\\/60, .bg-slate-800\\/50, .bg-slate-800\\/40, .bg-slate-900\\/95, .bg-slate-900\\/90, .bg-slate-900\\/80, .bg-slate-900\\/60, .bg-slate-900\\/50, .bg-slate-900\\/40).text-white * {
+    color: #0f172a !important;
+  }
+
+  .text-slate-300:not(.album-media *),
   .text-gray-300 {
     color: #334155 !important;
   }
 
-  .text-slate-400,
+  .text-slate-400:not(.album-media *),
   .text-gray-400,
   .text-muted-foreground {
     color: #475569 !important;
@@ -127,100 +133,255 @@ const LIGHT_THEME_CSS = `
     color: #64748b !important;
   }
 
-  /* 亮色模式下琥珀色按钮转为温暖活力的金橙渐变，杜绝暗沉泥色 */
-  button[class*="bg-amber-600"],
-  button[class*="bg-amber-700"] {
-    background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%) !important;
-    border-color: rgba(234, 88, 12, 0.4) !important;
-  }
-  button[class*="bg-amber-600"]:hover,
-  button[class*="bg-amber-700"]:hover {
-    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%) !important;
-  }
-
-  /* 实心彩色按钮及其子元素文字保持纯白高对比 */
-  button[class*="bg-indigo"]:not([class*="/"]):not([class*="bg-indigo-50"]):not([class*="bg-indigo-100"]),
-  button[class*="bg-emerald"]:not([class*="/"]):not([class*="bg-emerald-50"]):not([class*="bg-emerald-100"]),
-  button[class*="bg-rose"]:not([class*="/"]):not([class*="bg-rose-50"]):not([class*="bg-rose-100"]),
-  button[class*="bg-amber"]:not([class*="/"]):not([class*="bg-amber-50"]):not([class*="bg-amber-100"]),
-  button[class*="bg-blue"]:not([class*="/"]):not([class*="bg-blue-50"]):not([class*="bg-blue-100"]),
-  button[class*="bg-gradient"],
-  button[class*="bg-primary"]:not([class*="/"]) {
-    color: #ffffff !important;
-  }
-  button[class*="bg-indigo"]:not([class*="/"]):not([class*="bg-indigo-50"]):not([class*="bg-indigo-100"]) *,
-  button[class*="bg-emerald"]:not([class*="/"]):not([class*="bg-emerald-50"]):not([class*="bg-emerald-100"]) *,
-  button[class*="bg-rose"]:not([class*="/"]):not([class*="bg-rose-50"]):not([class*="bg-rose-100"]) *,
-  button[class*="bg-amber"]:not([class*="/"]):not([class*="bg-amber-50"]):not([class*="bg-amber-100"]) *,
-  button[class*="bg-blue"]:not([class*="/"]):not([class*="bg-blue-50"]):not([class*="bg-blue-100"]) *,
-  button[class*="bg-gradient"] *,
-  button[class*="bg-primary"]:not([class*="/"]) * {
-    color: #ffffff !important;
-  }
-
-  /* 弱色彩色半透明提示卡片与徽章内的文字颜色自适应深色 */
-  [class*="bg-indigo-500\\/"],
-  [class*="bg-indigo-600\\/"],
-  [class*="bg-indigo-50"],
-  [class*="bg-indigo-100"] {
-    color: #4338ca !important;
-  }
-  [class*="bg-indigo-500\\/"] span,
-  [class*="bg-indigo-500\\/"] p,
-  [class*="bg-indigo-500\\/"] strong {
-    color: #4338ca !important;
-  }
+  /* 浅底上的彩色强调文字与图标：统一加深保证对比度 */
   .text-indigo-400,
-  .text-indigo-300 {
-    color: #4f46e5 !important;
+  .text-indigo-300,
+  .text-indigo-200,
+  .text-indigo-200\\/90,
+  .text-indigo-300\\/90 {
+    color: #4338ca !important;
   }
 
-  [class*="bg-emerald-500\\/"],
-  [class*="bg-emerald-600\\/"],
-  [class*="bg-emerald-50"],
-  [class*="bg-emerald-100"] {
-    color: #047857 !important;
-  }
-  [class*="bg-emerald-500\\/"] span,
-  [class*="bg-emerald-500\\/"] p,
-  [class*="bg-emerald-500\\/"] strong {
-    color: #047857 !important;
-  }
   .text-emerald-400,
-  .text-emerald-300 {
-    color: #059669 !important;
+  .text-emerald-300,
+  .text-emerald-200,
+  .text-emerald-300\\/80,
+  .text-emerald-400\\/90 {
+    color: #047857 !important;
   }
 
-  [class*="bg-amber-500\\/"],
-  [class*="bg-amber-600\\/"],
-  [class*="bg-amber-50"],
-  [class*="bg-amber-100"] {
-    color: #b45309 !important;
-  }
-  [class*="bg-amber-500\\/"] span,
-  [class*="bg-amber-500\\/"] p,
-  [class*="bg-amber-500\\/"] strong {
-    color: #b45309 !important;
-  }
+  .text-amber-500,
   .text-amber-400,
-  .text-amber-300 {
-    color: #d97706 !important;
+  .text-amber-300,
+  .text-amber-200,
+  .text-amber-300\\/90,
+  .text-amber-100\\/90,
+  .text-amber-100\\/70 {
+    color: #b45309 !important;
   }
 
-  [class*="bg-rose-500\\/"],
-  [class*="bg-rose-600\\/"],
-  [class*="bg-rose-50"],
-  [class*="bg-rose-100"] {
-    color: #be123c !important;
-  }
-  [class*="bg-rose-500\\/"] span,
-  [class*="bg-rose-500\\/"] p,
-  [class*="bg-rose-500\\/"] strong {
-    color: #be123c !important;
-  }
   .text-rose-400,
-  .text-rose-300 {
-    color: #e11d48 !important;
+  .text-rose-300,
+  .text-rose-200,
+  .text-red-400,
+  .text-red-300 {
+    color: #be123c !important;
+  }
+
+  .text-sky-500,
+  .text-sky-400,
+  .text-sky-300 {
+    color: #0369a1 !important;
+  }
+
+  .text-cyan-400,
+  .text-cyan-300 {
+    color: #0e7490 !important;
+  }
+
+  .text-teal-400,
+  .text-teal-300 {
+    color: #0f766e !important;
+  }
+
+  .text-blue-400 {
+    color: #1d4ed8 !important;
+  }
+
+  .text-pink-400,
+  .text-pink-400\\/90 {
+    color: #be185d !important;
+  }
+
+  /* 深色半透明彩色底板（900/950/*）转为柔和浅底 + 深色文字 */
+  .bg-rose-950\\/20,
+  .bg-rose-950\\/40,
+  .bg-rose-950\\/60,
+  .bg-rose-950\\/80,
+  .bg-rose-950\\/90,
+  .bg-rose-900\\/60 {
+    background-color: #fff1f2 !important;
+    border-color: #fecdd3 !important;
+    color: #be123c !important;
+  }
+  .hover\\:bg-rose-900:hover,
+  .hover\\:bg-rose-900\\/60:hover,
+  .hover\\:bg-rose-900\\/30:hover,
+  .hover\\:bg-rose-800:hover,
+  .hover\\:bg-rose-950\\/60:hover {
+    background-color: #ffe4e6 !important;
+    color: #9f1239 !important;
+  }
+
+  .bg-emerald-900\\/40,
+  .bg-emerald-950\\/30,
+  .bg-emerald-950\\/40,
+  .bg-emerald-950\\/50,
+  .bg-emerald-950\\/60,
+  .bg-emerald-950\\/80,
+  .bg-emerald-950\\/90 {
+    background-color: #ecfdf5 !important;
+    border-color: #a7f3d0 !important;
+    color: #047857 !important;
+  }
+  .hover\\:bg-emerald-800\\/60:hover {
+    background-color: #d1fae5 !important;
+    color: #065f46 !important;
+  }
+
+  .bg-sky-950\\/30,
+  .bg-sky-950\\/60,
+  .bg-sky-950\\/80,
+  .bg-sky-950\\/95 {
+    background-color: #f0f9ff !important;
+    border-color: #bae6fd !important;
+    color: #0369a1 !important;
+  }
+  .hover\\:bg-sky-900:hover {
+    background-color: #e0f2fe !important;
+  }
+
+  .bg-indigo-950\\/20,
+  .bg-indigo-950\\/40,
+  .bg-indigo-950\\/60 {
+    background-color: #eef2ff !important;
+    border-color: #c7d2fe !important;
+    color: #4338ca !important;
+  }
+
+  .bg-amber-950\\/50,
+  .bg-amber-950\\/60 {
+    background-color: #fffbeb !important;
+    border-color: #fde68a !important;
+    color: #b45309 !important;
+  }
+
+  .bg-teal-950\\/60 {
+    background-color: #f0fdfa !important;
+    border-color: #99f6e4 !important;
+    color: #0f766e !important;
+  }
+
+  /* 弱色彩色半透明提示卡片与软底按钮：仅精确匹配，杜绝误伤 bg-*-500 / hover:bg-* */
+  :is(.bg-indigo-500\\/10, .bg-indigo-500\\/15, .bg-indigo-500\\/20, .bg-indigo-500\\/30, .bg-indigo-600\\/15, .bg-indigo-600\\/20, .bg-indigo-600\\/30, .bg-indigo-50, .bg-indigo-100) {
+    color: #4338ca !important;
+  }
+  :is(.bg-indigo-500\\/10, .bg-indigo-500\\/15, .bg-indigo-500\\/20, .bg-indigo-500\\/30, .bg-indigo-600\\/15, .bg-indigo-600\\/20, .bg-indigo-600\\/30, .bg-indigo-50, .bg-indigo-100) :is(span, p, strong):not(button *) {
+    color: #4338ca !important;
+  }
+
+  :is(.bg-emerald-500\\/10, .bg-emerald-500\\/15, .bg-emerald-500\\/20, .bg-emerald-600\\/20, .bg-emerald-50, .bg-emerald-100) {
+    color: #047857 !important;
+  }
+  :is(.bg-emerald-500\\/10, .bg-emerald-500\\/15, .bg-emerald-500\\/20, .bg-emerald-600\\/20, .bg-emerald-50, .bg-emerald-100) :is(span, p, strong):not(button *) {
+    color: #047857 !important;
+  }
+
+  :is(.bg-amber-500\\/10, .bg-amber-500\\/15, .bg-amber-500\\/20, .bg-amber-500\\/30, .bg-amber-50, .bg-amber-100) {
+    color: #b45309 !important;
+  }
+  :is(.bg-amber-500\\/10, .bg-amber-500\\/15, .bg-amber-500\\/20, .bg-amber-500\\/30, .bg-amber-50, .bg-amber-100) :is(span, p, strong):not(button *) {
+    color: #b45309 !important;
+  }
+
+  :is(.bg-rose-500\\/10, .bg-rose-500\\/15, .bg-rose-500\\/20, .bg-rose-50, .bg-rose-100) {
+    color: #be123c !important;
+  }
+  :is(.bg-rose-500\\/10, .bg-rose-500\\/15, .bg-rose-500\\/20, .bg-rose-50, .bg-rose-100) :is(span, p, strong):not(button *) {
+    color: #be123c !important;
+  }
+
+  :is(.bg-sky-500\\/10, .bg-sky-500\\/20, .bg-sky-500\\/30, .bg-sky-600\\/20, .bg-sky-50, .bg-sky-100) {
+    color: #0369a1 !important;
+  }
+  :is(.bg-sky-500\\/10, .bg-sky-500\\/20, .bg-sky-500\\/30, .bg-sky-600\\/20, .bg-sky-50, .bg-sky-100) :is(span, p, strong):not(button *) {
+    color: #0369a1 !important;
+  }
+
+  :is(.bg-blue-500\\/10, .bg-blue-50, .bg-blue-100) {
+    color: #1d4ed8 !important;
+  }
+  :is(.bg-blue-500\\/10, .bg-blue-50, .bg-blue-100) :is(span, p, strong):not(button *) {
+    color: #1d4ed8 !important;
+  }
+
+  .bg-teal-500\\/10 {
+    color: #0f766e !important;
+  }
+  .bg-pink-500\\/10 {
+    color: #be185d !important;
+  }
+
+  /* 亮色模式下实心彩色按钮加深，保证白字高对比度 */
+  :is(button, a):is(.bg-amber-600, .bg-amber-700) {
+    background: linear-gradient(135deg, #d97706 0%, #c2410c 100%) !important;
+    border-color: rgba(194, 65, 12, 0.45) !important;
+  }
+  :is(button, a):is(.bg-amber-600, .bg-amber-700):hover:not(:disabled) {
+    background: linear-gradient(135deg, #b45309 0%, #9a3412 100%) !important;
+  }
+
+  :is(button, a):is(.bg-emerald-600, .bg-emerald-600\\/80) {
+    background-color: #059669 !important;
+  }
+  :is(button, a):is(.bg-emerald-600, .bg-emerald-600\\/80, .bg-emerald-500, .bg-emerald-500\\/80):hover:not(:disabled) {
+    background-color: #047857 !important;
+  }
+
+  :is(button, a):is(.bg-sky-600, .bg-sky-600\\/80) {
+    background-color: #0284c7 !important;
+  }
+  :is(button, a):is(.bg-sky-600, .bg-sky-600\\/80, .bg-sky-500, .bg-sky-500\\/80):hover:not(:disabled) {
+    background-color: #0369a1 !important;
+  }
+
+  :is(button, a):is(.bg-indigo-600, .bg-indigo-600\\/80):hover:not(:disabled) {
+    background-color: #4338ca !important;
+  }
+
+  :is(button, a):is(.bg-rose-600):hover:not(:disabled) {
+    background-color: #be123c !important;
+  }
+
+  :is(button, a):is(
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-indigo-600\\/80,
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700, .bg-emerald-500\\/80, .bg-emerald-600\\/80,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-amber-600, .bg-amber-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700, .bg-sky-500\\/80, .bg-sky-600\\/80
+  ):disabled,
+  :is(button, a):is(.bg-gradient-to-r, .bg-gradient-to-br, .bg-gradient-to-tr, .bg-gradient-to-b, .bg-gradient-to-t):disabled {
+    opacity: 0.72 !important;
+  }
+
+  /* 实心彩色按钮及其子元素保持纯白高对比（精确类名，保留 text-slate-950/900 深字亮底渐变按钮） */
+  :is(button, a):is(
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-indigo-600\\/80,
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700, .bg-emerald-500\\/80, .bg-emerald-600\\/80,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-amber-600, .bg-amber-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700, .bg-sky-500\\/80, .bg-sky-600\\/80,
+    .bg-primary, .bg-confirm, .bg-memory, .bg-destructive
+  ),
+  :is(button, a):is(
+    .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-indigo-600\\/80,
+    .bg-emerald-500, .bg-emerald-600, .bg-emerald-700, .bg-emerald-500\\/80, .bg-emerald-600\\/80,
+    .bg-rose-500, .bg-rose-600, .bg-rose-700,
+    .bg-red-500, .bg-red-600, .bg-red-700,
+    .bg-amber-600, .bg-amber-700,
+    .bg-blue-500, .bg-blue-600, .bg-blue-700,
+    .bg-sky-500, .bg-sky-600, .bg-sky-700, .bg-sky-500\\/80, .bg-sky-600\\/80,
+    .bg-primary, .bg-confirm, .bg-memory, .bg-destructive
+  ) *,
+  :is(button, a):is(.bg-gradient-to-r, .bg-gradient-to-br, .bg-gradient-to-tr, .bg-gradient-to-b, .bg-gradient-to-t):not(.text-slate-950):not(.text-slate-900),
+  :is(button, a):is(.bg-gradient-to-r, .bg-gradient-to-br, .bg-gradient-to-tr, .bg-gradient-to-b, .bg-gradient-to-t):not(.text-slate-950):not(.text-slate-900) *,
+  div:is(.bg-sky-600, .bg-emerald-600, .bg-indigo-600, .bg-rose-600, .bg-blue-600).text-white,
+  div:is(.bg-sky-600, .bg-emerald-600, .bg-indigo-600, .bg-rose-600, .bg-blue-600).text-white * {
+    color: #ffffff !important;
   }
 
   /* 表单输入与文本框 */
@@ -239,14 +400,106 @@ const LIGHT_THEME_CSS = `
 
   /* 悬浮交互状态 */
   .hover\\:bg-slate-800:hover,
+  .hover\\:bg-slate-800\\/40:hover,
+  .hover\\:bg-slate-800\\/50:hover,
+  .hover\\:bg-slate-800\\/60:hover,
+  .hover\\:bg-slate-800\\/80:hover,
+  .hover\\:bg-slate-800\\/95:hover,
   .hover\\:bg-slate-700:hover,
-  .hover\\:bg-slate-900:hover {
-    background-color: #f1f5f9 !important;
+  .hover\\:bg-slate-700\\/60:hover,
+  .hover\\:bg-slate-900:hover,
+  .hover\\:bg-slate-900\\/50:hover,
+  .hover\\:bg-slate-900\\/60:hover {
+    background-color: #e2e8f0 !important;
   }
 
-  .hover\\:text-white:hover,
-  .hover\\:text-slate-200:hover {
+  .hover\\:text-white:hover:not(.hover\\:bg-emerald-600):not(.hover\\:bg-emerald-500):not(.hover\\:bg-indigo-600):not(.hover\\:bg-indigo-500):not(.hover\\:bg-rose-600):not(.hover\\:bg-rose-500):not(.hover\\:bg-sky-600):not(.hover\\:bg-sky-500):not(.hover\\:bg-sky-700):not(.hover\\:bg-blue-500):not(.hover\\:bg-red-600):not(.hover\\:bg-red-800):not(.hover\\:bg-amber-600):not(.album-media *),
+  .hover\\:text-slate-100:hover:not(.album-media *),
+  .hover\\:text-slate-200:hover:not(.album-media *),
+  .hover\\:text-slate-300:hover:not(.album-media *) {
     color: #0f172a !important;
+  }
+
+  .hover\\:text-sky-300:hover,
+  .hover\\:text-sky-400:hover {
+    color: #0369a1 !important;
+  }
+  .hover\\:text-emerald-300:hover,
+  .hover\\:text-emerald-400:hover {
+    color: #047857 !important;
+  }
+  .hover\\:text-indigo-200:hover,
+  .hover\\:text-indigo-300:hover,
+  .hover\\:text-indigo-400:hover {
+    color: #4338ca !important;
+  }
+  .hover\\:text-amber-300:hover,
+  .hover\\:text-amber-400:hover {
+    color: #b45309 !important;
+  }
+  .hover\\:text-rose-300:hover,
+  .hover\\:text-rose-400:hover,
+  .hover\\:text-red-300:hover,
+  .hover\\:text-red-400:hover {
+    color: #be123c !important;
+  }
+  .hover\\:text-blue-400:hover {
+    color: #1d4ed8 !important;
+  }
+
+  :is(button, a).hover\\:bg-emerald-600:hover:not(:disabled) {
+    background-color: #059669 !important;
+  }
+  :is(button, a).hover\\:bg-emerald-500:hover:not(:disabled) {
+    background-color: #047857 !important;
+  }
+  :is(button, a).hover\\:bg-indigo-600:hover:not(:disabled) {
+    background-color: #4f46e5 !important;
+  }
+  :is(button, a).hover\\:bg-indigo-500:hover:not(:disabled) {
+    background-color: #4338ca !important;
+  }
+  :is(button, a).hover\\:bg-rose-600:hover:not(:disabled),
+  :is(button, a).hover\\:bg-red-600:hover:not(:disabled) {
+    background-color: #e11d48 !important;
+  }
+  :is(button, a).hover\\:bg-rose-500:hover:not(:disabled) {
+    background-color: #be123c !important;
+  }
+  :is(button, a).hover\\:bg-red-800:hover:not(:disabled) {
+    background-color: #991b1b !important;
+  }
+  :is(button, a).hover\\:bg-sky-600:hover:not(:disabled) {
+    background-color: #0284c7 !important;
+  }
+  :is(button, a).hover\\:bg-sky-500:hover:not(:disabled),
+  :is(button, a).hover\\:bg-sky-700:hover:not(:disabled) {
+    background-color: #0369a1 !important;
+  }
+  :is(button, a).hover\\:bg-blue-500:hover:not(:disabled) {
+    background-color: #2563eb !important;
+  }
+  :is(button, a).hover\\:bg-amber-600:hover:not(:disabled) {
+    background-color: #d97706 !important;
+  }
+
+  :is(button, a):is(
+    .hover\\:bg-emerald-600, .hover\\:bg-emerald-500,
+    .hover\\:bg-indigo-600, .hover\\:bg-indigo-500,
+    .hover\\:bg-rose-600, .hover\\:bg-rose-500,
+    .hover\\:bg-sky-600, .hover\\:bg-sky-500, .hover\\:bg-sky-700,
+    .hover\\:bg-blue-500, .hover\\:bg-red-600, .hover\\:bg-red-800,
+    .hover\\:bg-amber-600
+  ):hover:not(:disabled),
+  :is(button, a):is(
+    .hover\\:bg-emerald-600, .hover\\:bg-emerald-500,
+    .hover\\:bg-indigo-600, .hover\\:bg-indigo-500,
+    .hover\\:bg-rose-600, .hover\\:bg-rose-500,
+    .hover\\:bg-sky-600, .hover\\:bg-sky-500, .hover\\:bg-sky-700,
+    .hover\\:bg-blue-500, .hover\\:bg-red-600, .hover\\:bg-red-800,
+    .hover\\:bg-amber-600
+  ):hover:not(:disabled) * {
+    color: #ffffff !important;
   }
 
   .hover\\:border-slate-700:hover,

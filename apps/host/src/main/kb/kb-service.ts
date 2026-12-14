@@ -119,6 +119,7 @@ import {
 } from './source-sync.ts'
 import { buildKbTaxonomy, renameOrMergeCategory, renameOrMergeTag } from './taxonomy.ts'
 import { buildGlobalTimeline, buildTopicEvolution } from './timeline.ts'
+import { recentRecords, type DirectSource } from './recent-records.ts'
 import { KbWorkerClient, type KbEmbeddingMode, type KbReloadModelParams } from './worker-client.ts'
 import { KbConnectorStore, normalizeBaseUrl } from './connectors/connector-store.ts'
 import { KbConnectorSyncService } from './connectors/connector-sync.ts'
@@ -2887,9 +2888,13 @@ export class KbService {
     })
   }
 
-  public async listJobs(limit = 100): Promise<KbJobRecord[]> {
+  public async listJobs(limit = 100, source?: DirectSource): Promise<KbJobRecord[]> {
     await this.ensureInitialized()
-    return this.jobManager!.listJobs(limit)
+    const [jobs, documents] = await Promise.all([
+      this.jobManager!.listJobs(limit),
+      this.workerClient?.listDocuments().catch(() => []) ?? []
+    ])
+    return recentRecords(jobs, documents, limit, source)
   }
 
   public async listPendingEntries(): Promise<KbPendingEntry[]> {

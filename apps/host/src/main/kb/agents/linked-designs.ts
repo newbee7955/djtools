@@ -1,6 +1,8 @@
 import { basename, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { AgentEvent, AgentSourceRow } from './adapter-types.ts'
 import { absoluteProject, safeStat, streamFile } from './adapters/common.ts'
+import { containsPrivateBlock, safeModelText } from './model-excerpts.ts'
+import { isScriptMaterial, removeScriptMaterial, type ScriptFilterState } from './script-filter.ts'
 
 const MAX_DOCUMENT_BYTES = 1024 * 1024
 
@@ -12,16 +14,22 @@ export async function linkedDesigns(source: AgentSourceRow, events: AgentEvent[]
       source.projectPaths?.length || source.kind === 'chatgpt') return []
   const folder = join(root, 'docs', 'design')
   const names = new Set<string>()
+  const scriptState: ScriptFilterState = {}
+  const privateBlocks: string[] = []
   const pattern = /(?:^|[\s(（"'`\[])(file:\/\/\/[^\s"'`<>()\[\]]+?\.md|(?:[a-z]:[\\/]|\/)[^\s"'`<>()\[\]]+?\.md|(?:\.\/)?docs[\\/]design[\\/][^\\/:*?"<>|`\[\]\r\n()]{1,160}?\.md)(?=$|[\s#)"'`\]，。；、）])/gim
   links: for (const event of events) {
+    if (event.role === 'tool' || event.role === 'document') continue
+    const filtered = removeScriptMaterial(event.text, scriptState)
+    if (containsPrivateBlock(event.text, privateBlocks) || !safeModelText(filtered.text)) continue
     if (event.role !== 'assistant') continue
-    for (const [, raw] of event.text.matchAll(pattern)) {
+    for (const [, raw] of filtered.text.matchAll(pattern)) {
       let path: string | undefined
       try {
         path = /^file:/i.test(raw) ? absoluteProject(raw).projectPath : resolve(root, decodeURIComponent(raw))
       } catch { continue }
       if (!path || relative(folder, path) !== basename(path) || !/^[^.\s\\/:*?"<>|\x00-\x1f][^\\/:*?"<>|\x00-\x1f]{0,159}\.md$/i.test(basename(path))) continue
       const name = basename(path)
+      if (isScriptMaterial(raw) || isScriptMaterial(name)) continue
       if (names.has(name)) continue
       if (names.size === 3) {
         warnings.push('已跳过前 3 份以外的设计文档，可单独导入。')

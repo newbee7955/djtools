@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { AgentSessionService } from '../src/main/kb/agents/session-service.ts'
 
-function fixture(t) {
+function fixture(t, dbPath = ':memory:') {
   const source = (id, hint = 'one') => ({
     id, hint, kind: 'codex', instance: 'test', title: id, project: 'demo',
     locator: { projectPath: 'D:\\test\\demo' }
@@ -11,7 +14,7 @@ function fixture(t) {
   const events = new Map([['one', [{ id: 'decision', role: 'user', text: first }]]])
   const written = []
   const suspended = []
-  const service = new AgentSessionService(':memory:', {
+  const deps = {
     read: async row => events.get(row.id),
     summarize: async prompt => {
       const inputs = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
@@ -36,9 +39,18 @@ function fixture(t) {
       return path
     },
     suspend: async paths => suspended.push(...paths)
-  })
+  }
+  let service = new AgentSessionService(dbPath, deps)
   t.after(() => service.close())
-  return { source, first, events, written, suspended, service, task: (id = 'one') => service.list().find(task => task.title === id) }
+  return {
+    source, first, events, written, suspended,
+    get service() { return service },
+    restart() {
+      service.close()
+      service = new AgentSessionService(dbPath, deps)
+    },
+    task: (id = 'one') => service.list().find(task => task.title === id)
+  }
 }
 
 test('automatic ingestion uses private publication and undo restores manual review', async t => {
@@ -70,16 +82,49 @@ test('a model-supported but numerically invented decision never auto-publishes',
   assert.equal(f.written.length,0)
 })
 
-test('a proposal can be read in the summary without forcing a confirmation', async t => {
+test('a supported proposal is published privately with an unverified implementation status', async t => {
   const f = fixture(t)
   f.service.discover([f.source('one')])
   f.service.deps.summarize = async p => p.startsWith('独立复核')
     ? '{"reviews":[{"candidateId":"c1","verdict":"supported","reason":"设计"}]}'
     : '{"claims":[{"kind":"proposal","text":"可将条数上限设为 200。","evidenceIds":["e0"]}]}'
   await f.service.parse({...f.task(),ingestion:'auto'},'ai')
-  assert.equal(f.written.length,0)
+  assert.equal(f.written.length,1)
+  assert.equal(f.written[0].privacy,'private')
+  assert.equal(f.task().outcome,'published')
   assert.equal(f.task().state,'done')
   assert.equal(f.service.review(f.task()).claims[0].kind,'proposal')
+  await f.service.undo(f.task())
+  assert.equal(f.task().publishedCount,0)
+  assert.equal(f.service.review(f.task()).claims[0].kind,'proposal')
+})
+
+test('an explicitly verified status upgrade survives same-text deduplication and replaces only after approval', async t => {
+  const f = fixture(t)
+  f.events.set('one', [{ id: 'design', role: 'user', text: '分页方案已实施，条数上限为 200。' }])
+  f.service.discover([f.source('one')])
+  f.service.deps.summarize = async prompt => {
+    const implementation = f.written.length ? 'implemented' : 'unknown'
+    const modelEvidence = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+    if (prompt.startsWith('独立复核')) {
+      return JSON.stringify({ reviews: [{ candidateId: 'c1', verdict: 'supported', implementation }] })
+    }
+    return JSON.stringify({ claims: [{
+      kind: 'proposal', text: '分页方案将条数上限设为 200。', implementation, evidenceIds: [modelEvidence[0].id]
+    }] })
+  }
+  await f.service.parse({ ...f.task(), ingestion: 'auto' }, 'ai')
+  assert.equal(f.written.length, 1)
+  const original = f.written[0]
+  await f.service.parse({ ...f.task(), ingestion: 'auto', reanalyze: true }, 'ai')
+  assert.equal(f.task().state, 'review')
+  assert.equal(f.written.length, 1)
+  const upgrade = f.service.review(f.task()).claims.find(claim => claim.implementation === 'implemented')
+  assert.ok(upgrade)
+  assert.notEqual(upgrade.id, original.claim.id)
+  await f.service.publish(f.task(), [upgrade.id], 'private')
+  assert.deepEqual(f.written[1].previous, [original.path])
+  assert.equal(f.task().publishedCount, 1)
 })
 
 test('summary can be reviewed and a manual cache does not silently replace auto mode', async t => {
@@ -90,6 +135,7 @@ test('summary can be reviewed and a manual cache does not silently replace auto 
   await f.service.parse({ ...f.task(), ingestion: 'summary' }, 'ai')
   assert.equal(f.task().state, 'done')
   assert.equal(f.task().summaryOnly, true)
+  assert.equal(f.task().outcome, 'summary')
   assert.equal(f.service.review(f.task()).claims[0].text, f.first)
   assert.equal(f.written.length, 0)
   await f.service.parse({ ...f.task(), ingestion: 'auto' }, 'ai')
@@ -145,6 +191,52 @@ test('simultaneous sessions cannot publish the same project knowledge twice', as
     f.service.parse({ ...f.task('two'), ingestion: 'auto' }, 'ai')
   ])
   assert.deepEqual(f.written.map(row => row.claim.text), [f.first])
+  assert.deepEqual(f.service.list().map(task => task.outcome).sort(), ['published', 'skipped'])
+})
+
+test('empty completed analysis can be rerun without losing the prior result on failure', async t => {
+  const f = fixture(t)
+  f.service.discover([f.source('one')])
+  const summarize = f.service.deps.summarize
+  f.service.deps.summarize = async () => '{"claims":[]}'
+  await f.service.parse({...f.task(),ingestion:'auto'},'ai')
+  assert.equal(f.task().state,'done')
+  assert.equal(f.task().outcome,'empty')
+  f.service.deps.summarize = async () => { throw Error('retryable failure') }
+  await assert.rejects(f.service.parse({...f.task(),ingestion:'auto',reanalyze:true},'ai'), /模型调用失败/)
+  assert.equal(f.task().outcome,'empty')
+  f.service.deps.summarize = summarize
+  const publish = f.service.deps.publish
+  f.service.deps.publish = async () => { throw Error('retryable write failure') }
+  await assert.rejects(f.service.parse({...f.task(),ingestion:'auto',reanalyze:true},'ai'), /写入审核结论失败/)
+  assert.equal(f.task().outcome,'empty')
+  assert.deepEqual(f.service.review(f.task()).claims, [])
+  f.service.deps.publish = publish
+  await f.service.parse({...f.task(),ingestion:'auto',reanalyze:true},'ai')
+  assert.equal(f.task().outcome,'published')
+})
+
+test('a persisted legacy completed summary is identified and can be reanalyzed', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dj-agent-legacy-summary-'))
+  try {
+    const f = fixture(t, join(dir, 'sessions.sqlite'))
+    f.service.discover([f.source('one')])
+    await f.service.parse(f.task(), 'ai')
+    f.service.db.exec("UPDATE versions SET done = 1, ingestion = NULL; ALTER TABLE versions DROP COLUMN outcome")
+    f.restart()
+    f.service.discover([f.source('one')])
+    assert.equal(f.task().outcome, 'summary')
+    const summarize = f.service.deps.summarize
+    f.service.deps.summarize = async () => { throw Error('retryable failure') }
+    await assert.rejects(f.service.parse({...f.task(), reanalyze: true}, 'ai'), /模型调用失败/)
+    assert.equal(f.task().outcome, 'summary')
+    assert.equal(f.service.review(f.task()).claims[0].text, f.first)
+    f.service.deps.summarize = summarize
+    await f.service.parse({...f.task(), ingestion: 'auto', reanalyze: true}, 'ai')
+    assert.equal(f.task().outcome, 'published')
+  } finally {
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+  }
 })
 
 test('approved items stay indexed after undo removes automatic items from a partial review', async t => {

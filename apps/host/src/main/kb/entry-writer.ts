@@ -104,6 +104,11 @@ export function cleanAgentSource(raw: unknown): KbSourceMeta['agent'] {
     claimKind: a.claimKind, reviewedAt: a.reviewedAt, evidenceIds: [...a.evidenceIds]
   }
   if (a.reviewMode === 'model' || a.reviewMode === 'manual') out.reviewMode = a.reviewMode
+  if (a.implementation === 'implemented' || a.implementation === 'planned' || a.implementation === 'unknown') {
+    out.implementation = a.implementation
+  } else if (a.claimKind === 'proposal') {
+    out.implementation = 'unknown'
+  }
   for (const field of ['startedAt', 'lastActivityAt', 'occurredAt'] as const) {
     const value = a[field]
     if (time(value)) out[field] = value

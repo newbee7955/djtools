@@ -18,7 +18,7 @@ export const AGENT_KIND_LABELS: Record<KbAgentKind, string> = {
 
 export const AGENT_BATCH_LIMIT = 200
 
-export type AgentStatusFilter = KbAgentState | 'pending' | 'all'
+export type AgentStatusFilter = KbAgentState | 'pending' | 'done-unpublished' | 'all'
 
 export interface AgentTaskFilters {
   state?: AgentStatusFilter
@@ -39,6 +39,17 @@ export interface AgentReviewDraft {
 
 export function isAgentPending(task: KbAgentTask): boolean {
   return task.state === 'new' || task.state === 'updated' || task.state === 'failed'
+}
+
+export function agentTaskOutcome(task: KbAgentTask): NonNullable<KbAgentTask['outcome']> | undefined {
+  if (task.state !== 'done') return undefined
+  if (task.publishedCount || task.autoPublishedCount) return 'published'
+  return task.outcome ?? (task.summaryOnly ? 'summary' : 'empty')
+}
+
+export function isAgentReprocessable(task: KbAgentTask): boolean {
+  const outcome = agentTaskOutcome(task)
+  return outcome !== undefined && outcome !== 'published'
 }
 
 export interface AgentProject {
@@ -90,7 +101,9 @@ export function filterAgentTasks(tasks: readonly KbAgentTask[], filters: AgentTa
   const to = filters.dateTo ? Date.parse(`${filters.dateTo}T23:59:59.999`) : undefined
 
   return tasks.filter((task) => {
-    if (state === 'pending' ? !isAgentPending(task) : state !== 'all' && task.state !== state) return false
+    if (state === 'pending' && !isAgentPending(task)) return false
+    if (state === 'done-unpublished' && !isAgentReprocessable(task)) return false
+    if (state !== 'all' && state !== 'pending' && state !== 'done-unpublished' && state !== task.state) return false
     if (filters.kind && task.kind !== filters.kind) return false
     if (filters.includeChildren === false && task.parentId) return false
     if (project && !task.project?.toLowerCase().includes(project)) return false
@@ -118,7 +131,7 @@ export function toggleAgentPage(
 ): Map<string, KbAgentRef> {
   const next = new Map(selected)
   for (const task of tasks) {
-    if (!isAgentPending(task)) continue
+    if (!isAgentPending(task) && !isAgentReprocessable(task)) continue
     if (checked) next.set(task.key, agentRef(task))
     else next.delete(task.key)
   }
@@ -131,7 +144,8 @@ export function reconcileAgentSelection(
 ): Map<string, KbAgentRef> {
   return new Map(tasks.flatMap((task) => {
     const previous = selected.get(task.key)
-    return isAgentPending(task) && previous?.revision === task.revision ? [[task.key, previous] as const] : []
+    return previous?.revision === task.revision && (isAgentPending(task) || isAgentReprocessable(task))
+      ? [[task.key, previous] as const] : []
   }))
 }
 

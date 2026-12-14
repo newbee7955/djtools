@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
-import type { AssistantToolDefinition } from './registry.ts'
+import { mergeAuthorizedDirs } from '../safety/authorized-dirs.ts'
+import type { AssistantToolContext, AssistantToolDefinition } from './registry.ts'
 import type { OfficePathPolicy } from '../worker/office-core.ts'
 import { dispatchOfficeOp, type OfficeWorkerOp } from '../worker/office-worker.ts'
 import type { UndoBatchRecord } from '../../../shared/assistant.ts'
@@ -108,8 +109,8 @@ export function createOfficeTools(deps: {
   protectedPaths?: ProtectedPathOptions
   saveUndoBatch: (batch: UndoBatchRecord) => Promise<void>
 }): AssistantToolDefinition[] {
-  const policy = (): OfficePathPolicy => ({
-    authorizedDirs: deps.getAuthorizedDirs(),
+  const policy = (ctx: AssistantToolContext): OfficePathPolicy => ({
+    authorizedDirs: mergeAuthorizedDirs(deps.getAuthorizedDirs(), ctx.workspaceDir),
     protectedPaths: deps.protectedPaths
   })
 
@@ -132,7 +133,7 @@ export function createOfficeTools(deps: {
         required: ['dirPath'],
         additionalProperties: false
       },
-      execute: (args, ctx) => deps.workerClient.call('listFiles', args, policy(), ctx.signal)
+      execute: (args, ctx) => deps.workerClient.call('listFiles', args, policy(ctx), ctx.signal)
     },
 
     {
@@ -151,7 +152,7 @@ export function createOfficeTools(deps: {
         required: ['filePath'],
         additionalProperties: false
       },
-      execute: (args, ctx) => deps.workerClient.call('readDoc', args, policy(), ctx.signal)
+      execute: (args, ctx) => deps.workerClient.call('readDoc', args, policy(ctx), ctx.signal)
     },
 
     {
@@ -170,7 +171,7 @@ export function createOfficeTools(deps: {
         required: ['filePath'],
         additionalProperties: false
       },
-      execute: (args, ctx) => deps.workerClient.call('readSheetPreview', args, policy(), ctx.signal)
+      execute: (args, ctx) => deps.workerClient.call('readSheetPreview', args, policy(ctx), ctx.signal)
     },
 
     {
@@ -195,7 +196,7 @@ export function createOfficeTools(deps: {
         required: ['mode', 'inputPaths', 'outputPath'],
         additionalProperties: false
       },
-      execute: (args, ctx) => deps.workerClient.call('excelTransform', args, policy(), ctx.signal)
+      execute: (args, ctx) => deps.workerClient.call('excelTransform', args, policy(ctx), ctx.signal)
     },
 
     {
@@ -216,7 +217,7 @@ export function createOfficeTools(deps: {
         required: ['outputPath', 'headers', 'rows'],
         additionalProperties: false
       },
-      execute: (args, ctx) => deps.workerClient.call('writeXlsx', args, policy(), ctx.signal)
+      execute: (args, ctx) => deps.workerClient.call('writeXlsx', args, policy(ctx), ctx.signal)
     },
 
     {
@@ -243,7 +244,7 @@ export function createOfficeTools(deps: {
           skippedCount: number
           errors: string[]
           undoBatch: UndoBatchRecord
-        }>('applyOrganize', args, policy(), ctx.signal)
+        }>('applyOrganize', args, policy(ctx), ctx.signal)
         if (res.undoBatch.entries.length > 0) {
           await deps.saveUndoBatch(res.undoBatch)
         }

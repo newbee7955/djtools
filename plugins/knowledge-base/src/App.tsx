@@ -32,6 +32,7 @@ import { SettingsTab } from './components/SettingsTab'
 import { DirectoryIngestModal } from './components/DirectoryIngestModal'
 
 type TabId = 'search' | 'chat' | 'timeline' | 'records' | 'connectors' | 'agents' | 'settings'
+type RecordSource = '' | 'agent' | 'confluence' | 'jira'
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('search')
@@ -39,6 +40,10 @@ export default function App() {
   const [taxonomy, setTaxonomy] = useState<KbTaxonomyResponse | null>(null)
   const [pendingEntries, setPendingEntries] = useState<KbPendingEntry[]>([])
   const [jobs, setJobs] = useState<KbJobRecord[]>([])
+  const [recordSource, setRecordSource] = useState<RecordSource>('')
+  const recordSourceRef = useRef<RecordSource>('')
+  const jobsRequest = useRef(0)
+  const [indexRevision, setIndexRevision] = useState(0)
   const [sourceStatuses, setSourceStatuses] = useState<KbSourceEntryStatus[]>([])
   const [busy, setBusy] = useState(false)
   const [downloadingPending, setDownloadingPending] = useState(false)
@@ -101,17 +106,27 @@ export default function App() {
     setSourceStatuses(nextSources)
   }, [api])
 
+  const refreshJobs = useCallback(async () => {
+    if (!api) return
+    const seq = ++jobsRequest.current
+    const next = await api.listJobs(100, recordSourceRef.current || undefined)
+    if (seq === jobsRequest.current) setJobs(next)
+  }, [api])
+
+  useEffect(() => {
+    if (tab === 'records') void refreshJobs().catch(() => setErrorMsg('无法读取收录记录，请刷新。'))
+  }, [tab, recordSource, indexRevision, refreshJobs])
+
   const refreshRecords = useCallback(async () => {
     if (!api) return
-    const [nextPending, nextJobs, nextSources] = await Promise.all([
+    const [nextPending, nextSources] = await Promise.all([
       api.listPendingEntries(),
-      api.listJobs(100),
-      api.listSourceStatuses()
+      api.listSourceStatuses(),
+      refreshJobs()
     ])
     setPendingEntries(nextPending)
-    setJobs(nextJobs)
     setSourceStatuses(nextSources)
-  }, [api])
+  }, [api, refreshJobs])
 
   const refreshAll = useCallback(async () => {
     if (!api) return
@@ -258,6 +273,7 @@ export default function App() {
             }
             taxonomyRefreshTimerRef.current = window.setTimeout(() => {
               taxonomyRefreshTimerRef.current = null
+              setIndexRevision(n => n + 1)
               void refreshTaxonomy().catch(() => {})
             }, 350)
           }
@@ -907,6 +923,7 @@ export default function App() {
           status={status}
           entryTypes={status?.config.entryTypes}
           active={tab === 'timeline'}
+          indexRevision={indexRevision}
           evolutionTarget={evolutionTarget}
           onGetTimeline={handleGetTimeline}
           onGetTopicEvolution={handleGetTopicEvolution}
@@ -920,6 +937,12 @@ export default function App() {
           entryTypes={status?.config.entryTypes}
           pendingEntries={pendingEntries}
           jobs={jobs}
+          recordSource={recordSource}
+          onRecordSourceChange={source => {
+            recordSourceRef.current = source
+            setRecordSource(source)
+            setJobs([])
+          }}
           sourceStatuses={sourceStatuses}
           busy={busy}
           onRefresh={refreshRecords}

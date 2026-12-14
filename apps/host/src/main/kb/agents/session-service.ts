@@ -14,10 +14,12 @@ import { cleanMetadata, digest, prepareMaterial, sessionKey } from './core-mater
 import { missingReply, SourceError } from './adapters/common.ts'
 import { isConversationUuid, unnamedTitle } from './adapters/antigravity.ts'
 import { linkedDesigns } from './linked-designs.ts'
+import { isScriptMaterial } from './script-filter.ts'
 import type { AgentMaterial } from './core-material.ts'
 
 type Privacy = 'private' | 'normal'
 type Ingestion = NonNullable<KbAgentParseRef['ingestion']>
+type Outcome = NonNullable<KbAgentTask['outcome']>
 type PublicationClaim = KbAgentClaim & { restorePublication?: boolean }
 type Metadata = Omit<KbAgentTask, 'key' | 'revision' | 'state' | 'reason' | 'publishedCount'>
 
@@ -45,6 +47,7 @@ interface SessionRow {
   done?: number
   ingestion?: Ingestion | null
   auto_count?: number
+  outcome?: Outcome | null
 }
 
 interface VersionRow {
@@ -98,6 +101,16 @@ function claimText(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/[\s。！？.!?]+$/gu, '').replace(/\s+/gu, '')
 }
 
+function implementationRank(claim: KbAgentClaim): number {
+  if (claim.kind !== 'proposal') return 0
+  if (claim.implementation === 'implemented') return 2
+  return claim.implementation === 'planned' ? 1 : 0
+}
+
+function equalKnowledge(left: KbAgentClaim, right: KbAgentClaim): boolean {
+  return left.kind === right.kind && claimText(left.text) === claimText(right.text)
+}
+
 function isoDate(value: string | undefined): string | undefined {
   return value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : undefined
 }
@@ -139,12 +152,20 @@ export class AgentSessionService {
       this.db.exec('ALTER TABLE publications ADD COLUMN project_key TEXT')
     }
     for (const [table, columns] of [
-      ['versions', { ingestion: 'TEXT', auto_complete: 'INTEGER NOT NULL DEFAULT 0' }],
+      ['versions', { ingestion: 'TEXT', auto_complete: 'INTEGER NOT NULL DEFAULT 0', outcome: 'TEXT' }],
       ['publications', { auto_revision: 'INTEGER', auto_hash: 'TEXT', withdrawn: 'INTEGER NOT NULL DEFAULT 0' }]
     ] as const) {
       const known = new Set(this.db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name))
       for (const [name, definition] of Object.entries(columns)) {
         if (!known.has(name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`)
+      }
+      if (table === 'versions' && !known.has('outcome')) {
+        this.db.exec(
+          "UPDATE versions SET outcome = CASE WHEN ingestion = 'summary' OR EXISTS (" +
+          "SELECT 1 FROM json_each(versions.review, '$.claims') c WHERE " +
+          "json_extract(c.value, '$.kind') <> 'unverified' AND json_extract(c.value, '$.blockedReason') IS NULL" +
+          ") THEN 'summary' ELSE 'empty' END WHERE done = 1"
+        )
       }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS publications_project ON publications(project_key) WHERE current = 1 AND suspended = 0')
@@ -245,7 +266,7 @@ export class AgentSessionService {
   list(): KbAgentTask[] {
     // Listing thousands of tasks should never load the stored evidence or event fingerprints.
     const rows = this.db.prepare(
-      'SELECT s.*, v.done, v.ingestion, (SELECT COUNT(*) FROM publications p WHERE p.session_key = s.key ' +
+      'SELECT s.*, v.done, v.ingestion, v.outcome, (SELECT COUNT(*) FROM publications p WHERE p.session_key = s.key ' +
       'AND p.auto_revision = s.revision AND p.auto_hash = s.processed_hash AND p.current = 1 AND p.suspended = 0) AS auto_count ' +
       'FROM sessions s LEFT JOIN versions v ON ' +
       'v.session_key = s.key AND v.hash = s.processed_hash AND v.mode = s.processed_mode ' +
@@ -291,13 +312,13 @@ export class AgentSessionService {
         await this.suspendAffected(ref, material, existing)
         this.requireCurrent(ref)
         if (mode === 'ai' && material.restricted) throw new Error('检测到私密或敏感内容，请使用本地解析。')
-        const refresh = (ref.reanalyze || includeDocs) && mode === 'ai'
+        const refresh = ref.reanalyze || includeDocs
         const sameMode = this.version(ref.key, material.hash, mode)
         const compatible = sameMode && (mode === 'local' || sameMode.ingestion) &&
           (sameMode.ingestion ?? 'manual') === ingestion &&
           (ingestion !== 'auto' || sameMode.auto_complete)
-        const cached = (ingestion === 'manual' && !ref.ingestion ? this.completedVersion(ref.key, material.hash) : undefined) ??
-          (!refresh && compatible ? sameMode : undefined)
+        const cached = refresh ? undefined : (ingestion === 'manual' && !ref.ingestion
+          ? this.completedVersion(ref.key, material.hash) : undefined) ?? (compatible ? sameMode : undefined)
         if (cached) {
           this.setProcessed(ref, material, cached.mode)
           return
@@ -346,34 +367,49 @@ export class AgentSessionService {
         } else {
           claims = extractClaims(fresh, material.evidence)
         }
-        const publishedIds = new Set(ingestion === 'summary' ? [] : existing.filter((item) => !item.withdrawn).map((item) => item.id))
-        claims = mergeClaims(recheckClaims(pending, material.evidence), claims).filter((claim) => !publishedIds.has(claim.id))
+        const published = new Map(ingestion === 'summary' ? [] : existing.filter((item) => !item.withdrawn)
+          .map((item) => [item.id, JSON.parse(item.payload) as KbAgentClaim]))
+        claims = mergeClaims(recheckClaims(pending, material.evidence), claims).flatMap((claim) => {
+          if (isScriptMaterial(claim.text)) return []
+          const prior = published.get(claim.id)
+          if (!prior) return [claim]
+          if (implementationRank(claim) <= implementationRank(prior)) return []
+          const id = digest([claim.id, 'implementation', claim.implementation!])
+          return published.has(id) ? [] : [{ ...claim, id }]
+        })
         progress?.({ stage: 'save' })
         checkCancelled()
-        const save = async () => {
-          checkCancelled()
-          if (mode === 'ai') await this.verifySource(ref, material.hash, material.documentHash)
+        const save = (
+          reviewClaims: KbAgentClaim[], done: boolean, outcome: Outcome | null, autoComplete = false
+        ) => {
           checkCancelled()
           this.requireCurrent(ref)
           this.transaction(() => {
             this.db.prepare(
-              'INSERT INTO versions(session_key, hash, mode, review, fingerprints, restricted, ingestion, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ' +
+              'INSERT INTO versions(session_key, hash, mode, review, fingerprints, restricted, ingestion, done, outcome, auto_complete) ' +
+              'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
               'ON CONFLICT(session_key, hash, mode) DO UPDATE SET review = excluded.review, ' +
               'fingerprints = excluded.fingerprints, restricted = excluded.restricted, ingestion = excluded.ingestion, ' +
-              'done = excluded.done, auto_complete = 0'
-            ).run(ref.key, material.hash, mode, JSON.stringify({ claims, warnings, documentHash: material.documentHash }),
-              JSON.stringify(material.fingerprints), Number(material.restricted), ingestion, Number(ingestion === 'summary'))
+              'done = excluded.done, outcome = excluded.outcome, auto_complete = excluded.auto_complete'
+            ).run(ref.key, material.hash, mode, JSON.stringify({ claims: reviewClaims, warnings, documentHash: material.documentHash }),
+              JSON.stringify(material.fingerprints), Number(material.restricted), ingestion, Number(done), outcome, Number(autoComplete))
             this.setProcessed(ref, material, mode)
           })
           saved = true
         }
         if (ingestion === 'auto') {
           await this.serializePublications(async () => {
-            await save()
-            await this.autoPublish(ref, material, claims, checkCancelled)
+            checkCancelled()
+            await this.verifySource(ref, material.hash, material.documentHash)
+            if (!ref.reanalyze || current.processed_revision !== ref.revision || !current.processed_hash) {
+              save(claims, false, null)
+            }
+            const result = await this.autoPublish(ref, material, claims, checkCancelled)
+            save(result.claims, result.done, result.outcome, true)
           })
         } else {
-          await save()
+          if (mode === 'ai') await this.verifySource(ref, material.hash, material.documentHash)
+          save(claims, ingestion === 'summary', ingestion === 'summary' ? 'summary' : null)
         }
       } catch (error) {
         if (cancelled()) throw error
@@ -415,7 +451,7 @@ export class AgentSessionService {
       if (!claimIds.length) throw new Error('请选择需要发布的审核结论。')
       const ids = new Set(claimIds)
       const claims = preview(version).claims.filter((claim) => ids.has(claim.id))
-      if (claims.length !== ids.size || claims.some((claim) => claim.blockedReason || claim.kind === 'unverified')) {
+      if (claims.length !== ids.size || claims.some((claim) => claim.blockedReason || claim.kind === 'unverified' || isScriptMaterial(claim.text))) {
         throw new Error('所选结论包含未通过证据检查的审核项。')
       }
       const published = this.publications(ref.key)
@@ -432,12 +468,16 @@ export class AgentSessionService {
         const prior = rowsById.get(claim.id)
         if (prior && !prior.withdrawn) continue
         this.requireCurrent(ref)
-        const replaces = published.filter((item) =>
-          item.current && isReplacement(JSON.parse(item.payload) as KbAgentClaim, claim))
+        const replaces = published.filter((item) => {
+          if (!item.current) return false
+          const latest = JSON.parse(item.payload) as KbAgentClaim
+          return isReplacement(latest, claim) ||
+            (equalKnowledge(latest, claim) && implementationRank(claim) > implementationRank(latest))
+        })
         await this.writeClaim(row, claim, privacy, replaces, projectKey, Boolean(prior?.withdrawn))
       }
       await this.verifySource(ref, expectedHash, documentHash)
-      this.db.prepare('UPDATE versions SET done = 1 WHERE session_key = ? AND hash = ? AND mode = ?')
+      this.db.prepare("UPDATE versions SET done = 1, outcome = 'published' WHERE session_key = ? AND hash = ? AND mode = ?")
         .run(ref.key, expectedHash, version.mode)
     }))
   }
@@ -468,7 +508,7 @@ export class AgentSessionService {
           'UPDATE publications SET current = 0, suspended = 1, withdrawn = 1 WHERE session_key = ? AND id = ?'
         )
         for (const entry of entries) withdraw.run(ref.key, entry.id)
-        this.db.prepare("UPDATE versions SET review = ?, done = 0, ingestion = 'manual', auto_complete = 0 WHERE session_key = ? AND hash = ? AND mode = ?")
+        this.db.prepare("UPDATE versions SET review = ?, done = 0, outcome = NULL, ingestion = 'manual', auto_complete = 0 WHERE session_key = ? AND hash = ? AND mode = ?")
           .run(JSON.stringify(review), ref.key, row.processed_hash!, version.mode)
       })
     }))
@@ -531,6 +571,8 @@ export class AgentSessionService {
         ...base, state: row.done ? 'done' : 'review',
         autoPublishedCount: row.auto_count || undefined,
         summaryOnly: row.ingestion === 'summary' || undefined,
+        outcome: row.done ? (row.ingestion === 'summary' ? 'summary'
+          : publishedCount ? 'published' : row.outcome === 'published' ? 'summary' : row.outcome ?? 'empty') : undefined,
         reason: suspended ? SUSPENSION_WARNING : undefined
       }
     }
@@ -573,7 +615,9 @@ export class AgentSessionService {
       .all(key) as unknown as PublishedRow[]
   }
 
-  private async autoPublish(ref: KbAgentRef, material: AgentMaterial, claims: KbAgentClaim[], checkCancelled: () => void): Promise<void> {
+  private async autoPublish(
+    ref: KbAgentRef, material: AgentMaterial, claims: KbAgentClaim[], checkCancelled: () => void
+  ): Promise<{ claims: KbAgentClaim[]; done: boolean; outcome: Outcome | null }> {
     checkCancelled()
     const row = this.requireCurrent(ref)
     const projectKey = this.projectKey(ref.key)
@@ -581,45 +625,43 @@ export class AgentSessionService {
       'SELECT payload FROM publications WHERE current = 1 AND suspended = 0 AND (project_key = ? OR session_key = ?)'
     ).all(projectKey, ref.key).map((item) => JSON.parse(String(item.payload)) as KbAgentClaim)
     const restored = new Set(this.publications(ref.key).filter((item) => item.withdrawn).map((item) => item.id))
-    const seen = new Set(active.map((claim) => claim.kind + ':' + claimText(claim.text)))
     const duplicates = new Set<string>()
     const pending = new Set<string>()
     const conflicts = new Set<string>()
-    for (const claim of claims) {
+    let written = false
+    for (const claim of [...claims].sort((left, right) => implementationRank(right) - implementationRank(left))) {
       checkCancelled()
       this.requireCurrent(ref)
-      const normalized = claim.kind + ':' + claimText(claim.text)
-      if (seen.has(normalized)) {
+      if (claim.kind === 'unverified' || claim.blockedReason) continue
+      const matches = active.filter((previous) => equalKnowledge(previous, claim))
+      if (matches.some((previous) => implementationRank(previous) >= implementationRank(claim))) {
         duplicates.add(claim.id)
         continue
       }
       const conflict = claim.kind === 'decision' && [...active, ...claims].some((candidate) =>
         candidate.kind === 'decision' && !candidate.blockedReason && decisionsConflict(candidate.text, claim.text))
       if (conflict) conflicts.add(claim.id)
-      // Keep proposals and unverified material as read-only context by default.
-      // Only actionable exceptions should create a manual review task.
-      if (claim.kind === 'proposal' || claim.kind === 'unverified' || claim.blockedReason) continue
       const numbers = (text: string) => text.normalize('NFKC').match(/\d+(?:\.\d+)?%?/g) ?? []
       const observed = new Set(claim.evidence.flatMap(e => numbers(e.text)))
       const unsupported = numbers(claim.text).some(n => !observed.has(n))
-      if (!claim.modelReviewed || conflict || unsupported || !['decision', 'experience'].includes(claim.kind) ||
+      if (!claim.modelReviewed || conflict || unsupported || matches.length || !['decision', 'experience', 'proposal'].includes(claim.kind) ||
           !this.deps.suspend || restored.has(claim.id)) {
         if (unsupported) claim.reviewNotes = [...(claim.reviewNotes ?? []), '摘要中有数值未在原始证据中出现，需人工核对。']
+        if (matches.length) claim.reviewNotes = [...(claim.reviewNotes ?? []), '已有相同方案。请先核对实施状态与适用范围，再确认更新。']
         pending.add(claim.id)
         continue
       }
       await this.writeClaim(row, claim, 'private', [], projectKey, false, material.hash)
-      seen.add(normalized)
+      written = true
+      active.push(claim)
     }
     await this.verifySource(ref, material.hash, material.documentHash)
     checkCancelled()
-    const version = this.currentVersion(ref, this.requireCurrent(ref))
-    const review = JSON.parse(version.review) as ReturnType<typeof preview>
-    review.claims = claims.filter((claim) => !duplicates.has(claim.id)).map((claim) => conflicts.has(claim.id)
+    const reviewed = claims.filter((claim) => !duplicates.has(claim.id)).map((claim) => conflicts.has(claim.id)
       ? { ...claim, reviewNotes: [...(claim.reviewNotes ?? []), '检测到可能冲突的决策，请核对适用范围后人工选择。'] }
       : claim)
-    this.db.prepare("UPDATE versions SET review = ?, done = ?, auto_complete = 1 WHERE session_key = ? AND hash = ? AND mode = 'ai'")
-      .run(JSON.stringify(review), Number(!pending.size), ref.key, material.hash)
+    const outcome: Outcome | null = pending.size ? null : written ? 'published' : duplicates.size ? 'skipped' : 'empty'
+    return { claims: reviewed, done: pending.size === 0, outcome }
   }
 
   private async writeClaim(

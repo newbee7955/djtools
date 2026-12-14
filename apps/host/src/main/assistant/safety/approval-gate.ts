@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import type {
   ApprovalAuditRecord,
   ApprovalDecisionInput,
+  CommandAnalysisResult,
   CommandRiskLevel,
   PendingApprovalRequest,
   PreApprovalRule,
   RiskClass,
-  RunRecord
+  RunRecord,
+  SessionWorkspaceAccessMode
 } from '../../../shared/assistant.ts'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
+import { assertPathInsideAuthorizedDirs } from './authorized-dirs.ts'
 import { analyzeCommand, type PowerShellAstParserFn } from './command-guard.ts'
-import { analyzePythonScript, type PythonAstAnalyzerFn } from './python-guard.ts'
+import { analyzePythonScript, type PythonAnalysisResult, type PythonAstAnalyzerFn } from './python-guard.ts'
 
 export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000
 export const FULL_AUTO_MAX_STEPS = 20
@@ -29,6 +33,8 @@ export interface ApprovalGateContext {
   sessionTrustedWriteTools?: Set<string>
   preApproved?: readonly PreApprovalRule[]
   authorizedDirs?: readonly string[]
+  workspaceDir?: string
+  workspaceAccessMode?: SessionWorkspaceAccessMode
   defaultCwd: string
   fullAutoCommandsUsed: number
   signal: AbortSignal
@@ -91,7 +97,8 @@ function formatSafeUrlHost(rawUrl: string): string {
   }
 }
 
-function summarizeWriteArgs(toolName: string, args: Record<string, unknown>): string {
+function summarizeWriteArgs(toolName: string, args: Record<string, unknown>, workspaceDir?: string): string {
+  const defaultSaveDirLabel = workspaceDir?.trim() ? workspaceDir.trim() : '（豆角默认下载目录）'
   if (toolName === 'fs_write') {
     const lines = [
       `操作：${String(args.action ?? '')}`,
@@ -127,7 +134,7 @@ function summarizeWriteArgs(toolName: string, args: Record<string, unknown>): st
     return lines.join('\n')
   }
   if (toolName === 'net_download') {
-    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir : '（豆角默认下载目录）'
+    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir : defaultSaveDirLabel
     const items = Array.isArray(args.items)
       ? args.items
           .map((i) => (i && typeof i === 'object' ? String((i as { url?: unknown }).url ?? '') : ''))
@@ -143,7 +150,7 @@ function summarizeWriteArgs(toolName: string, args: Record<string, unknown>): st
     return lines.join('\n')
   }
   if (toolName === 'video_download') {
-    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir : '（豆角默认下载目录）'
+    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir : defaultSaveDirLabel
     return [
       `视频链接：${String(args.url ?? '')}`,
       `画质偏好：${String(args.quality ?? 'best')}`,
@@ -155,6 +162,186 @@ function summarizeWriteArgs(toolName: string, args: Record<string, unknown>): st
   if (typeof args.rootDir === 'string') return `${toolName} -> ${args.rootDir}`
   if (typeof args.text === 'string') return `${toolName} (${args.text.length} 字符)`
   return toolName
+}
+
+const SHELL_UNSAFE_FULL_ACCESS_REASON_RE =
+  /注册表|系统服务|防火墙|账号|计划任务|Invoke-Expression|-EncodedCommand|scriptblock|动态命令调用|网络下载与脚本执行/i
+
+const PYTHON_HIGH_SYSTEM_IMPORTS = new Set([
+  'subprocess',
+  'ctypes',
+  'winreg',
+  'msvcrt',
+  'socket',
+  'pty',
+  'webbrowser'
+])
+
+const PYTHON_HIGH_SYSTEM_CALLS = new Set([
+  'eval',
+  'exec',
+  'compile',
+  '__import__',
+  'builtins.eval',
+  'builtins.exec',
+  'builtins.__import__',
+  'importlib.import_module',
+  'os.system',
+  'os.popen',
+  'os.startfile',
+  'os.spawnl',
+  'os.spawnv',
+  'os.execl',
+  'os.execv'
+])
+
+const PROTECTED_ENV_OR_REG_RE =
+  /%windir%|%systemdrive%|%userprofile%|\$env:(?:windir|systemroot|systemdrive|userprofile)|\b(?:hklm|hkcu|hkey_local_machine|registry):/i
+
+async function areAllPathsInsideWorkspace(
+  paths: string[],
+  workspaceDir: string,
+  protectedPaths?: ProtectedPathOptions
+): Promise<boolean> {
+  if (paths.length === 0) return false
+  for (const rawPath of paths) {
+    const trimmed = rawPath.trim()
+    if (!trimmed) return false
+    try {
+      await assertPathInsideAuthorizedDirs(trimmed, [workspaceDir], protectedPaths)
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+async function hasPathOutsideWorkspaceInText(
+  text: string,
+  cwd: string,
+  workspaceDir: string,
+  protectedPaths?: ProtectedPathOptions
+): Promise<boolean> {
+  if (PROTECTED_ENV_OR_REG_RE.test(text)) return true
+
+  const candidates: string[] = []
+  const unquotedRemainder = text.replace(/"([^"\r\n]+)"|'([^'\r\n]+)'/g, (_full, dq?: string, sq?: string) => {
+    let seg = (dq ?? sq ?? '').trim()
+    if (!seg) return ' '
+    if (/^[a-zA-Z]:\\\\/.test(seg)) {
+      seg = seg.replace(/\\\\/g, '\\')
+    }
+    if (/^[a-zA-Z]:[\\/]/.test(seg) || /^\\\\[^\\]+\\/.test(seg)) {
+      candidates.push(seg)
+    } else if (/^\.\.(?:[\\/]|$)/.test(seg)) {
+      candidates.push(path.win32.resolve(cwd, seg))
+    }
+    return ' '
+  })
+
+  const driveRe = /(?:^|[\s"'`(=,;])([a-zA-Z]:[\\/][^\s"'`<>|;,)]*)/g
+  let m: RegExpExecArray | null
+  while ((m = driveRe.exec(unquotedRemainder)) !== null) {
+    if (m[1]) candidates.push(m[1])
+  }
+
+  const uncRe = /(?:^|[\s"'`(=,;])(\\\\[^\\\s"'`<>|;,)]+\\[^\s"'`<>|;,)]*)/g
+  while ((m = uncRe.exec(unquotedRemainder)) !== null) {
+    if (m[1]) candidates.push(m[1])
+  }
+
+  const parentRelRe = /(?:^|[\s"'`(=,;])(\.\.(?:[\\/][^\s"'`<>|;,)]*)?)/g
+  while ((m = parentRelRe.exec(unquotedRemainder)) !== null) {
+    if (m[1]) candidates.push(path.win32.resolve(cwd, m[1]))
+  }
+
+  for (const candidate of candidates) {
+    try {
+      await assertPathInsideAuthorizedDirs(candidate, [workspaceDir], protectedPaths)
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
+async function isShellAutoApprovableInWorkspace(
+  command: string,
+  cwd: string,
+  analysis: CommandAnalysisResult,
+  workspaceDir: string,
+  protectedPaths?: ProtectedPathOptions
+): Promise<boolean> {
+  if (analysis.riskLevel === 'blocked' || analysis.parseErrors.length > 0) return false
+  if (!(await areAllPathsInsideWorkspace([cwd], workspaceDir, protectedPaths))) return false
+  if (analysis.reasons.some((r) => SHELL_UNSAFE_FULL_ACCESS_REASON_RE.test(r))) return false
+  if (await hasPathOutsideWorkspaceInText(command, cwd, workspaceDir, protectedPaths)) return false
+  return true
+}
+
+async function isPythonAutoApprovableInWorkspace(
+  code: string,
+  cwd: string,
+  analysis: PythonAnalysisResult,
+  workspaceDir: string,
+  protectedPaths?: ProtectedPathOptions
+): Promise<boolean> {
+  if (analysis.riskLevel === 'blocked' || analysis.parseErrors.length > 0) return false
+  if (!(await areAllPathsInsideWorkspace([cwd], workspaceDir, protectedPaths))) return false
+  if (analysis.imports.some((imp) => PYTHON_HIGH_SYSTEM_IMPORTS.has(imp.split('.')[0].toLowerCase()))) {
+    return false
+  }
+  if (
+    analysis.calls.some((c) => {
+      const lc = c.toLowerCase()
+      return PYTHON_HIGH_SYSTEM_CALLS.has(lc) || lc.startsWith('subprocess.')
+    })
+  ) {
+    return false
+  }
+  if (analysis.reasons.some((r) => r.includes('内网/本机回环'))) return false
+  if (await hasPathOutsideWorkspaceInText(code, cwd, workspaceDir, protectedPaths)) return false
+  return true
+}
+
+async function isWriteToolScopedToWorkspace(
+  toolName: string,
+  args: Record<string, unknown>,
+  workspaceDir: string,
+  protectedPaths?: ProtectedPathOptions
+): Promise<boolean> {
+  let targetPaths: string[] | null = null
+
+  if (toolName === 'fs_write') {
+    targetPaths = [String(args.path ?? '')]
+  } else if (toolName === 'fs_manage') {
+    const action = String(args.action ?? '')
+    targetPaths =
+      action === 'trash'
+        ? [String(args.sourcePath ?? '')]
+        : [String(args.sourcePath ?? ''), String(args.destPath ?? '')]
+  } else if (toolName === 'archive_write') {
+    const action = String(args.action ?? '')
+    targetPaths =
+      action === 'pack'
+        ? [...(Array.isArray(args.sourcePaths) ? args.sourcePaths.map(String) : []), String(args.outputPath ?? '')]
+        : [String(args.archivePath ?? ''), String(args.destDir ?? '')]
+  } else if (toolName === 'office_excel_transform') {
+    targetPaths = [
+      ...(Array.isArray(args.inputPaths) ? args.inputPaths.map(String) : []),
+      String(args.outputPath ?? '')
+    ]
+  } else if (toolName === 'office_write_xlsx') {
+    targetPaths = [String(args.outputPath ?? '')]
+  } else if (toolName === 'office_apply_organize') {
+    targetPaths = [String(args.rootDir ?? '')]
+  } else if (toolName === 'net_download' || toolName === 'video_download') {
+    const saveDir = typeof args.saveDir === 'string' && args.saveDir.trim() ? args.saveDir.trim() : workspaceDir
+    targetPaths = [saveDir]
+  }
+
+  if (!targetPaths) return false
+  return await areAllPathsInsideWorkspace(targetPaths, workspaceDir, protectedPaths)
 }
 
 export class ApprovalGate {
@@ -171,6 +358,9 @@ export class ApprovalGate {
     let riskLevel: CommandRiskLevel = 'normal'
     let reasons: string[] = []
     let editableCommand: PendingApprovalRequest['editableCommand'] | undefined
+    let shellAnalysis: CommandAnalysisResult | undefined
+    let pythonAnalysis: PythonAnalysisResult | undefined
+    let resolvedShellCwd = ctx.defaultCwd
 
     if (ctx.riskClass === 'read') {
       return { approved: true, effectiveArgs, riskLevel }
@@ -183,11 +373,13 @@ export class ApprovalGate {
         typeof effectiveArgs.cwd === 'string' && effectiveArgs.cwd.trim()
           ? effectiveArgs.cwd.trim()
           : ctx.defaultCwd
+      resolvedShellCwd = cwd
 
       const analysis = await analyzeCommand(shell, rawCommand, {
         astParser: ctx.astParser,
         protectedPaths: ctx.protectedPaths
       })
+      shellAnalysis = analysis
       riskLevel = analysis.riskLevel
       reasons = analysis.reasons
       editableCommand = { shell, command: rawCommand, cwd }
@@ -206,11 +398,13 @@ export class ApprovalGate {
         typeof effectiveArgs.cwd === 'string' && effectiveArgs.cwd.trim()
           ? effectiveArgs.cwd.trim()
           : ctx.defaultCwd
+      resolvedShellCwd = cwd
 
       const analysis = await analyzePythonScript(code, {
         protectedPaths: ctx.protectedPaths,
         pythonAstAnalyzer: ctx.pythonAstAnalyzer
       })
+      pythonAnalysis = analysis
       riskLevel = analysis.riskLevel
       reasons = analysis.reasons
       editableCommand = { shell: 'python', command: code, cwd }
@@ -228,8 +422,47 @@ export class ApprovalGate {
       reasons = ['将目标移入系统回收站，请仔细确认路径是否正确']
     }
 
-    // 检查模式放行条件（高危操作永不自动放行）
+    // 检查模式放行条件（高危操作永不自动放行；开启工作目录完全访问时仅自动放行工作目录范围内的非高系统风险操作）
     if (ctx.run.mode === 'interactive') {
+      if (ctx.workspaceDir && ctx.workspaceAccessMode === 'full-access') {
+        if (
+          ctx.toolName === 'shell_exec' &&
+          shellAnalysis &&
+          (await isShellAutoApprovableInWorkspace(
+            String(effectiveArgs.command ?? ''),
+            resolvedShellCwd,
+            shellAnalysis,
+            ctx.workspaceDir,
+            ctx.protectedPaths
+          ))
+        ) {
+          return { approved: true, effectiveArgs, riskLevel }
+        }
+        if (
+          ctx.toolName === 'python_run' &&
+          pythonAnalysis &&
+          (await isPythonAutoApprovableInWorkspace(
+            String(effectiveArgs.code ?? ''),
+            resolvedShellCwd,
+            pythonAnalysis,
+            ctx.workspaceDir,
+            ctx.protectedPaths
+          ))
+        ) {
+          return { approved: true, effectiveArgs, riskLevel }
+        }
+        if (
+          ctx.riskClass === 'write' &&
+          (await isWriteToolScopedToWorkspace(
+            ctx.toolName,
+            effectiveArgs,
+            ctx.workspaceDir,
+            ctx.protectedPaths
+          ))
+        ) {
+          return { approved: true, effectiveArgs, riskLevel }
+        }
+      }
       if (ctx.riskClass === 'write' && riskLevel === 'normal' && ctx.sessionTrustedWriteTools?.has(ctx.toolName)) {
         return { approved: true, effectiveArgs, riskLevel }
       }
@@ -280,7 +513,7 @@ export class ApprovalGate {
             ? `${editableCommand?.shell ?? 'powershell'}: ${editableCommand?.command ?? ''}`
             : ctx.toolName === 'python_run'
               ? `Python (${String(effectiveArgs.purpose ?? '脚本执行')}):\n${editableCommand?.command ?? ''}`
-              : summarizeWriteArgs(ctx.toolName, effectiveArgs),
+              : summarizeWriteArgs(ctx.toolName, effectiveArgs, ctx.workspaceDir),
         args: effectiveArgs,
         editableCommand,
         reasons,

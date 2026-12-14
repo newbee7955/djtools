@@ -3,7 +3,7 @@ import { createWriteStream } from 'node:fs'
 import { lstat, mkdir, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type { ProtectedPathOptions } from '../../services/disk-cleaner/path-guard.ts'
-import { assertPathInsideAuthorizedDirs } from '../safety/authorized-dirs.ts'
+import { assertPathInsideAuthorizedDirs, mergeAuthorizedDirs } from '../safety/authorized-dirs.ts'
 import {
   assertSafePublicUrl,
   isBlockedDownloadFilename,
@@ -188,23 +188,18 @@ export async function resolveDownloadSaveDir(
     getAuthorizedDirs: () => readonly string[]
     getDefaultDownloadDir: () => string
     protectedPaths?: ProtectedPathOptions
-  }
+  },
+  workspaceDir?: string
 ): Promise<string> {
   const defaultDir = path.resolve(deps.getDefaultDownloadDir())
+  const allowedDirs = [...mergeAuthorizedDirs(deps.getAuthorizedDirs(), workspaceDir), defaultDir]
+  const fallbackDir = workspaceDir?.trim() ? path.resolve(workspaceDir.trim()) : defaultDir
   if (!rawSaveDir || !rawSaveDir.trim()) {
-    await mkdir(defaultDir, { recursive: true })
-    const auth = await assertPathInsideAuthorizedDirs(
-      defaultDir,
-      [...deps.getAuthorizedDirs(), defaultDir],
-      deps.protectedPaths
-    )
+    await mkdir(fallbackDir, { recursive: true })
+    const auth = await assertPathInsideAuthorizedDirs(fallbackDir, allowedDirs, deps.protectedPaths)
     return auth.canonical
   }
-  const auth = await assertPathInsideAuthorizedDirs(
-    rawSaveDir.trim(),
-    [...deps.getAuthorizedDirs(), defaultDir],
-    deps.protectedPaths
-  )
+  const auth = await assertPathInsideAuthorizedDirs(rawSaveDir.trim(), allowedDirs, deps.protectedPaths)
   await mkdir(auth.canonical, { recursive: true })
   return auth.canonical
 }
@@ -399,7 +394,8 @@ export function createNetTools(deps: NetToolsDeps): AssistantToolDefinition[] {
 
       const saveDir = await resolveDownloadSaveDir(
         typeof args.saveDir === 'string' ? args.saveDir : undefined,
-        deps
+        deps,
+        context.workspaceDir
       )
       const overwrite = Boolean(args.overwrite)
       const maxFileMb = Math.min(typeof args.maxFileMb === 'number' ? args.maxFileMb : 100, 500)

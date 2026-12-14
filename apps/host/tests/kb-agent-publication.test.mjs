@@ -19,6 +19,19 @@ test('proposal persists as a design, without claiming implementation', async t =
   assert.match(md,/设计方案/)
   assert.match(md,/实施状态未核实/)
   assert.equal(writer.normalizeParsedFrontMatter(writer.parseEntryMarkdown(md).frontMatter).source.agent.claimKind,'proposal')
+  assert.equal(writer.normalizeParsedFrontMatter(writer.parseEntryMarkdown(md).frontMatter).source.agent.implementation,'unknown')
+})
+
+test('proposal publication preserves implementation status and rejects scripts', async t => {
+  const root = await mkdtemp(join(tmpdir(),'dj-agent-implementation-'))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const {publishAgentClaim} = await import('../src/main/kb/agents/publication.ts')
+  const proposal = {...claim,kind:'proposal',implementation:'planned',modelReviewed:true,autoPublished:true}
+  const path = await publishAgentClaim(root,task,proposal,'private',[])
+  const md = await readFile(join(root,path),'utf8')
+  assert.match(md,/计划实施/)
+  assert.equal(writer.normalizeParsedFrontMatter(writer.parseEntryMarkdown(md).frontMatter).source.agent.implementation,'planned')
+  await assert.rejects(publishAgentClaim(root,task,{...proposal,id:'q'.repeat(64),text:'SELECT id FROM customers WHERE enabled = 1;'},'private',[]),/脚本|SQL/)
 })
 const task = {key:'a'.repeat(64),revision:1,kind:'zcode',title:'分页',state:'review',startedAt:at,updatedAt:at}
 const claim = {id:'b'.repeat(64),kind:'decision',text:'分页上限为 200',at,evidence:[{id:'e-123',role:'user',at,text:'private raw history'}]}

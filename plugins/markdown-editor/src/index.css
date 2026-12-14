@@ -10,9 +10,8 @@ body {
 
 /* 实心主题高亮按钮 (新建文档、保存、模态框提交)：强制纯白文字与优雅渐变 */
 button.bg-indigo-600,
-button[class*="bg-indigo-600"],
-button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]),
-.bg-indigo-600:not([class*="/"]) {
+button.bg-indigo-500,
+.bg-indigo-600 {
   background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%) !important;
   color: #ffffff !important;
   border: 1px solid rgba(79, 70, 229, 0.4) !important;
@@ -20,18 +19,16 @@ button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]),
 }
 
 button.bg-indigo-600:hover,
-button[class*="bg-indigo-600"]:hover,
-button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]):hover,
-.bg-indigo-600:not([class*="/"]):hover {
-  background: linear-gradient(135deg, #818cf8 0%, #6366f1 100%) !important;
-  box-shadow: 0 2px 6px 0 rgba(99, 102, 241, 0.4) !important;
+button.bg-indigo-500:hover,
+.bg-indigo-600:hover {
+  background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%) !important;
+  box-shadow: 0 2px 6px 0 rgba(79, 70, 229, 0.4) !important;
 }
 
 /* 强制所有实心靛蓝按钮内部所有子元素、文本保持纯白 */
 button.bg-indigo-600 *,
-button[class*="bg-indigo-600"] *,
-button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]) *,
-.bg-indigo-600:not([class*="/"]) * {
+button.bg-indigo-500 *,
+.bg-indigo-600 * {
   color: #ffffff !important;
 }
 
@@ -75,13 +72,13 @@ button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]) *,
 }
 
 [data-theme="light"] button.bg-indigo-600,
-[data-theme="light"] button[class*="bg-indigo-600"] {
+[data-theme="light"] button.bg-indigo-500 {
   background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%) !important;
   color: #ffffff !important;
 }
 
 [data-theme="light"] button.bg-indigo-600 *,
-[data-theme="light"] button[class*="bg-indigo-600"] * {
+[data-theme="light"] button.bg-indigo-500 * {
   color: #ffffff !important;
 }
 
@@ -176,15 +173,15 @@ button[class*="bg-indigo-500"]:not([class*="/"]):not([class*="bg-indigo-50"]) *,
 }
 /* 各种强调色标签 */
 [data-theme="light"] .text-emerald-400,
-[data-theme="light"] .text-emerald-500 { color: #10b981 !important; }
-[data-theme="light"] .text-emerald-300 { color: #34d399 !important; }
-[data-theme="light"] .text-indigo-400  { color: #6366f1 !important; }
-[data-theme="light"] .text-indigo-300  { color: #818cf8 !important; }
-[data-theme="light"] .text-indigo-200  { color: #a5b4fc !important; }
-[data-theme="light"] .text-rose-400    { color: #f43f5e !important; }
-[data-theme="light"] .text-red-400     { color: #ef4444 !important; }
-[data-theme="light"] .text-red-300     { color: #fca5a5 !important; }
-[data-theme="light"] .text-amber-400   { color: #f59e0b !important; }
+[data-theme="light"] .text-emerald-500,
+[data-theme="light"] .text-emerald-300 { color: #047857 !important; }
+[data-theme="light"] .text-indigo-400,
+[data-theme="light"] .text-indigo-300,
+[data-theme="light"] .text-indigo-200  { color: #4338ca !important; }
+[data-theme="light"] .text-rose-400    { color: #be123c !important; }
+[data-theme="light"] .text-red-400,
+[data-theme="light"] .text-red-300     { color: #dc2626 !important; }
+[data-theme="light"] .text-amber-400   { color: #b45309 !important; }
 
 /* ==========================================================================
    Vditor 编辑即预览（Typora 风格）深度主题融合

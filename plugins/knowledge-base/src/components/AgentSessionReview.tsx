@@ -3,7 +3,8 @@ import type { KbAgentIngestion, KbAgentReview, KbAgentTask, KbPrivacy } from '@d
 import { AGENT_KIND_LABELS, canPublishAgentClaim, type AgentReviewDraft } from '../utils/agent-sessions'
 import { formatDateTime } from '../utils/format'
 
-const CLAIM_LABELS = { decision: '用户决策', fact: '观察事实', proposal: '设计方案（实施状态未核实）', experience: '经验', unverified: '待核实' }
+const CLAIM_LABELS = { decision: '用户决策', fact: '观察事实', proposal: '设计方案', experience: '经验', unverified: '待核实' }
+const IMPLEMENTATION_LABELS = { implemented: '已实施', planned: '计划实施', unknown: '实施未核实' }
 const EVIDENCE_LABELS = { user: '用户', assistant: '助手', tool: '工具结果', document: '设计文档（修改时间）' }
 
 export function AgentSessionReview({ draft, readOnly, disabled, onApprove, onDiscard }: {
@@ -33,6 +34,9 @@ export function AgentSessionReview({ draft, readOnly, disabled, onApprove, onDis
           <div className="kb-agent-claim kb-agent-flow" key={claim.id}>
             <div className="kb-agent-actions">
               <span className={`kb-badge ${eligible ? 'kb-badge-info' : 'kb-badge-warn'}`}>{CLAIM_LABELS[claim.kind]}</span>
+              {claim.kind === 'proposal' && <span className="kb-badge kb-badge-muted">
+                {IMPLEMENTATION_LABELS[claim.implementation ?? 'unknown']}
+              </span>}
               {claim.autoPublished && <span className="kb-badge kb-badge-ok">已自动私密入库</span>}
               {claim.modelReviewed && <span className="kb-agent-meta">已由模型复核</span>}
               {at && <span className="kb-agent-meta">{at}</span>}
@@ -134,7 +138,7 @@ export function AgentSessionConfirmation({ details, modelCurrent, onClose, onCon
           <>
             <p className="kb-card-desc">模型 {details.model}</p>
             <p className="kb-card-desc">
-              本机先过滤思考过程、工具调用及其结果、日志和堆栈。仅发送脱敏后的精选片段，每个会话最多 12 条，共 2,400 字符。
+              本机先过滤思考过程、工具调用及其结果、日志、堆栈、SQL 和脚本。仅发送脱敏后的精选片段，每个会话最多 12 条，共 2,400 字符。
             </p>
             <p className="kb-card-desc">
               模型按主题合并候选，再对照相关片段复核。提炼、合并和复核分别调用模型，另选的文档会单独计入输入量。
@@ -149,10 +153,10 @@ export function AgentSessionConfirmation({ details, modelCurrent, onClose, onCon
               </select>
             </label>
             <p className="kb-card-desc">{
-              ingestion === 'auto' ? '复核通过的决策和经验自动私密入库。冲突项转人工审核，设计方案和证据不足的内容仅供查看。'
+              ingestion === 'auto' ? '复核通过的决策、经验和设计方案自动私密入库。冲突项转人工审核，证据不足的内容仅供查看。'
                 : ingestion === 'manual' ? '生成摘要和候选，等你逐条勾选后入库。' : '摘要保留在会话里，可在已完成清单查看。'
             }</p>
-            {details.tasks.some(task => task.state === 'review') && <p className="kb-card-desc">
+            {details.tasks.some(task => task.state === 'review' || task.state === 'done') && <p className="kb-card-desc">
               重新分析成功后会替换旧候选。
             </p>}
             {documentTask?.projectPath && !documentTask.projectPaths?.length && documentTask.kind !== 'chatgpt' &&

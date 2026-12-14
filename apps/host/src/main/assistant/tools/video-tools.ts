@@ -177,7 +177,8 @@ export function createVideoTools(deps: VideoToolsDeps): AssistantToolDefinition[
 
       const targetDir = await resolveDownloadSaveDir(
         typeof args.saveDir === 'string' ? args.saveDir : undefined,
-        deps
+        deps,
+        context.workspaceDir
       )
       const defaultDir = path.resolve(deps.getDefaultDownloadDir())
       const platform = detectVideoPlatform(rawUrl)

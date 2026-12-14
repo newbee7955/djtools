@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { getSDK } from '@doujiao/plugin-sdk'
 import type {
   AssistantApprovalDecisionInput,
+  AssistantCreateSessionInput,
   AssistantEvent,
   AssistantRunRecord,
   AssistantRunSummary,
@@ -11,7 +12,8 @@ import type {
   AssistantSessionRecord,
   AssistantSessionSummary,
   AssistantStatus,
-  AssistantToolCallLogEntry
+  AssistantToolCallLogEntry,
+  AssistantUpdateSessionInput
 } from '@doujiao/plugin-sdk'
 import { ApprovalCard } from './components/ApprovalCard'
 import { AuditAndPermissionsView } from './components/AuditAndPermissionsView'
@@ -54,6 +56,7 @@ export default function App() {
   const [liveShellOutput, setLiveShellOutput] = useState('')
   const [bannerError, setBannerError] = useState<string | null>(null)
   const [minimizedApprovalId, setMinimizedApprovalId] = useState<string | null>(null)
+  const [runningScheduleRunByTask, setRunningScheduleRunByTask] = useState<Record<string, string>>({})
   const [scheduleDraft, setScheduleDraft] = useState<{
     scenario: AssistantScenarioDescriptor
     params: Record<string, unknown>
@@ -127,9 +130,28 @@ export default function App() {
         return
       }
       if (ev.type === 'run-status') {
+        if (ev.run.source === 'schedule' && ev.run.taskId) {
+          const taskId = ev.run.taskId
+          setRunningScheduleRunByTask((prev) => {
+            if (ev.status === 'running' || ev.status === 'awaiting_approval') {
+              return prev[taskId] === ev.run.id ? prev : { ...prev, [taskId]: ev.run.id }
+            }
+            if (!(taskId in prev)) return prev
+            const next = { ...prev }
+            delete next[taskId]
+            return next
+          })
+          if (ev.status === 'running') {
+            setLiveText('')
+            setActiveRun(ev.run)
+          }
+        }
         setActiveRun((cur) => (cur?.id === ev.runId || !cur ? ev.run : cur))
         setInspectedRun((cur) => (cur?.id === ev.runId ? ev.run : cur))
-        if (ev.status === 'completed' || ev.status === 'failed' || ev.status === 'canceled') {
+        if (ev.status === 'running') {
+          void assistant.listRuns({ limit: 100 }).then(setRuns).catch(() => {})
+          void assistant.getStatus().then(setStatus).catch(() => {})
+        } else if (ev.status === 'completed' || ev.status === 'failed' || ev.status === 'canceled') {
           setLiveText('')
           setLiveReasoning('')
           void assistant.listRuns({ limit: 100 }).then(setRuns).catch(() => {})
@@ -171,10 +193,18 @@ export default function App() {
           const steps = cur.steps.map((s) => (s.id === ev.step.id ? ev.step : s))
           return { ...cur, steps }
         })
+        setInspectedRun((cur) => {
+          if (!cur || cur.id !== ev.runId) return cur
+          const steps = cur.steps.map((s) => (s.id === ev.step.id ? ev.step : s))
+          return { ...cur, steps }
+        })
         return
       }
       if (ev.type === 'artifact-created') {
         setActiveRun((cur) =>
+          cur && cur.id === ev.runId ? { ...cur, artifacts: [...cur.artifacts, ev.artifact] } : cur
+        )
+        setInspectedRun((cur) =>
           cur && cur.id === ev.runId ? { ...cur, artifacts: [...cur.artifacts, ev.artifact] } : cur
         )
         return
@@ -329,9 +359,15 @@ export default function App() {
               const s = await assistant.getSession(id)
               setActiveSession(s)
             }}
-            onCreateSession={async () => {
-              const s = await assistant.createSession()
+            onCreateSession={async (input?: AssistantCreateSessionInput) => {
+              const s = await assistant.createSession(input)
               setActiveSession(s)
+              setSessions(await assistant.listSessions())
+            }}
+            onPickWorkspaceDir={async () => await assistant.pickWorkspaceDir()}
+            onUpdateSession={async (input: AssistantUpdateSessionInput) => {
+              const updated = await assistant.updateSession(input)
+              setActiveSession(updated)
               setSessions(await assistant.listSessions())
             }}
             onDeleteSession={async (id) => {
@@ -397,6 +433,7 @@ export default function App() {
             tasks={tasks}
             scenarios={scenarios}
             draftFromScenario={scheduleDraft}
+            runningRunIdByTask={runningScheduleRunByTask}
             onClearDraft={() => setScheduleDraft(null)}
             onSaveTask={async (input: AssistantSaveScheduledTaskInput) => {
               await assistant.saveTask(input)
@@ -414,7 +451,15 @@ export default function App() {
               const run = await assistant.runTaskNow(id)
               setActiveRun(run)
               setInspectedRun(run)
-              setRuns(await assistant.listRuns({ limit: 100 }))
+              const [runList, taskList, st] = await Promise.all([
+                assistant.listRuns({ limit: 100 }),
+                assistant.listTasks(),
+                assistant.getStatus()
+              ])
+              setRuns(runList)
+              setTasks(taskList)
+              setStatus(st)
+              return run
             }}
             onSetPaused={async (paused) => {
               await assistant.setSchedulerPaused(paused)
@@ -425,6 +470,14 @@ export default function App() {
               setStatus(await assistant.getStatus())
             }}
             onInspectRun={openRunById}
+            onOpenAudit={async (runId) => {
+              if (runId) {
+                await openRunById(runId)
+              } else {
+                setRuns(await assistant.listRuns({ limit: 100 }))
+                setTab('audit')
+              }
+            }}
           />
         )}
 
@@ -433,6 +486,11 @@ export default function App() {
             status={status}
             runs={runs}
             inspectedRun={inspectedRun}
+            activeRunId={activeRun?.id}
+            liveText={liveText}
+            onCancelRun={async (runId) => {
+              await assistant.cancelRun(runId)
+            }}
             onSelectRun={async (runId) => {
               const r = await assistant.getRun(runId)
               setInspectedRun(r)
