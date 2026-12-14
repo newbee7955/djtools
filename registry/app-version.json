@@ -4,14 +4,14 @@
   "platform": "win32",
   "arch": "x64",
   "fallbackUrls": [
-    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.6.9/djtools-Setup-1.6.9.exe"
+    "https://ghproxy.net/https://github.com/newbee7955/djtools/releases/download/v1.7.1/djtools-Setup-1.7.1.exe"
   ],
   "productName": "豆角工具箱",
-  "version": "1.6.9",
-  "releaseDate": "2026-12-13",
-  "changelog": "1. 新增官方内置插件「智能助手」（v1.0.1）：自研轻量 Agent 内核、受控 PowerShell/CMD 执行与 AST 安全校验、32 个办公与 Windows 排障工具、7 个预制办公场景、定时任务调度，支持亮/暗/赛博主题、可最小化审批弹窗与 Markdown/GFM 表格渲染。\n2. 知识库（v1.6.6）与 AI 会话导入：支持 AI 会话增量扫描、项目筛选与跨页批量解析，完善 Ollama 本地向量嵌入；将 AI 会话提炼超时放宽至 5 分钟并改用流式调用防静默超时，透传具体失败原因。\n3. AI 视频分析（v1.4.9）：新增思考过程折叠展示、报告生成后多轮追问与随时停止生成，优化抽帧与评分性能。",
-  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.6.9/djtools-Setup-1.6.9.exe",
-  "size": 208986550,
-  "sha256": "db6db5ca9ffeddf20d7a653abac0c7e67c82c1b9cc1c37e1c0a1510174bca5a4",
-  "signature": "Lha5mFsC+AXCjoptw8paOJ38TZrAiMl9xy2m8nRMGZN9vST2HGQrxjCHQD2YfZycqU4LptBvJe9CmA9JXCfgBQ=="
+  "version": "1.7.1",
+  "releaseDate": "2026-12-14",
+  "changelog": "1. 智能助手（v1.0.4）：精简核心工具集至 26 个核心工具并新增文件、网络、视频与受控 Python 执行能力；新建会话支持选择工作目录并在目录内开启「完全访问权限」（免手动授权）；优化左侧历史会话列表按工作目录分组/无目录平铺展示及删除二次确认；修复「运行记录与权限」执行详情纵向铺满并支持运行中实时输出与停止；定时任务「立即试跑」新增状态反馈条与一键直达结果入口。\n2. 知识库（v1.7.1）：升级 AI 会话脱敏提炼与自动入库流程，过滤 SQL 与脚本、支持已复核设计方案私密入库及跨页批量重处理，时间线与收录记录支持按 AI 会话、Confluence、Jira 来源统一筛选。\n3. AI 视频分析（v1.4.10）：分镜拼图支持鼠标点击查看大图与 1:1 原图（滚轮缩放、拖拽平移、多张切换与快捷键关闭）。\n4. 全插件浅色主题对比度修复：修正主程序浅色主题覆盖样式并同步升级剪贴板历史（v1.2.1）、Markdown 编辑器（v1.5.4）、轻便记事本（v1.4.4）等内置插件。",
+  "downloadUrl": "https://github.com/newbee7955/djtools/releases/download/v1.7.1/djtools-Setup-1.7.1.exe",
+  "size": 209033141,
+  "sha256": "9c0508d3be393952cd18546ab5dd8e4bb537fbcad2b6921e28f7c08d6f57e75b",
+  "signature": "/a7qwf4vWBq0Pu9g6ohldS61sw8RDXWccSWsnq2nL/1XWiSGRUUckxnZJSF8ARrfrUtNydfVeLgG7AKNkmdSAQ=="
 }
