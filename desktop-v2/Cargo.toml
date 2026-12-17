@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["apps/desktop", "crates/contract", "crates/catalog", "crates/supervisor", "crates/plugin-sdk", "apps/core", "tools/xtask","plugins/dev-toys","plugins/dev-toys/engine"]
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+ed25519-dalek = "2"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+tempfile = "3"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization",
+    "Win32_Security_Isolation", "Win32_System_Threading", "Win32_System_JobObjects",
+    "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Console",
+    "Win32_System_LibraryLoader", "Win32_System_DataExchange", "Win32_System_SystemServices",
+    "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls_Dialogs", "Win32_Graphics_Gdi", "Win32_System_WindowsProgramming","Win32_UI_Input_KeyboardAndMouse",
+] }
+dj-contract = { path = "crates/contract" }
+dj-supervisor = { path = "crates/supervisor" }
+dj-catalog = { path = "crates/catalog" }
+dj-plugin-sdk = { path = "crates/plugin-sdk" }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = 2
+debug = 0
+strip = "debuginfo"
+codegen-units = 16

@@ -117,8 +117,8 @@ fn describe([sec, min, hour, day, month, weekday]: [&str; 6]) -> String {
         ("*", "*", "*") => "每秒执行".to_string(),
         ("0", "*", "*") => "每分钟执行".to_string(),
         ("0", "0", "*") => "每小时整点执行".to_string(),
-        (s, "*", "*") if s.starts_with("*/") => format!("每隔 {} 秒执行", &s[2..]),
-        ("0", m, "*") if m.starts_with("*/") => format!("每隔 {} 分钟执行", &m[2..]),
+        (s, "*", "*") if s.starts_with("*/") => format!("每分钟从第 0 秒起，步长 {} 秒", &s[2..]),
+        ("0", m, "*") if m.starts_with("*/") => format!("每小时从第 0 分起，步长 {} 分钟", &m[2..]),
         ("0", m, "*") => format!("每小时第 {m} 分钟执行"),
         (s, m, h) if [s, m, h].iter().all(|v| v.parse::<u8>().is_ok()) => {
             format!("{h:0>2}:{m:0>2}:{s:0>2} 执行")

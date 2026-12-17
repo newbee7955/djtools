@@ -1,0 +1,201 @@
+#![windows_subsystem = "windows"]
+mod session;
+mod smoke;
+mod tray;
+use anyhow::{bail, ensure, Context, Result};
+use dj_contract::{read, valid_profile, write, Reply, Request};
+use ed25519_dalek::VerifyingKey;
+use session::{Interrupt, Session};
+use std::{
+    io::Write,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+enum Event {
+    Open,
+    User(u64, Request),
+    Gone(u64),
+    Exit,
+}
+struct Window {
+    child: Child,
+    id: u64,
+    session: Session,
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.session.dispatch(Request::Exit);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Window {
+    fn send(&mut self, msg: Reply) -> Result<()> {
+        write(self.child.stdin.as_mut().context("桌面连接中断")?, &msg)
+    }
+    fn launch(
+        root: &Path,
+        profile: &str,
+        dir: &Path,
+        key: VerifyingKey,
+        tx: Sender<Event>,
+    ) -> Result<Self> {
+        let kill = Interrupt::default();
+        let session = Session::new(root, profile, &dir.join("bundled"), key, kill.clone())?;
+        let mut child = Command::new(dir.join("dj-desktop.exe"))
+            .arg("--from-core")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("无法启动原生界面")?;
+        let mut stdout = child.stdout.take().unwrap();
+        let id = rand::random();
+        thread::spawn(move || {
+            while let Ok(req) = read::<Request>(&mut stdout) {
+                if matches!(req, Request::Cancel | Request::Exit) {
+                    if let Some(k) = kill.lock().unwrap().take() {
+                        k.stop();
+                        if matches!(req, Request::Cancel) {
+                            continue;
+                        }
+                    }
+                }
+                if tx.send(Event::User(id, req)).is_err() {
+                    break;
+                }
+            }
+            if let Some(k) = kill.lock().unwrap().take() {
+                k.stop();
+            }
+            let _ = tx.send(Event::Gone(id));
+        });
+        Ok(Self { child, id, session })
+    }
+}
+fn serve(
+    profile: String,
+    dir: PathBuf,
+    root: PathBuf,
+    key: VerifyingKey,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+) {
+    let mut window: Option<Window> = None;
+    while let Ok(event) = rx.recv() {
+        match event {
+            Event::Open => {
+                if let Some(w) = window.as_mut() {
+                    if w.child.try_wait().ok() == Some(None) && w.send(Reply::Focus).is_ok() {
+                        continue;
+                    }
+                }
+                window.take();
+                match Window::launch(&root, &profile, &dir, key, tx.clone()) {
+                    Ok(w) => window = Some(w),
+                    Err(e) => tray::alert(&format!("{e:#}")),
+                }
+            }
+            Event::Gone(id) if window.as_ref().is_some_and(|w| w.id == id) => {
+                window.take();
+            }
+            Event::User(id, req) => {
+                let Some(w) = window.as_mut().filter(|w| w.id == id) else {
+                    continue;
+                };
+                let event = match &req {
+                    Request::Install { .. } => "install",
+                    Request::Enable { .. } => "enable",
+                    Request::Rollback => "rollback",
+                    Request::Uninstall => "uninstall",
+                    Request::Copy { .. } => "clipboard",
+                    Request::Save { .. } => "save",
+                    Request::Run { .. } => "run",
+                    Request::Permissions { .. } => "permission",
+                    Request::Open => "open",
+                    Request::Stop => "stop",
+                    _ => "session",
+                };
+                let reply = w.session.dispatch(req).unwrap_or_else(|e| Reply::Error {
+                    reason: e.to_string(),
+                });
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(root.join("events.log"))
+                {
+                    let _ = writeln!(
+                        f,
+                        "{} actor=desktop plugin=dev-toys version={} event={} result={}",
+                        dj_catalog::now(),
+                        w.session.audit_version(),
+                        event,
+                        match &reply {
+                            Reply::Error { .. } => "error",
+                            Reply::Status { .. } if event == "run" => "interrupted",
+                            _ => "ok",
+                        }
+                    );
+                }
+                if w.send(reply).is_err() {
+                    window.take();
+                }
+            }
+            Event::Exit => break,
+            _ => {}
+        }
+    }
+}
+fn run() -> Result<()> {
+    let mut profile = "default".to_string();
+    let mut hidden = false;
+    let mut smoke = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(opt) = args.next() {
+        match opt.as_str() {
+            "--profile" => profile = args.next().context("缺少配置名")?,
+            "--hidden" => hidden = true,
+            "--self-test" => smoke = true,
+            _ => bail!("不支持的启动参数"),
+        }
+    }
+    ensure!(
+        valid_profile(&profile),
+        "配置名仅接受小写英文、数字和短横线"
+    );
+    let bytes = hex::decode(
+        option_env!("DJ_VERIFY_KEY").context("请运行 build.ps1 构建含离线公钥的宿主")?,
+    )?;
+    let key = VerifyingKey::from_bytes(bytes.as_slice().try_into()?)?;
+    let dir = std::env::current_exe()?.parent().unwrap().to_owned();
+    if smoke {
+        return smoke::check(&dir, key);
+    }
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少本地应用目录")?)
+        .join("Doujiao2/profiles")
+        .join(&profile);
+    let (tx, rx) = mpsc::channel();
+    let sender = tx.clone();
+    let worker = profile.clone();
+    let controller = thread::spawn(move || serve(worker, dir, root, key, tx, rx));
+    let r = tray::run(&profile, hidden, sender.clone());
+    let _ = sender.send(Event::Exit);
+    let _ = controller.join();
+    r
+}
+fn main() {
+    if let Err(err) = run() {
+        if std::env::args().any(|a| a == "--self-test") {
+            eprintln!("{err:#}");
+        } else {
+            tray::alert(&format!("{err:#}"));
+        }
+        std::process::exit(1);
+    }
+}

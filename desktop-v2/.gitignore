@@ -1,0 +1,9 @@
+/target/
+/dist/
+/build/
+*.pdb
+*.exe
+*.djp
+*.key
+*.log
+*.sqlite*
