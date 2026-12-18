@@ -81,3 +81,9 @@ CREATE VIEW IF NOT EXISTS active_turns AS
         ON e.id=c.id AND e.published=c.version
         WHERE c.turn=t.seq AND e.id IS NULL
     );
+
+CREATE TABLE IF NOT EXISTS native_settings (id INTEGER PRIMARY KEY CHECK(id=1),paused INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO native_settings(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS chat_names (chat INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS context_sources(turn INTEGER REFERENCES turns(seq) ON DELETE CASCADE, id INTEGER, version INTEGER, PRIMARY KEY(turn,id,version));
+CREATE INDEX IF NOT EXISTS context_source_entry ON context_sources(id);

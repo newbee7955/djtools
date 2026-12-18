@@ -116,7 +116,7 @@ impl Worker {
             match file {
                 Some(mut reader) if is_stream_hash(action) || action == "extract" => {
                     let limit = if action == "extract" {
-                        16 << 20
+                        100 << 20
                     } else {
                         1 << 30
                     };

@@ -1,5 +1,5 @@
 use super::*;
-use dj_studio::{fs, kb, Endpoint, Manage, Op, Provider, Shelf, Tool, Update};
+use dj_studio::{fs, kb, Manage, Op, Shelf, Tool, Update};
 use dj_studio::{Appearance, Home, Options, Parts, Shortcut};
 use fs::Op as F;
 use kb::{Action as A, Filter, Op as K};
@@ -15,6 +15,10 @@ enum Page {
     Files,
     Editor,
     Library,
+    Records,
+    Timeline,
+    Agents,
+    Capture,
     Article,
     Compose,
     Ask,
@@ -96,9 +100,21 @@ pub(crate) struct Book {
     checked: String,
     editing: Option<i64>,
     private: bool,
-    provider: Provider,
+    records: dj_studio::records::View,
+    records_panel: knowledge::records::Panel,
+    sources: dj_studio::sources::View,
+    sources_panel: knowledge::sources::Panel,
+    agents: dj_studio::agents::View,
+    agents_panel: knowledge::agents::Panel,
+    capture: dj_studio::capture::View,
+    capture_panel: knowledge::capture::Panel,
+
     external: bool,
     chat_id: Option<i64>,
+    partial: String,
+    cancellable: bool,
+    filters_panel: knowledge::filters::Panel,
+    digest: Option<kb::Turn>,
     after: Option<Box<Op>>,
     next: Option<Page>,
     return_to: Page,
@@ -138,10 +154,7 @@ impl Book {
             ("category", "分类，如 项目资料"),
             ("tags", "标签，用逗号分隔"),
             ("ask", "向已发布且可用的资料提问"),
-            ("server", "站点根地址，如 https://example.atlassian.net"),
-            ("account", "邮箱，使用 Bearer 时留空"),
-            ("token", "仅在本次窗口使用的令牌"),
-            ("source", "页面 ID 或 Jira 查询语句"),
+            ("chat-name", "对话名称"),
             ("backup-pass", "至少 8 个字符的备份密码"),
             ("backup-confirm", "再次输入密码（导出时使用）"),
         ] {
@@ -193,9 +206,21 @@ impl Book {
             checked: String::new(),
             editing: None,
             private: false,
-            provider: Provider::Confluence,
+            records: Default::default(),
+            records_panel: knowledge::records::Panel::new(w, cx),
+            sources: Default::default(),
+            sources_panel: knowledge::sources::Panel::new(w, cx),
+            agents: Default::default(),
+            agents_panel: knowledge::agents::Panel::new(w, cx),
+            capture: Default::default(),
+            capture_panel: knowledge::capture::Panel::new(w, cx),
+
             external: false,
             chat_id: None,
+            partial: String::new(),
+            cancellable: false,
+            filters_panel: knowledge::filters::Panel::new(w, cx),
+            digest: None,
             after: None,
             next: None,
             return_to: Page::Library,
@@ -340,6 +365,17 @@ impl Desktop {
             }
             _ => false,
         };
+        self.desk.partial.clear();
+        self.desk.digest = None;
+        self.desk.cancellable = matches!(&op, Op::Ai(action) if matches!(&**action,dj_studio::ai::Op::ImportLocal{..}))
+            || matches!(
+                &op,
+                Op::Digest { .. }
+                    | Op::AskModel { .. }
+                    | Op::DownloadModel(_)
+                    | Op::Rebuild(_)
+                    | Op::Hybrid { .. }
+            );
         let request = Client::Studio(Box::new(op));
         if dj_studio::write(&mut std::io::sink(), &request).is_err() {
             self.failed("内容过长，请拆分".into(), cx);
@@ -384,8 +420,16 @@ impl Desktop {
             | Op::PreviewBatch(_)
             | Op::PreviewSource(_)
             | Op::PreviewRemote(_)
+            | Op::Records(_)
+            | Op::Sources(_)
+            | Op::Agents(_)
+            | Op::Capture(_)
             | Op::IndexStatus
             | Op::Rebuild(_)
+            | Op::RenameChat(..)
+            | Op::ChatPage(..)
+            | Op::Digest { .. }
+            | Op::ContinueDigest
             | Op::Hybrid { .. }
             | Op::AskModel { .. } => Some(Tool::Knowledge),
             _ => None,
@@ -430,7 +474,17 @@ impl Desktop {
         }
         self.dispatch(op, cx)
     }
+    pub(crate) fn receive_part(&mut self, part: String, cx: &mut Ctx) {
+        if self.busy && self.desk.cancellable && self.desk.partial.len() < 65536 {
+            self.desk.partial.push_str(&part);
+            cx.notify();
+        }
+    }
     pub(crate) fn failed(&mut self, reason: String, cx: &mut Ctx) {
+        self.agents_failed();
+        self.desk.capture_panel.pending.clear();
+        self.desk.partial.clear();
+        self.desk.cancellable = false;
         self.busy = false;
         self.desk.after = None;
         self.desk.next = None;
@@ -440,6 +494,8 @@ impl Desktop {
         self.alert(reason, cx)
     }
     pub(crate) fn received(&mut self, v: Update, w: &mut Window, cx: &mut Ctx) {
+        self.desk.partial.clear();
+        self.desk.cancellable = false;
         self.busy = false;
         self.warning = false;
         self.notice.clear();
@@ -457,7 +513,7 @@ impl Desktop {
                     self.desk.started = true;
                     let target = match self.desk.options.home {
                         Home::Files => None,
-                        Home::Library => Some(Page::Library),
+                        Home::Library => Some(Page::Records),
                         Home::Ask => Some(Page::Ask),
                         Home::Plugins => Some(Page::Plugins),
                     };
@@ -470,6 +526,22 @@ impl Desktop {
                         }
                     }
                 }
+            }
+            Update::Records(view) => {
+                self.desk.records = *view;
+                self.received_records(w, cx);
+            }
+            Update::Sources(view) => {
+                self.desk.sources = *view;
+                self.received_sources(w, cx);
+            }
+            Update::Agents(view) => {
+                self.desk.agents = *view;
+                self.received_agents(w, cx);
+            }
+            Update::Capture(view) => {
+                self.desk.capture = *view;
+                self.received_capture(w, cx);
             }
             Update::Configuration(config) => self.apply_configuration(*config, w, cx),
             Update::Tools(view) => {
@@ -513,6 +585,23 @@ impl Desktop {
                 self.notice = "插件状态已更新".into();
                 if !self.desk.shelf.kb.enabled || !self.desk.shelf.kb.installed {
                     self.desk.lib = Default::default();
+                    self.desk.records = Default::default();
+                    self.desk.records_panel = knowledge::records::Panel::new(w, cx);
+                    self.desk.agents = Default::default();
+                    self.desk.agents_panel = knowledge::agents::Panel::new(w, cx);
+                    self.desk.sources = Default::default();
+                    self.desk.sources_panel = knowledge::sources::Panel::new(w, cx);
+                    self.desk.capture = Default::default();
+                    self.desk.capture_panel = knowledge::capture::Panel::new(w, cx);
+                    self.desk.chat_id = None;
+                    self.desk.editing = None;
+                    self.desk.filters_panel = knowledge::filters::Panel::new(w, cx);
+                    self.desk
+                        .body
+                        .update(cx, |f, cx| f.set_value(String::new(), w, cx));
+                    for id in ["chat-name", "ask", "query", "title", "category", "tags"] {
+                        self.set(id, "", w, cx);
+                    }
                 }
                 if !self.desk.shelf.md.enabled || !self.desk.shelf.md.installed {
                     self.desk.forget_doc();
@@ -574,6 +663,12 @@ impl Desktop {
                 }
                 if let Some(c) = &k.chat {
                     self.desk.chat_id = Some(c.id);
+                    let name = k
+                        .conversations
+                        .iter()
+                        .find(|v| v.id == c.id)
+                        .map_or("", |v| v.title.as_str());
+                    self.set("chat-name", name, w, cx);
                     self.set("ask", "", w, cx)
                 }
                 if k.sync.is_some() {
@@ -600,6 +695,10 @@ impl Desktop {
                     },
                 );
                 return;
+            }
+            Update::Digest(turn) => {
+                self.desk.digest = Some(*turn);
+                self.notice = "已完成摘要，可继续提问".into()
             }
             Update::Notice(s) => self.notice = s,
         }

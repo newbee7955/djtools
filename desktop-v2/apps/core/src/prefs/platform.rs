@@ -74,7 +74,7 @@ pub(super) fn pin_dir(dir: &Path) -> Result<Vec<std::fs::File>> {
     crate::session::pinned_local(&dir.join("folder-check"), false)
 }
 
-pub(super) fn show(dir: &Path) -> Result<()> {
+pub(crate) fn show(dir: &Path) -> Result<()> {
     let _pin = pin_dir(dir)?;
     let wide = dir.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     // Resolve the pinned directory to a shell PIDL. No shell command or executable path.

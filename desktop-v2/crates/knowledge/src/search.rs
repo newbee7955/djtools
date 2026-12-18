@@ -97,6 +97,11 @@ fn query_terms(q: &str) -> BTreeSet<String> {
 }
 
 pub fn index(db: &Connection, c: &Card) -> Result<()> {
+    if db.query_row("SELECT paused FROM native_settings WHERE id=1", [], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Ok(());
+    }
     db.execute("DELETE FROM chunks WHERE entry=?", [c.id])?;
     let title = tokens(&c.title, false).join(" ");
     let labels = tokens(&format!("{} {}", c.category, c.tags.join(" ")), false).join(" ");

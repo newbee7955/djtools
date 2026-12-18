@@ -216,6 +216,9 @@ impl Desktop {
                             .when(!ai.local_ready[i],|v|v.child(small(cx,format!("download-{i}"),"下载",false,move |s,_,cx|{
                                 s.confirm(format!("从 Hugging Face 下载 {id} 到当前 2.0 配置？\n\n{detail}\n\n下载后会校验文件完整性。下载期间请保持窗口打开。"),cx,move|s,_,cx|s.request(dj_studio::Op::DownloadModel(id.into()),None,cx))
                             })))
+                            .child(small(cx,format!("zip-import-{i}"),"导入 ZIP",false,move|s,_,cx|{
+                                s.pick(Pick::Open,cx,move|s,directory,_,cx|s.send_ai(Action::ImportLocal{model:id.into(),directory},cx))
+                            }))
                             .child(small(
                                 cx,
                                 format!("local-import-{i}"),

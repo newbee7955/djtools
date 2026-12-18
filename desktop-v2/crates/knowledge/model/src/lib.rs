@@ -1,4 +1,5 @@
 //! Local knowledge UI protocol. Only the trusted owner UI may use management operations.
+pub mod records;
 use serde::{Deserialize, Serialize};
 
 pub const PAGE_SIZE: usize = 40;

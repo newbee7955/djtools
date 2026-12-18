@@ -2,9 +2,13 @@
 use anyhow::{ensure, Result};
 pub use dj_knowledge_model as kb;
 pub use dj_workspace_model as fs;
+pub mod agents;
 pub mod ai;
+pub mod capture;
 pub mod prefs;
+pub mod records;
 mod settings;
+pub mod sources;
 pub mod tools;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 pub use settings::*;
@@ -76,6 +80,10 @@ pub struct Endpoint {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Op {
+    Capture(Box<capture::Op>),
+    Records(Box<records::Op>),
+    Sources(Box<sources::Op>),
+    Agents(Box<agents::Op>),
     Start,
     Settings,
     Tools(Box<tools::Op>),
@@ -97,8 +105,17 @@ pub enum Op {
     IndexStatus,
     Rebuild(String),
     DownloadModel(String),
+    RenameChat(i64, String),
+    ChatPage(i64, usize),
+    Digest {
+        selection: String,
+        query: String,
+        items: Vec<(i64, i64)>,
+    },
+    ContinueDigest,
     Hybrid {
-        key: String,
+        facets: Box<records::Facets>,
+        key: Option<String>,
         query: String,
         offset: usize,
     },
@@ -137,6 +154,7 @@ pub enum Op {
         target: String,
     },
     AskModel {
+        facets: Box<records::Facets>,
         /// The exact global selection presented for this one request.
         selection: Option<String>,
         vectors: Option<String>,
@@ -146,6 +164,11 @@ pub enum Op {
 }
 #[derive(Serialize, Deserialize)]
 pub enum Update {
+    Digest(Box<kb::Turn>),
+    Capture(Box<capture::View>),
+    Records(Box<records::View>),
+    Sources(Box<sources::View>),
+    Agents(Box<agents::View>),
     Ready {
         profile: Box<Shelf>,
         files: Box<fs::View>,
@@ -176,12 +199,15 @@ pub enum Update {
 }
 #[derive(Serialize, Deserialize)]
 pub enum Client {
+    Cancel,
     Quit,
     Tools(Box<dj_contract::Request>),
     Studio(Box<Op>),
 }
 #[derive(Serialize, Deserialize)]
 pub enum Server {
+    Progress(String),
+    Capture(u8),
     RequestQuit,
     Tools(Box<dj_contract::Reply>),
     Studio(Box<Update>),

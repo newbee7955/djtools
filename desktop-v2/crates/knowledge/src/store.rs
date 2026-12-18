@@ -28,11 +28,16 @@ fn card(r: &Row<'_>) -> rusqlite::Result<Card> {
 }
 
 pub fn public(db: &Connection, id: i64, version: i64, full: bool) -> Result<Card> {
-    let mut item=db.query_row(&format!("SELECT {COLUMNS} FROM eligible e JOIN revisions r ON r.id=e.id AND r.version=e.published WHERE e.id=?2 AND e.published=?3"),
-        params![full,id,version],card).map_err(|_|anyhow::anyhow!("引用已失效或无权使用此版本"))?;
+    let mut item = eligible_card(db, id, version, full)?;
     item.review = false;
     item.source.clear();
     item.reference.clear();
+    Ok(item)
+}
+pub(super) fn eligible_card(db: &Connection, id: i64, version: i64, full: bool) -> Result<Card> {
+    let mut item=db.query_row(&format!("SELECT {COLUMNS} FROM eligible e JOIN revisions r ON r.id=e.id AND r.version=e.published WHERE e.id=?2 AND e.published=?3"),
+        params![full,id,version],card).map_err(|_|anyhow::anyhow!("引用已失效或无权使用此版本"))?;
+    item.review = false;
     Ok(item)
 }
 

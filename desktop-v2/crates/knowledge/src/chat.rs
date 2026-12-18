@@ -4,7 +4,7 @@ use rusqlite::params;
 pub(super) type Model<'a> = Box<dyn FnOnce(&str) -> Result<String> + 'a>;
 
 // A later resume must not reactivate old answers. Only DeleteChat erases history.
-// Each turn stores only its own retrieved sources. Prior answers never enter prompts.
+// context_sources tracks prior evidence shared with subsequent model turns.
 pub fn revoke(db: &Connection, id: i64) -> Result<()> {
     db.execute(
         "INSERT OR IGNORE INTO retired_turns(seq) SELECT c.turn FROM citations c
@@ -12,13 +12,14 @@ pub fn revoke(db: &Connection, id: i64) -> Result<()> {
         WHERE c.id=? AND e.id IS NULL",
         [id],
     )?;
+    db.execute("INSERT OR IGNORE INTO retired_turns(seq) SELECT c.turn FROM context_sources c LEFT JOIN eligible e ON e.id=c.id AND e.published=c.version WHERE c.id=? AND e.id IS NULL",[id])?;
     Ok(())
 }
 
 pub fn list(db: &Connection) -> Result<Vec<Conversation>> {
     let rows = db
         .prepare(
-            "SELECT id,coalesce((SELECT substr(question,1,48) FROM active_turns
+            "SELECT id,coalesce((SELECT name FROM chat_names WHERE chat=chats.id),(SELECT substr(question,1,48) FROM active_turns
         WHERE chat=chats.id ORDER BY seq LIMIT 1),'空对话'),updated_at
         FROM chats ORDER BY updated_at DESC,id DESC LIMIT 100",
         )?
@@ -53,6 +54,9 @@ fn citations(db: &Connection, seq: i64) -> Result<Vec<Citation>> {
 }
 
 fn history(db: &Connection, id: i64) -> Result<Chat> {
+    history_at(db, id, 0)
+}
+pub(super) fn history_at(db: &Connection, id: i64, offset: usize) -> Result<Chat> {
     ensure!(
         db.prepare("SELECT 1 FROM chats WHERE id=?")?.exists([id])?,
         "会话不存在"
@@ -60,9 +64,9 @@ fn history(db: &Connection, id: i64) -> Result<Chat> {
     let mut turns = Vec::new();
     let mut stmt = db.prepare(
         "SELECT seq,question,answer,created_at FROM active_turns
-        WHERE chat=? ORDER BY seq DESC LIMIT 3",
+        WHERE chat=? ORDER BY seq DESC LIMIT 3 OFFSET ?",
     )?;
-    let mut rows = stmt.query([id])?;
+    let mut rows = stmt.query(params![id, offset])?;
     while let Some(r) = rows.next()? {
         turns.push(Turn {
             question: r.get(1)?,
@@ -75,9 +79,9 @@ fn history(db: &Connection, id: i64) -> Result<Chat> {
     let mut lines = db
         .prepare(
             "SELECT substr(question,1,42)||' → '||substr(answer,1,80)
-        FROM active_turns WHERE chat=? ORDER BY seq DESC LIMIT 12 OFFSET 3",
+        FROM active_turns WHERE chat=? ORDER BY seq DESC LIMIT 12 OFFSET ?",
         )?
-        .query_map([id], |r| r.get::<_, String>(0))?
+        .query_map(params![id, offset + 3], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     lines.reverse();
     Ok(Chat {
@@ -100,10 +104,17 @@ fn evidence(
     question: &str,
     history: Option<&Chat>,
     vector: Option<(&str, &[f32])>,
+    scope: &Facets,
 ) -> Result<Vec<Citation>> {
-    let retrieve = |text: &str| match vector {
-        Some((key, embedding)) => vector::hybrid(db, key, text, embedding, 4),
-        None => search::retrieve(db, text, 0, 4),
+    let retrieve = |text: &str| {
+        if !scope.empty() {
+            scope::find(db, text, 0, 4, vector, scope)
+        } else {
+            match vector {
+                Some((key, embedding)) => vector::hybrid(db, key, text, embedding, 4),
+                None => search::retrieve(db, text, 0, 4),
+            }
+        }
     };
     let mut hits = retrieve(question)?.cards;
     let followup = [
@@ -126,14 +137,24 @@ fn evidence(
     if let Some(chat) = history.filter(|_| followup) {
         if let Some(t) = chat.turns.iter().rev().find(|t| !t.citations.is_empty()) {
             if hits.is_empty() {
-                return Ok(t.citations.clone());
+                let refs = t
+                    .citations
+                    .iter()
+                    .filter(|c| {
+                        scope.empty()
+                            || store::eligible_card(db, c.id, c.version, false)
+                                .is_ok_and(|card| scope.accepts(&card))
+                    })
+                    .cloned()
+                    .collect();
+                return Ok(refs);
             }
             let related = retrieve(&format!("{question} {}", t.question))?;
             if !related.cards.is_empty() {
                 hits = related.cards;
             }
         } else if hits.is_empty() && !chat.summary.is_empty() {
-            hits = search::retrieve(db, &chat.summary, 0, 4)?.cards;
+            hits = retrieve(&chat.summary)?.cards;
         }
     }
     Ok(hits
@@ -154,13 +175,30 @@ pub fn ask(
     vector: Option<(&str, &[f32])>,
     model: Option<Model<'_>>,
 ) -> Result<View> {
+    ask_in(
+        db,
+        conversation,
+        question,
+        vector,
+        model,
+        &Facets::default(),
+    )
+}
+pub(super) fn ask_in(
+    db: &Connection,
+    conversation: Option<i64>,
+    question: &str,
+    vector: Option<(&str, &[f32])>,
+    model: Option<Model<'_>>,
+    scope: &Facets,
+) -> Result<View> {
     let question = question.trim();
     ensure!(
         !question.is_empty() && question.len() <= 4096,
         "请输入 4096 字节以内的问题"
     );
     let previous = conversation.map(|id| history(db, id)).transpose()?;
-    let refs = evidence(db, question, previous.as_ref(), vector)?;
+    let refs = evidence(db, question, previous.as_ref(), vector, scope)?;
     let answer = if refs.is_empty() {
         "未找到可用的已发布资料。请补充关键词或先审核发布资料。".into()
     } else if let Some(model) = model {
@@ -188,6 +226,15 @@ pub fn ask(
             .collect::<Vec<_>>()
             .join("\n\n")
     };
+    save(db, conversation, question, &answer, refs)
+}
+pub(super) fn save(
+    db: &Connection,
+    conversation: Option<i64>,
+    question: &str,
+    answer: &str,
+    refs: Vec<Citation>,
+) -> Result<View> {
     let id = if let Some(id) = conversation {
         db.execute("UPDATE chats SET updated_at=unixepoch() WHERE id=?", [id])?;
         id

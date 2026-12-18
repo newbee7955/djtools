@@ -12,6 +12,11 @@ use zeroize::Zeroizing;
 struct Bundle {
     version: u32,
     general: Option<Options>,
+    #[serde(default)]
+    sources: Option<Value>,
+    // Do not transport registration, storage paths or shortcuts to another profile.
+    #[serde(default)]
+    capture: Option<(bool, u32, bool)>,
     ai: Option<Value>,
     prefs: Option<Value>,
 }
@@ -37,7 +42,7 @@ impl Studio {
             notice,
         }))
     }
-    fn change_options(&mut self, options: Options) -> Result<()> {
+    pub(super) fn change_options(&mut self, options: Options) -> Result<()> {
         let changed = options.shortcut != self.options.shortcut;
         if changed {
             tray::set_shortcut(options.shortcut)?;
@@ -52,6 +57,11 @@ impl Studio {
         Ok(())
     }
     pub(super) fn configure(&mut self, options: Options) -> Result<Update> {
+        if (options.semantic && !self.options.semantic)
+            || (options.model_first && !self.options.model_first)
+        {
+            ensure!(capture::prefs(&self.root)?.ai, "请先在知识库设置中启用 AI");
+        }
         self.change_options(options)?;
         Ok(Update::Configuration(
             self.configuration("偏好已保存".into())?,
@@ -65,6 +75,13 @@ impl Studio {
         Ok(Bundle {
             version: 1,
             general: parts.general.then_some(self.options),
+            sources: parts.general.then(|| self.export_sources()).transpose()?,
+            capture: if parts.general {
+                let p = capture::prefs(&self.root)?;
+                Some((p.archive, p.limit_mb, p.ai))
+            } else {
+                None
+            },
             ai: parts.ai.then(|| self.ai.export()).transpose()?,
             prefs: parts.prefs.then(|| self.prefs.export()).transpose()?,
         })
@@ -116,12 +133,22 @@ impl Studio {
             b.ai = None
         }
         if !parts.general {
+            b.sources = None;
+            b.capture = None;
             b.general = None
         }
         if !parts.prefs {
             b.prefs = None
         }
         let mut items = Vec::new();
+        if let Some(ref v) = b.sources {
+            self.validate_sources(v)?;
+            items.push("来源配置（不包含访问凭据）".into());
+        }
+        if let Some((_, n, _)) = b.capture {
+            ensure!((1..=1024).contains(&n), "收录上限无效");
+            items.push("收录副本、大小和知识库 AI 偏好".into());
+        }
         if let Some(o) = b.general {
             items.push(format!(
                 "通用、知识库偏好与快捷键（{}）",
@@ -146,6 +173,13 @@ impl Studio {
         Ok(Update::Restore{nonce,summary:format!("验证通过，即将替换以下设置\n\n{}\n\n仅恢复可信备份。之后的请求可能会使用新的模型和代理地址，自定义工作目录会在重新打开窗口后启用。文档和知识库内容不变。",items.join("\n"))})
     }
     fn apply_bundle(&mut self, b: Bundle) -> Result<()> {
+        if let Some((archive, limit_mb, ai)) = b.capture {
+            let mut p = capture::prefs(&self.root)?;
+            p.archive = archive;
+            p.limit_mb = limit_mb;
+            p.ai = ai;
+            vault::save(&self.root.join("capture.dat"), &p)?;
+        }
         if let Some(o) = b.general {
             self.change_options(o)?
         }
@@ -155,6 +189,9 @@ impl Studio {
         }
         if let Some(ai) = b.ai {
             self.ai.import(ai)?;
+        }
+        if let Some(sources) = b.sources {
+            self.import_sources(sources)?;
         }
         Ok(())
     }
@@ -167,7 +204,9 @@ impl Studio {
         let previous = self.bundle(Parts {
             ai: p.bundle.ai.is_some(),
             prefs: p.bundle.prefs.is_some(),
-            general: p.bundle.general.is_some(),
+            general: p.bundle.general.is_some()
+                || p.bundle.capture.is_some()
+                || p.bundle.sources.is_some(),
         })?;
         if let Err(error) = self.apply_bundle(p.bundle) {
             self.apply_bundle(previous)
@@ -199,6 +238,25 @@ impl Studio {
     }
     pub(super) fn query(&mut self, op: Op) -> Result<Update> {
         self.library.ensure_ready()?;
+        if matches!(
+            &op,
+            Op::Rebuild(_)
+                | Op::Digest { .. }
+                | Op::Hybrid { key: Some(_), .. }
+                | Op::AskModel {
+                    selection: Some(_),
+                    ..
+                }
+                | Op::AskModel {
+                    vectors: Some(_),
+                    ..
+                }
+        ) {
+            ensure!(
+                capture::prefs(&self.root)?.ai,
+                "知识库 AI 已停用。请启用或选择全文检索与原文摘录"
+            );
+        }
         let view = match op {
             Op::IndexStatus => {
                 return Ok(Update::Index {
@@ -208,20 +266,65 @@ impl Studio {
             }
             Op::Rebuild(key) => {
                 self.vector_key(&key)?;
-                let count = self
-                    .kb
-                    .rebuild_vectors(&key, |texts| self.ai.embed(texts))?;
+                let count = self.kb.rebuild_vectors(&key, |texts| {
+                    crate::progress::check()?;
+                    let v = self.ai.embed(texts)?;
+                    crate::progress::check()?;
+                    Ok(v)
+                })?;
                 return Ok(Update::Index {
                     count,
                     notice: format!("向量索引已重建，共 {count} 个片段"),
                 });
             }
-            Op::Hybrid { key, query, offset } => {
-                ensure!(offset == 0, "混合检索显示最相关的一页结果");
-                let embedding = self.query_embedding(&key, &query)?;
-                self.kb.vector_search(&key, &query, &embedding)?
+            Op::RenameChat(id, name) => {
+                self.kb.rename_chat(id, &name)?;
+                self.kb.handle(Note::Chat { id })?
+            }
+            Op::ChatPage(id, n) => self.kb.chat_page(id, n)?,
+            Op::Digest {
+                selection: binding,
+                query,
+                items,
+            } => {
+                ensure!(
+                    self.ai.view().chat("ask").map(selection).as_ref() == Some(&binding),
+                    "模型已变化，请重新确认"
+                );
+                let turn = self.kb.summarize(&query, &items, |p| {
+                    crate::progress::check()?;
+                    let answer = self.ai.chat("ask", p)?;
+                    crate::progress::check()?;
+                    Ok(answer)
+                })?;
+                self.summary = Some(turn.clone());
+                return Ok(Update::Digest(Box::new(turn)));
+            }
+            Op::ContinueDigest => {
+                let result = self.summary.take().context("摘要已失效，请重新生成")?;
+                self.kb.promote(&result)?
+            }
+            Op::Hybrid {
+                key,
+                query,
+                offset,
+                facets,
+            } => {
+                ensure!(!facets.invalid_dates, "日期格式不正确");
+                let vectors = key
+                    .as_ref()
+                    .map(|k| self.query_embedding(k, &query))
+                    .transpose()?;
+                crate::progress::check()?;
+                self.kb.scoped_search(
+                    &query,
+                    offset,
+                    key.as_deref().zip(vectors.as_deref()),
+                    &facets,
+                )?
             }
             Op::AskModel {
+                facets,
                 selection: binding,
                 vectors,
                 conversation,
@@ -233,24 +336,29 @@ impl Studio {
                         "问答模型已变更，请重新确认"
                     );
                 }
-                if let Some(key) = vectors {
-                    let embedding = self.query_embedding(&key, &question)?;
-                    if binding.is_some() {
-                        self.kb.answer_with_vectors(
-                            conversation,
-                            &question,
-                            &key,
-                            &embedding,
-                            |p| self.ai.chat("ask", p),
-                        )?
-                    } else {
-                        self.kb
-                            .ask_with_vectors(conversation, &question, &key, &embedding)?
-                    }
+                ensure!(!facets.invalid_dates, "日期格式不正确");
+                let embedding = vectors
+                    .as_ref()
+                    .map(|key| self.query_embedding(key, &question))
+                    .transpose()?;
+                crate::progress::check()?;
+                let vec = vectors.as_deref().zip(embedding.as_deref());
+                if binding.is_some() {
+                    self.kb.scoped_dialog(
+                        conversation,
+                        &question,
+                        vec,
+                        &facets,
+                        Some(Box::new(|p| {
+                            crate::progress::check()?;
+                            let answer = self.ai.chat("ask", p)?;
+                            crate::progress::check()?;
+                            Ok(answer)
+                        })),
+                    )?
                 } else {
-                    ensure!(binding.is_some(), "未选择问答模型");
                     self.kb
-                        .answer_with(conversation, &question, |p| self.ai.chat("ask", p))?
+                        .scoped_dialog(conversation, &question, vec, &facets, None)?
                 }
             }
             _ => bail!("无效检索请求"),
@@ -270,6 +378,7 @@ impl Studio {
             std::fs::create_dir_all(file.parent().context("缺少模型目录")?)?;
             let mut url = url::Url::parse(&url)?;
             for step in 0..=6 {
+                crate::progress::check()?;
                 ensure!(
                     url.scheme() == "https"
                         && url.username().is_empty()
@@ -309,12 +418,23 @@ impl Studio {
                 }
                 ensure!(rsp.status().is_success(), "模型服务未返回文件");
                 let mut output = std::fs::File::create_new(&file)?;
-                let bytes =
-                    std::io::copy(&mut rsp.body_mut().as_reader().take(len + 1), &mut output)?;
+                let mut input = rsp.body_mut().as_reader().take(len + 1);
+                let mut bytes = 0;
+                let mut chunk = [0u8; 65536];
+                loop {
+                    crate::progress::check()?;
+                    let n = input.read(&mut chunk)?;
+                    if n == 0 {
+                        break;
+                    }
+                    output.write_all(&chunk[..n])?;
+                    bytes += n as u64;
+                }
                 ensure!(bytes == len, "模型文件长度不符，未安装");
                 break;
             }
         }
+        crate::progress::check()?;
         dj_embeddings::import_model(&self.root, id, tmp.path())?;
         Ok(Update::Configuration(self.configuration(
             "已校验并导入本地模型，可重建向量索引".into(),

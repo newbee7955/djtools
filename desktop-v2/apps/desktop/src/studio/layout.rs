@@ -119,7 +119,33 @@ impl Desktop {
                 self.list_notes(Filter::All, 0, cx)
             }
             Page::Ask => self.request(Op::Knowledge(K::Chats), Some(Page::Ask), cx),
-            Page::KnowledgeSettings => self.request(Op::IndexStatus, Some(page), cx),
+            Page::Capture | Page::KnowledgeSettings => self.request(
+                Op::Capture(Box::new(dj_studio::capture::Op::Refresh)),
+                Some(page),
+                cx,
+            ),
+            Page::Records | Page::Timeline => {
+                use dj_studio::records::{Mode, Op as R, Query};
+                let q = if page == Page::Timeline {
+                    R::Browse(Query {
+                        mode: Mode::Timeline,
+                        ..Default::default()
+                    })
+                } else {
+                    R::Refresh
+                };
+                self.request(Op::Records(Box::new(q)), Some(page), cx)
+            }
+            Page::Agents => self.request(
+                Op::Agents(Box::new(dj_studio::agents::Op::Refresh)),
+                Some(page),
+                cx,
+            ),
+            Page::Connections => self.request(
+                Op::Sources(Box::new(dj_studio::sources::Op::Refresh)),
+                Some(page),
+                cx,
+            ),
             Page::Settings => self.request(Op::Settings, Some(page), cx),
             Page::Plugins => self.request(Op::Start, Some(Page::Plugins), cx),
             Page::Legacy => self.request(Op::Start, Some(Page::Legacy), cx),
@@ -150,7 +176,7 @@ impl Desktop {
                                 if t == Tool::Markdown {
                                     Page::Editor
                                 } else {
-                                    Page::Library
+                                    Page::Records
                                 },
                                 w,
                                 cx,
@@ -291,7 +317,7 @@ impl Desktop {
         for (i, (t, page)) in [
             ("文件工作区", Page::Files),
             ("Markdown", Page::Editor),
-            ("知识库", Page::Library),
+            ("知识库", Page::Records),
             ("开发者工具", Page::Legacy),
             ("插件中心", Page::Plugins),
             ("应用设置", Page::Settings),
@@ -300,10 +326,14 @@ impl Desktop {
         .enumerate()
         {
             let on = page == p
-                || page == Page::Library
+                || page == Page::Records
                     && matches!(
                         p,
                         Page::Article
+                            | Page::Library
+                            | Page::Capture
+                            | Page::Agents
+                            | Page::Timeline
                             | Page::Compose
                             | Page::Connections
                             | Page::Ask
@@ -315,7 +345,7 @@ impl Desktop {
         }
         header = header
             .child(div().flex_1())
-            .child(hint("2.0   /   Preview 3"));
+            .child(hint("2.0   /   Preview 4"));
         let content = match p {
             Page::Files => self.files_view(cx).into_any_element(),
             Page::Editor => self.editor_view(cx).into_any_element(),
@@ -385,6 +415,19 @@ impl Desktop {
                             .line_clamp(2)
                             .text_color(rgb(if self.warning { 0xb6402a } else { MUTED })),
                     )
+                    .when(self.desk.cancellable && self.busy, |v| {
+                        v.child(
+                            div()
+                                .id("cancel-op")
+                                .cursor_pointer()
+                                .child(badge("停止"))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    let _ = s.tx.send(Client::Cancel);
+                                    s.notice = "正在取消…".into();
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(hint(format!("配置   {}", self.desk.shelf.profile))),
             )
     }

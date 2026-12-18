@@ -373,8 +373,19 @@ impl Desktop {
                 } else {
                     "文件"
                 };
+                let context_path = p.clone();
                 list = list.child(
                     row()
+                        .id(("file-context", i))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |s, _, _, cx| {
+                                if !s.busy {
+                                    s.desk.selected = context_path.clone();
+                                    s.ingest(cx)
+                                }
+                            }),
+                        )
                         .py_2()
                         .px_2()
                         .flex_none()

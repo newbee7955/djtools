@@ -6,6 +6,10 @@ impl Desktop {
             self.alert("请输入问题", cx);
             return;
         }
+        let facets = self.facets(cx);
+        if facets.invalid_dates {
+            return self.alert("请修正筛选日期", cx);
+        }
         let conversation = self.desk.lib.chat.as_ref().map(|c| c.id);
         let d = &self.desk;
         let mut targets = Vec::new();
@@ -15,7 +19,7 @@ impl Desktop {
                 return;
             };
             targets.push(format!(
-                "问答模型  {}\n{}\n发送问题和匹配的已发布资料标题、摘录。",
+                "问答模型  {}\n{}\n发送问题和匹配的已发布资料标题、摘录。继续会话时还会发送最近的问答与早期对话摘要。",
                 p.model, p.base_url
             ));
             Some(dj_studio::selection(p))
@@ -26,13 +30,14 @@ impl Desktop {
         if vectors.is_some() && self.vector_remote() {
             targets.push(format!("向量模型  {}\n仅发送问题。", self.vector_label()));
         }
-        let req = if selection.is_none() && vectors.is_none() {
+        let req = if selection.is_none() && vectors.is_none() && facets.empty() {
             Op::Knowledge(K::Ask {
                 conversation,
                 question,
             })
         } else {
             Op::AskModel {
+                facets: Box::new(facets),
                 selection,
                 vectors,
                 conversation,
@@ -48,40 +53,6 @@ impl Desktop {
                 move |s, _, cx| s.request(req, Some(Page::Ask), cx),
             )
         }
-    }
-    fn sync_remote(&mut self, cx: &mut Ctx) {
-        let endpoint = self.val("server", cx);
-        let query = self.val("source", cx);
-        if endpoint.is_empty() || query.is_empty() {
-            self.alert("请填写来源地址和查询条件", cx);
-            return;
-        }
-        let message=format!("使用填写的凭据从以下地址读取本次查询结果？\n\n{endpoint}\n{query}\n\n读取后先预览，不自动发布。");
-        let req = Op::PreviewRemote(Endpoint {
-            provider: self.desk.provider,
-            endpoint,
-            account: self.val("account", cx),
-            token: self.val("token", cx),
-            query,
-        });
-        self.confirm(message, cx, move |s, _, cx| s.request(req, None, cx))
-    }
-    pub(super) fn connections(&self, cx: &mut Ctx) -> impl IntoElement {
-        let jira = self.desk.provider == Provider::Jira;
-        col().id("connections").overflow_y_scroll().p_6().gap_4().flex_1()
-   .child(row().child(title("数据来源")).child(div().flex_1()).child(btn(cx,"back","返回知识库",false,|s,w,cx|s.go(Page::Library,w,cx))))
-   .child(label("连接参数只在本窗口使用，关闭后清除。不会自动联网或读取其他版本的配置。"))
-   .child(card().flex_none().child(row().child(title("资料同步")).child(div().flex_1())
-    .child(btn(cx,"conf","Confluence",!jira,|s,_,cx|{s.desk.provider=Provider::Confluence;cx.notify()}))
-    .child(btn(cx,"jira","Jira",jira,|s,_,cx|{s.desk.provider=Provider::Jira;cx.notify()})))
-    .child(label(if jira{"Atlassian Cloud 站点。使用 JQL 查询，单次最多 50 条。"}else{"Atlassian Cloud 站点。填写数字页面 ID，再次导入同一页会检查内容变化。"}))
-    .child(row().child(div().flex_1().child(self.field("server"))).child(div().flex_1().child(self.field("source"))))
-    .child(row().child(div().flex_1().child(self.field("account"))).child(div().flex_1().child(self.field("token")))
-      .child(btn(cx,"sync","读取并预览",true,|s,_,cx|s.sync_remote(cx)))))
-   .child(card().flex_none().child(title("本地资料与 AI 会话"))
-    .child(label("支持 Markdown、纯文本、含文字 PDF、DOCX、PPTX、Excel、HTML，以及包含用户和助手消息的 JSON / JSONL。文件最大 16 MiB，提取文本最大 512 KiB。"))
-    .child(row().child(btn(cx,"import","选择文件",true,|s,_,cx|s.pick(Pick::Open,cx,|s,p,_,cx|s.request(Op::PreviewSource(p),None,cx))))
-      .child(btn(cx,"directory","在文件工作区收录目录",false,|s,w,cx|s.go(Page::Files,w,cx)))))
     }
     pub(super) fn chat(&self, cx: &mut Ctx) -> impl IntoElement {
         let d = &self.desk;
@@ -106,6 +77,19 @@ impl Desktop {
             .child(list);
         if let Some(c) = &d.lib.chat {
             let id = c.id;
+            menu = menu.child(self.field("chat-name")).child(small(
+                cx,
+                "rename-chat",
+                "重命名",
+                false,
+                move |s, _, cx| {
+                    s.request(
+                        Op::RenameChat(id, s.val("chat-name", cx)),
+                        Some(Page::Ask),
+                        cx,
+                    )
+                },
+            ));
             menu = menu.child(btn(
                 cx,
                 "remove-chat",
@@ -124,6 +108,47 @@ impl Desktop {
         }
         let mut transcript = col().id("answers").flex_1().overflow_y_scroll().gap_4();
         if let Some(thread) = &d.lib.chat {
+            let offset = d.lib.offset;
+            let id = thread.id;
+            if offset > 0 || !thread.summary.is_empty() {
+                transcript = transcript.child(
+                    row()
+                        .flex_none()
+                        .when(!thread.summary.is_empty(), |r| {
+                            r.child(small(
+                                cx,
+                                "earlier",
+                                "更早的消息",
+                                false,
+                                move |s, _, cx| {
+                                    s.request(Op::ChatPage(id, offset + 3), Some(Page::Ask), cx)
+                                },
+                            ))
+                        })
+                        .when(offset > 0, |r| {
+                            r.child(small(
+                                cx,
+                                "later",
+                                "更新的消息",
+                                false,
+                                move |s, _, cx| {
+                                    s.request(
+                                        Op::ChatPage(id, offset.saturating_sub(3)),
+                                        Some(Page::Ask),
+                                        cx,
+                                    )
+                                },
+                            ))
+                            .child(small(
+                                cx,
+                                "latest",
+                                "回到最新",
+                                false,
+                                move |s, _, cx| s.request(Op::ChatPage(id, 0), Some(Page::Ask), cx),
+                            ))
+                        }),
+                );
+            }
             if !thread.summary.is_empty() {
                 transcript = transcript.child(
                     card()
@@ -173,6 +198,27 @@ impl Desktop {
                         },
                     ))
                 }
+                let text = turn.answer.clone();
+                let question = turn.question.clone();
+                cites = cites
+                    .child(small(
+                        cx,
+                        format!("copy-{i}"),
+                        "复制回答",
+                        false,
+                        move |s, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            s.notice = "已复制".into();
+                            cx.notify()
+                        },
+                    ))
+                    .child(small(
+                        cx,
+                        format!("again-{i}"),
+                        "再次提问",
+                        false,
+                        move |s, w, cx| s.set("ask", &question, w, cx),
+                    ));
                 transcript = transcript.child(answer.child(cites));
             }
         } else {
@@ -233,7 +279,17 @@ impl Desktop {
                             |s, w, cx| s.open_ai(0, w, cx),
                         )),
                 )
+                .child(self.filters_view(cx))
                 .child(transcript)
+                .when(!d.partial.is_empty(), |v| {
+                    v.child(
+                        card()
+                            .max_h(px(172.))
+                            .id("answer-progress")
+                            .overflow_y_scroll()
+                            .child(label(d.partial.clone())),
+                    )
+                })
                 .child(
                     row()
                         .child(div().flex_1().child(self.field("ask")))

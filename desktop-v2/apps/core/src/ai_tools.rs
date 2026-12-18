@@ -13,7 +13,7 @@ use std::{
 };
 use zeroize::Zeroize;
 mod http;
-mod ocr;
+pub(crate) mod ocr;
 mod scoped;
 #[cfg(test)]
 mod tests;

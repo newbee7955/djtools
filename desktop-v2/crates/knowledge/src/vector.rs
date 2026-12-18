@@ -185,6 +185,16 @@ pub(super) fn hybrid(
     embedding: &[f32],
     limit: usize,
 ) -> Result<View> {
+    let hits = hybrid_hits(db, key, query, embedding, limit)?;
+    search::render(db, hits, 0, limit)
+}
+pub(super) fn hybrid_hits(
+    db: &Connection,
+    key: &str,
+    query: &str,
+    embedding: &[f32],
+    limit: usize,
+) -> Result<Vec<Hit>> {
     let mut combined = HashMap::<i64, Hit>::new();
     for (rank, mut hit) in search::rank(db, query)?.into_iter().enumerate() {
         hit.score = 1.0 / (61 + rank) as f64;
@@ -220,5 +230,5 @@ pub(super) fn hybrid(
                 excerpt.query_row(params![hit.id, hit.version, start, PASSAGE], |r| r.get(0))?;
         }
     }
-    search::render(db, hits, 0, limit)
+    Ok(hits)
 }

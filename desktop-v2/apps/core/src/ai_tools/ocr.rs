@@ -50,7 +50,7 @@ fn grayscale(input: &str) -> Result<(u32, u32, Vec<u8>)> {
     Ok((w, h, gray))
 }
 
-pub(super) fn recognize(input: &str) -> Result<String> {
+pub(crate) fn recognize(input: &str) -> Result<String> {
     let (w, h, gray) = grayscale(input)?;
     ensure!(
         w.max(h) <= OcrEngine::MaxImageDimension()?,

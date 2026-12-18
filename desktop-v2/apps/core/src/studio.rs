@@ -1,6 +1,10 @@
 //! The core owns all paths, installs, writes, review decisions and source snapshots.
 use crate::{remote, session};
+pub(crate) mod agents;
+mod capture;
+pub(crate) mod records;
 mod settings;
+pub(crate) mod sources;
 use anyhow::{bail, ensure, Context, Result};
 use dj_catalog::{candidate_for, Catalog};
 use dj_knowledge::Knowledge;
@@ -137,7 +141,12 @@ struct Pending {
     items: Vec<kb::Draft>,
 }
 pub struct Studio {
+    scan: capture::Scan,
+
+    source_pending: Option<sources::Pending>,
+    agent_runtime: agents::Runtime,
     root: PathBuf,
+    home: PathBuf,
     options: Options,
     ai: crate::ai::Service,
     prefs: crate::prefs::Service,
@@ -151,6 +160,7 @@ pub struct Studio {
     files: Workspace,
     kb: Knowledge,
     pending: Option<Pending>,
+    summary: Option<kb::Turn>,
 }
 pub(crate) fn safe_source(path: &Path) -> Result<()> {
     // Compare normal directory components, including relocated and named
@@ -165,6 +175,15 @@ pub(crate) fn safe_source(path: &Path) -> Result<()> {
             "不允许访问豆角应用及配置目录"
         );
     }
+    if path.is_absolute() {
+        ensure!(
+            !path
+                .ancestors()
+                .skip(1)
+                .any(|p| p.join(".kb").join("kb.json").is_file()),
+            "不能从 1.x 知识库读写文件，请先复制到独立位置"
+        );
+    }
     Ok(())
 }
 fn clean_title(s: &str) -> String {
@@ -176,7 +195,13 @@ fn clean_title(s: &str) -> String {
         .take(128)
         .collect()
 }
+pub(crate) fn kb_home(root: &Path) -> Result<PathBuf> {
+    capture::storage::home(root)
+}
 impl Studio {
+    pub(crate) fn kb_path(&self) -> PathBuf {
+        self.home.clone()
+    }
     pub fn new(root: &Path, profile: &str, repo: &Path, key: VerifyingKey) -> Result<Self> {
         let mut files = Workspace::open(root)?;
         let mut startup_notice = String::new();
@@ -189,8 +214,17 @@ impl Studio {
         let mut ai = crate::ai::Service::open(root)?;
         ai.set_proxy(prefs.proxy()?);
         let options = crate::vault::load(&root.join("general.dat"))?;
+        let home = kb_home(root).unwrap_or_else(|_| {
+            startup_notice =
+                "自定义知识库不可用，本次使用本机默认库。请在知识库设置重新选择目录。".into();
+            root.to_path_buf()
+        });
         Ok(Self {
             root: root.to_owned(),
+            scan: Default::default(),
+
+            source_pending: None,
+            agent_runtime: Default::default(),
             ai,
             prefs,
             options,
@@ -202,11 +236,16 @@ impl Studio {
             md: Panel::open(root, &key, Tool::Markdown)?,
             library: Panel::open(root, &key, Tool::Knowledge)?,
             files,
-            kb: Knowledge::open(root)?,
+            kb: Knowledge::open(&home)?,
+            home,
             pending: None,
+            summary: None,
         })
     }
     pub fn stop(&mut self) {
+        {
+            self.source_pending = None;
+        }
         self.md.stop();
         self.library.stop();
         self.pending = None;
@@ -255,6 +294,9 @@ impl Studio {
     }
     pub fn apply(&mut self, op: Op) -> Result<Update> {
         use Op::*;
+        if !matches!(op, ContinueDigest) {
+            self.summary = None;
+        }
         if !matches!(op, Commit(_)) {
             self.pending = None;
         }
@@ -273,6 +315,10 @@ impl Studio {
                     files: Box::new(self.files.handle(File::List { dir: String::new() })?),
                 })
             }
+            Agents(action) => self.agent_action(*action),
+            Sources(action) => self.source_action(*action),
+            Records(action) => self.record_action(*action),
+            Capture(action) => self.capture_action(*action),
             Settings => Ok(Update::Configuration(self.configuration(String::new())?)),
             Tools(_) => bail!("工具请求由托盘宿主管理"),
             Configure(options) => self.configure(options),
@@ -295,8 +341,27 @@ impl Studio {
             RestoreConfig(nonce) => self.restore_config(nonce),
             CancelRestore => Ok(Update::Notice("已取消，配置未变更".into())),
             DownloadModel(id) => self.download_model(&id),
-            IndexStatus | Rebuild(_) | Hybrid { .. } | AskModel { .. } => self.query(op),
+            RenameChat(..)
+            | ChatPage(..)
+            | Digest { .. }
+            | ContinueDigest
+            | IndexStatus
+            | Rebuild(_)
+            | Hybrid { .. }
+            | AskModel { .. } => self.query(op),
             Manage(tool, operation) => {
+                if tool == Tool::Knowledge
+                    && matches!(
+                        operation,
+                        dj_studio::Manage::Enable(false) | dj_studio::Manage::Uninstall
+                    )
+                {
+                    sources::cancel_all();
+                    self.agent_runtime = Default::default();
+                    self.source_pending = None;
+                    capture::disable(&self.root, &self.profile)?;
+                    self.scan = Default::default();
+                }
                 let target = if tool == Tool::Markdown {
                     &mut self.md
                 } else {
@@ -405,8 +470,8 @@ impl Studio {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 ensure!(
-                    ext.len() <= 12 && f.metadata()?.len() <= 16 << 20,
-                    "导入文件最大 16 MiB"
+                    ext.len() <= 12 && f.metadata()?.len() <= 100 << 20,
+                    "导入文件最大 100 MiB"
                 );
                 let body = self.library.run("extract", "", &ext, Some(f))?;
                 let category = if matches!(ext.as_str(), "json" | "jsonl") {

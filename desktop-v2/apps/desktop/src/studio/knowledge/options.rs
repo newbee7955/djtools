@@ -34,6 +34,7 @@ impl Desktop {
             .map(|p| format!("{}  ·  {}", p.name, p.model))
             .unwrap_or_else(|| "尚未分配问答模型".to_string());
         col().id("kb-options").overflow_y_scroll().flex_1().p_6().gap_4()
+        .child(self.capture_settings(cx))
         .child(card().flex_none()
             .child(row().child(title("默认问答方式")).child(div().flex_1())
                 .child(btn(cx,"bind-ask","前往 AI 服务",false,|s,w,cx|s.open_ai(1,w,cx))))

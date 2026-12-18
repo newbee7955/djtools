@@ -110,7 +110,14 @@ pub fn developer_manifest(ver: &str, commands: Vec<Command>) -> Manifest {
     }
 }
 pub fn panel_manifest(id: &str) -> Result<Manifest> {
-    let mut m = developer_manifest("2.0.0", vec![]);
+    let mut m = developer_manifest(
+        if id == "knowledge-base" {
+            "2.0.1"
+        } else {
+            "2.0.0"
+        },
+        vec![],
+    );
     type PanelSpec<'a> = (
         &'a str,
         &'a str,

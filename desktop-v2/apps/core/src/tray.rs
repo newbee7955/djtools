@@ -16,6 +16,49 @@ use windows_sys::Win32::{
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
+const QUEUE: u32 = WM_APP + 5;
+const REGISTER_CAPTURE: u32 = WM_APP + 6;
+static CLIP: AtomicU32 = AtomicU32::new(0);
+static SHOT: AtomicU32 = AtomicU32::new(0);
+fn bind_capture(which: u32, k: (u32, u32)) -> Result<()> {
+    let hwnd = TRAY_HWND.load(Ordering::Acquire) as HWND;
+    let code = k.0 | (k.1 << 16);
+    if hwnd.is_null() {
+        ensure!(code == 0, "托盘尚未启动");
+        return Ok(());
+    }
+    ensure!(
+        unsafe { SendMessageW(hwnd, REGISTER_CAPTURE, which as WPARAM, code as LPARAM) } == 1,
+        "快捷键已被占用，请重新选择"
+    );
+    Ok(())
+}
+pub fn capture_keys(clip: &str, shot: &str) -> Result<()> {
+    let a = crate::shell::hotkey(clip)?;
+    let b = crate::shell::hotkey(shot)?;
+    ensure!(a.1 == 0 || a != b, "两个快捷键不能相同");
+    let prior = [CLIP.load(Ordering::Acquire), SHOT.load(Ordering::Acquire)];
+    bind_capture(1, (0, 0))?;
+    bind_capture(2, (0, 0))?;
+    if let Err(e) = bind_capture(1, a).and_then(|_| bind_capture(2, b)) {
+        let _ = bind_capture(1, (0, 0));
+        let _ = bind_capture(2, (0, 0));
+        for (i, v) in prior.into_iter().enumerate() {
+            let _ = bind_capture(i as u32 + 1, (v & 0xffff, v >> 16));
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+pub fn keys_match(p: &dj_studio::capture::Prefs) -> bool {
+    [&p.clipboard, &p.screenshot]
+        .into_iter()
+        .zip([&CLIP, &SHOT])
+        .all(|(k, v)| {
+            crate::shell::hotkey(k)
+                .is_ok_and(|(m, key)| v.load(Ordering::Acquire) == (m | (key << 16)))
+        })
+}
 const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
 const SHORTCUT: u32 = WM_APP + 4;
@@ -107,6 +150,34 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
         }
         TRAY if l as u32 == WM_LBUTTONUP => event(Event::Open),
+        QUEUE => {
+            if SetTimer(hwnd, 42, 550, None) == 0 {
+                event(Event::Capture(0));
+            }
+        }
+        WM_TIMER if w == 42 => {
+            KillTimer(hwnd, 42);
+            event(Event::Capture(0));
+        }
+        REGISTER_CAPTURE if (1..=2).contains(&w) => {
+            let state = if w == 1 { &CLIP } else { &SHOT };
+            let code = l as u32;
+            let id = w as i32 + 100;
+            if state.load(Ordering::Acquire) == code {
+                return 1;
+            }
+            if state.swap(0, Ordering::AcqRel) != 0 {
+                UnregisterHotKey(hwnd, id);
+            }
+            if code != 0 {
+                if RegisterHotKey(hwnd, id, code & 0xffff, code >> 16) == 0 {
+                    return 0;
+                }
+                state.store(code, Ordering::Release);
+            }
+            return 1;
+        }
+        WM_HOTKEY if w == 101 || w == 102 => event(Event::Capture((w - 100) as u8)),
         OPEN => event(Event::Open),
         WM_HOTKEY if w != 0 && w as u32 == ACTIVE_KEY.load(Ordering::Acquire) => event(Event::Open),
         SHORTCUT => {
@@ -149,7 +220,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     }
     0
 }
-pub fn run(profile: &str, hidden: bool, sender: Sender<Event>, shortcut: Shortcut) -> Result<()> {
+pub fn run(
+    profile: &str,
+    hidden: bool,
+    sender: Sender<Event>,
+    shortcut: Shortcut,
+    ingest: bool,
+    capture: dj_studio::capture::Prefs,
+) -> Result<()> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     let class = wide(&format!("Doujiao2.Tray.{profile}"));
     unsafe {
@@ -166,7 +244,7 @@ pub fn run(profile: &str, hidden: bool, sender: Sender<Event>, shortcut: Shortcu
                 let hwnd = FindWindowW(class.as_ptr(), null());
                 if !hwnd.is_null() {
                     if !hidden {
-                        PostMessageW(hwnd, OPEN, 0, 0);
+                        PostMessageW(hwnd, if ingest { QUEUE } else { OPEN }, 0, 0);
                     }
                     return Ok(());
                 }
@@ -203,9 +281,14 @@ pub fn run(profile: &str, hidden: bool, sender: Sender<Event>, shortcut: Shortcu
         if set_shortcut(shortcut).is_err() && !hidden {
             alert("偏好中的快捷键已被占用。请在应用设置中重新选择。")
         }
-        if !hidden {
+        event(Event::Started);
+        let _ = capture_keys(&capture.clipboard, &capture.screenshot);
+        if ingest {
+            PostMessageW(hwnd, QUEUE, 0, 0);
+        } else if !hidden {
             event(Event::Open);
         }
+
         let mut m = MSG::default();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

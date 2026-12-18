@@ -13,6 +13,7 @@ use std::{
 use url::Url;
 
 mod http;
+mod offline;
 #[cfg(test)]
 mod tests;
 
@@ -402,8 +403,13 @@ impl Service {
                 let source = PathBuf::from(directory)
                     .canonicalize()
                     .context("导入目录无效")?;
-                crate::studio::safe_source(&source.join("config.json"))?;
-                dj_embeddings::import_model(&self.root, &model, &source)?;
+                if source.is_file() {
+                    crate::studio::safe_source(&source)?;
+                    offline::install(&self.root, &source, &model)?;
+                } else {
+                    crate::studio::safe_source(&source.join("config.json"))?;
+                    dj_embeddings::import_model(&self.root, &model, &source)?;
+                }
                 format!("{model} 已校验并导入")
             }
             Op::ClearUsage => {

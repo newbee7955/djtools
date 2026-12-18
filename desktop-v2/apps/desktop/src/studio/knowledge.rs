@@ -35,13 +35,19 @@ fn detail(c: &kb::Card) -> String {
 impl Desktop {
     pub(super) fn list_notes(&mut self, filter: Filter, offset: usize, cx: &mut Ctx) {
         let query = self.val("query", cx);
-        if filter == Filter::Search && self.desk.options.semantic && !query.trim().is_empty() {
+        let facets = self.facets(cx);
+        let hybrid = self.desk.options.semantic && !query.trim().is_empty();
+        if filter == Filter::Search && (hybrid || !facets.empty()) {
+            if facets.invalid_dates {
+                return self.alert("请修正筛选日期", cx);
+            }
             let op = Op::Hybrid {
-                key: self.desk.ai.embedding_id(),
+                key: hybrid.then(|| self.desk.ai.embedding_id()),
+                facets: Box::new(facets),
                 query: query.clone(),
                 offset,
             };
-            if self.vector_remote() {
+            if hybrid && self.vector_remote() {
                 self.confirm(
                     format!(
                         "允许本次向以下向量模型发送检索词？\n\n{}\n\n{}",
@@ -70,6 +76,14 @@ impl Desktop {
         self.request(op, Some(Page::Library), cx)
     }
     fn back_notes(&mut self, w: &mut Window, cx: &mut Ctx) {
+        if matches!(
+            self.desk.return_to,
+            Page::Records | Page::Timeline | Page::Capture | Page::Connections | Page::Agents
+        ) {
+            let p = self.desk.return_to;
+            self.navigate(p, w, cx);
+            return;
+        }
         if self.desk.return_to == Page::Ask || self.desk.return_to == Page::Editor {
             let p = self.desk.return_to;
             self.desk.return_to = Page::Library;
@@ -234,6 +248,29 @@ impl Desktop {
             }))
             .child(badge(status(c)))
             .child(div().flex_1());
+        if self.desk.lib.historical {
+            actions = actions.child(btn(
+                cx,
+                "restore-snapshot",
+                "恢复此版本",
+                true,
+                move |s, _, cx| s.restore_record_version(id, version, cx),
+            ))
+        } else if self.desk.return_to != Page::Ask && !self.desk.lib.versions.is_empty() {
+            actions = actions.child(btn(
+                cx,
+                "origin-details",
+                "查看来源",
+                false,
+                move |s, _, cx| {
+                    s.request(
+                        Op::Sources(Box::new(dj_studio::sources::Op::Inspect(id))),
+                        Some(Page::Connections),
+                        cx,
+                    )
+                },
+            ))
+        }
         let mut changes = vec![];
         if self.desk.return_to == Page::Ask
             || self.desk.lib.versions.is_empty()
@@ -373,6 +410,31 @@ impl Desktop {
                     .child(history),
             )
     }
+    fn summarize_results(&mut self, cx: &mut Ctx) {
+        let Some(model) = self.desk.ai.chat("ask") else {
+            return self.alert("请先在应用设置的 AI 服务中配置问答模型", cx);
+        };
+        let items: Vec<_> = self
+            .desk
+            .lib
+            .cards
+            .iter()
+            .take(12)
+            .map(|c| (c.id, c.version))
+            .collect();
+        let text = format!(
+            "允许向 {} 的 {} 发送本次检索词及前 {} 篇已发布结果的标题和正文摘录并生成摘要？",
+            model.base_url,
+            model.model,
+            items.len()
+        );
+        let op = Op::Digest {
+            selection: dj_studio::selection(model),
+            query: self.desk.query.clone(),
+            items,
+        };
+        self.confirm(text, cx, move |s, _, cx| s.request(op, None, cx))
+    }
     fn collection(&self, cx: &mut Ctx) -> impl IntoElement {
         let d = &self.desk;
         let v = &d.lib;
@@ -509,9 +571,25 @@ impl Desktop {
                                 _ => "资料管理",
                             }))
                             .child(div().flex_1())
+                            .when(d.filter == Filter::Search && !v.cards.is_empty(), |r| {
+                                r.child(btn(cx, "digest", "摘要", false, |s, _, cx| {
+                                    s.summarize_results(cx)
+                                }))
+                                .child(btn(
+                                    cx,
+                                    "ask-hits",
+                                    "在此范围提问",
+                                    false,
+                                    |s, w, cx| {
+                                        let q = s.desk.query.clone();
+                                        s.set("ask", &q, w, cx);
+                                        s.navigate(Page::Ask, w, cx)
+                                    },
+                                ))
+                            })
                             .child(btn(cx, "import-note", "导入文件", false, |s, _, cx| {
                                 s.pick(Pick::Open, cx, |s, path, _, cx| {
-                                    s.request(Op::PreviewSource(path), None, cx)
+                                    s.start_scan(vec![path], cx)
                                 })
                             }))
                             .child(btn(
@@ -537,6 +615,35 @@ impl Desktop {
                                 |s, _, cx| s.list_notes(s.desk.filter, 0, cx),
                             )),
                     )
+                    .when(d.filter == Filter::Search, |v| {
+                        v.child(self.filters_view(cx))
+                    })
+                    .when(!d.partial.is_empty(), |v| {
+                        v.child(label(d.partial.clone()).line_clamp(4))
+                    })
+                    .when_some(d.digest.as_ref(), |v, t| {
+                        v.child(
+                            card()
+                                .flex_none()
+                                .id("kb-summary")
+                                .max_h(px(210.))
+                                .overflow_y_scroll()
+                                .child(row().child(title("检索摘要")).child(div().flex_1()).child(
+                                    btn(cx, "digest-chat", "转入问答", true, |s, _, cx| {
+                                        s.request(Op::ContinueDigest, Some(Page::Ask), cx)
+                                    }),
+                                ))
+                                .child(md(&t.answer))
+                                .child(hint(
+                                    t.citations
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, c)| format!("[{}] {}", i + 1, c.title))
+                                        .collect::<Vec<_>>()
+                                        .join("   "),
+                                )),
+                        )
+                    })
                     .child(list)
                     .child(pager),
             )
@@ -554,18 +661,14 @@ impl Desktop {
     }
     fn switch_tab(&mut self, n: usize, w: &mut Window, cx: &mut Ctx) {
         match n {
-            0 | 2 | 3 => {
+            0 => {
                 self.set("query", "", w, cx);
-                self.list_notes(
-                    match n {
-                        0 => Filter::Search,
-                        3 => Filter::Review,
-                        _ => Filter::All,
-                    },
-                    0,
-                    cx,
-                )
+                self.list_notes(Filter::Search, 0, cx)
             }
+            2 => self.navigate(Page::Records, w, cx),
+            3 => self.navigate(Page::Capture, w, cx),
+            6 => self.navigate(Page::Timeline, w, cx),
+            7 => self.navigate(Page::Agents, w, cx),
             1 => self.navigate(Page::Ask, w, cx),
             4 => self.navigate(Page::Connections, w, cx),
             _ => self.navigate(Page::KnowledgeSettings, w, cx),
@@ -574,6 +677,10 @@ impl Desktop {
     pub(super) fn library_view(&self, cx: &mut Ctx) -> AnyElement {
         let d = &self.desk;
         let current = match d.page {
+            Page::Records => 2,
+            Page::Capture => 3,
+            Page::Timeline => 6,
+            Page::Agents => 7,
             Page::Ask => 1,
             Page::Connections => 4,
             Page::KnowledgeSettings => 5,
@@ -598,6 +705,8 @@ impl Desktop {
             "收录与审核",
             "数据来源",
             "知识库设置",
+            "时间线",
+            "AI 会话",
         ]
         .into_iter()
         .enumerate()
@@ -613,7 +722,10 @@ impl Desktop {
         let content = match d.page {
             Page::Compose => self.compose_view(cx).into_any_element(),
             Page::Article => self.article_view(cx).into_any_element(),
-            Page::Connections => self.connections(cx).into_any_element(),
+            Page::Connections => self.sources_view(cx).into_any_element(),
+            Page::Records | Page::Timeline => self.records_view(cx).into_any_element(),
+            Page::Capture => self.capture_view(cx).into_any_element(),
+            Page::Agents => self.agents_view(cx).into_any_element(),
             Page::Ask => self.chat(cx).into_any_element(),
             Page::KnowledgeSettings => self.knowledge_settings(cx).into_any_element(),
             _ => self.collection(cx).into_any_element(),
@@ -629,5 +741,10 @@ impl Desktop {
 fn md(s: &str) -> AnyElement {
     dj_markdown::render_preview(s)
 }
+pub(super) mod agents;
+pub(super) mod capture;
 mod conversation;
+pub(super) mod filters;
 mod options;
+pub(super) mod records;
+pub(super) mod sources;

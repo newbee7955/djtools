@@ -125,8 +125,10 @@ pub fn serve(
                     done: false,
                 };
                 let mut bytes = vec![];
-                (&mut chunks).take((16 << 20) + 1).read_to_end(&mut bytes)?;
-                ensure!(chunks.done, "文件超过 16 MiB 或未传输完成");
+                (&mut chunks)
+                    .take((100 << 20) + 1)
+                    .read_to_end(&mut bytes)?;
+                ensure!(chunks.done, "文件超过 100 MiB 或未传输完成");
                 hash(&extension, &mut io::Cursor::new(bytes))
             }
             _ => bail!("invalid operation"),

@@ -233,6 +233,12 @@ pub fn external(path: &Path, profile: &Path) -> Result<()> {
         count > 0 && !a.starts_with(&b) && !b.starts_with(&a),
         "拒绝卷根目录或配置目录"
     );
+    ensure!(
+        !path
+            .ancestors()
+            .any(|p| p.join(".kb").join("kb.json").is_file()),
+        "不能使用 1.x 知识库目录"
+    );
     Ok(())
 }
 pub fn valid_token(id: &str) -> bool {

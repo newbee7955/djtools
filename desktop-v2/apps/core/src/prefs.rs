@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 mod media;
 mod network;
 mod package;
-mod platform;
+pub(crate) mod platform;
 #[cfg(test)]
 mod tests;
 mod transfer;

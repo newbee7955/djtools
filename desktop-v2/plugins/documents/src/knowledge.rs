@@ -233,7 +233,7 @@ fn extract(kind: &str, b: &[u8]) -> Output {
 fn main() {
     let _ = dj_plugin_sdk::serve(
         "knowledge-base",
-        "2.0.0",
+        "2.0.1",
         vec!["summarize".into(), "extract".into()],
         |action, s, _, _| {
             if action == "summarize" {

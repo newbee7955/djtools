@@ -61,6 +61,8 @@ impl Desktop {
                     .update_in(cx, |s, w, cx| match reply {
                         Server::Tools(r) => s.apply(*r, w, cx),
                         Server::Studio(result) => s.received(*result, w, cx),
+                        Server::Progress(part) => s.receive_part(part, cx),
+                        Server::Capture(kind) => s.incoming_capture(kind, w, cx),
                         Server::Failed(e) => s.failed(e, cx),
                         Server::RequestQuit => {
                             w.activate_window();
@@ -328,7 +330,7 @@ fn main() {
                 ..Default::default()
             };
             let task = gpui_kit::open_window(options, cx, |window, cx| {
-                window.set_window_title("豆角 2.0  ·  Preview 3");
+                window.set_window_title("豆角 2.0  ·  Preview 4");
                 cx.new(|cx| Desktop::new(window, cx))
             });
             cx.spawn(async move |cx| {

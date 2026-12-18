@@ -142,7 +142,7 @@ fn markdown(state: &State, name: &str, a: Arguments) -> Result<Value> {
     Ok(json!({"path":a.path,"created":true}))
 }
 fn knowledge(state: &State, name: &str, a: Arguments) -> Result<Value> {
-    let mut kb = Knowledge::open(&state.root)?;
+    let mut kb = Knowledge::open(&crate::studio::kb_home(&state.root)?)?;
     match name {
         "kb_search" => {
             let limit = a.limit.unwrap_or(10);
@@ -195,6 +195,7 @@ fn knowledge(state: &State, name: &str, a: Arguments) -> Result<Value> {
                 private: opts.private_first,
                 body: a.text,
                 category: "AI 工具".into(),
+                tags: vec!["来源:MCP".into()],
                 ..Default::default()
             }))?;
             Ok(json!({"received":true,"notice":"新增资料仅进入待审，重复正文不另建资料"}))

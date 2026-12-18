@@ -119,6 +119,7 @@ pub fn check(dir: &Path, key: VerifyingKey) -> Result<()> {
     ensure!(s.options == saved_options);
     ensure!(s
         .apply(Op::AskModel {
+            facets: Default::default(),
             selection: Some("stale".into()),
             vectors: None,
             conversation: None,
@@ -208,6 +209,83 @@ pub fn check(dir: &Path, key: VerifyingKey) -> Result<()> {
         Update::Batch { .. }
     ));
     s.apply(Op::Abort)?;
+    {
+        use dj_studio::capture::Op as C;
+        let cap = |s: &mut Studio, op| -> Result<dj_studio::capture::View> {
+            let Update::Capture(v) = s.apply(Op::Capture(Box::new(op)))? else {
+                bail!("capture")
+            };
+            Ok(*v)
+        };
+        let file = temp.path().join("右键验收.md");
+        std::fs::write(&file, "# 验收\n一份隔离测试文件")?;
+        crate::shell::queue(&root, vec![file.to_string_lossy().into_owned()])?;
+        let view = cap(&mut s, C::Queue)?;
+        ensure!(
+            view.files.len() == 1 && !view.files[0].blocked,
+            "右键队列未载入"
+        );
+        let token = view.token;
+        let done = cap(
+            &mut s,
+            C::Process {
+                token,
+                index: 0,
+                archive: Some(true),
+                vision: None,
+            },
+        )?;
+        ensure!(
+            done.reviews == view.reviews + 1 && done.jobs[0].undo,
+            "右键收录失败 {:?}",
+            done.jobs
+        );
+        ensure!(
+            cap(
+                &mut s,
+                C::Process {
+                    token,
+                    index: 0,
+                    archive: Some(true),
+                    vision: None
+                }
+            )
+            .is_err(),
+            "已使用的导入请求不应再次提交"
+        );
+        ensure!(
+            std::fs::read_dir(root.join("assets"))?.next().is_some(),
+            "未写入归档副本"
+        );
+        let after = cap(&mut s, C::Undo(done.jobs[0].id))?;
+        ensure!(
+            after.reviews == view.reviews
+                && !after.jobs[0].undo
+                && after.files[0].status == "已撤销"
+        );
+        let view = cap(&mut s, C::Scan(vec![file.to_string_lossy().into_owned()]))?;
+        std::fs::write(&file, "# 发生了未授权变化")?;
+        let bad = cap(
+            &mut s,
+            C::Process {
+                token: view.token,
+                index: 0,
+                archive: None,
+                vision: None,
+            },
+        )?;
+        ensure!(
+            bad.reviews == view.reviews && bad.jobs[0].entry.is_none(),
+            "预览之后文件变化仍被导入"
+        );
+        for op in [
+            Op::Records(Box::new(dj_studio::records::Op::Refresh)),
+            Op::Agents(Box::new(dj_studio::agents::Op::Refresh)),
+            Op::Sources(Box::new(dj_studio::sources::Op::Refresh)),
+        ] {
+            s.apply(op)?;
+        }
+    }
     s.apply(Op::Manage(Tool::Knowledge, Admin::Enable(false)))?;
     ensure!(s.apply(Op::Knowledge(list(Filter::All))).is_err());
     s.apply(Op::Manage(Tool::Knowledge, Admin::Enable(true)))?;

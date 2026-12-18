@@ -3,14 +3,16 @@ mod ai;
 mod ai_tools;
 mod net;
 mod prefs;
+mod progress;
 mod remote;
 mod session;
+mod shell;
 mod smoke;
 mod studio;
 mod tray;
 mod vault;
 use anyhow::{bail, ensure, Context, Result};
-use dj_contract::{valid_profile, Reply, Request};
+use dj_contract::{Reply, Request};
 use dj_studio::{read, write, Client, Server};
 use ed25519_dalek::VerifyingKey;
 use session::{Interrupt, Session};
@@ -26,6 +28,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 enum Event {
     Open,
+    Started,
+    Capture(u8),
     User(u64, Client),
     Gone(u64),
     RequestQuit(isize),
@@ -33,6 +37,8 @@ enum Event {
 }
 struct Window {
     child: Child,
+    pipe: progress::Pipe,
+    stop: progress::Cancel,
     id: u64,
     session: Session,
     docs: studio::Studio,
@@ -49,7 +55,7 @@ impl Window {
         self.respond(Server::Tools(Box::new(msg)))
     }
     fn respond(&mut self, msg: Server) -> Result<()> {
-        write(self.child.stdin.as_mut().context("桌面连接中断")?, &msg)
+        write(&mut *self.pipe.lock().unwrap(), &msg)
     }
     fn launch(
         root: &Path,
@@ -70,9 +76,22 @@ impl Window {
             .spawn()
             .context("无法启动原生界面")?;
         let mut stdout = child.stdout.take().unwrap();
+        let pipe = std::sync::Arc::new(std::sync::Mutex::new(
+            child.stdin.take().context("桌面连接中断")?,
+        ));
+        let stop = progress::Cancel::default();
+        let cancel = stop.clone();
         let id = rand::random();
         thread::spawn(move || {
             while let Ok(req) = read::<Client>(&mut stdout) {
+                use std::sync::atomic::Ordering;
+                if matches!(&req, Client::Cancel) {
+                    cancel.store(true, Ordering::Release);
+                    continue;
+                }
+                if matches!(&req, Client::Studio(_)) {
+                    cancel.store(false, Ordering::Release);
+                }
                 if matches!(&req,Client::Tools(x) if matches!(**x, Request::Cancel | Request::Exit))
                 {
                     if let Some(k) = kill.lock().unwrap().take() {
@@ -89,10 +108,13 @@ impl Window {
             if let Some(k) = kill.lock().unwrap().take() {
                 k.stop();
             }
+            cancel.store(true, std::sync::atomic::Ordering::Release);
             let _ = tx.send(Event::Gone(id));
         });
         Ok(Self {
             child,
+            pipe,
+            stop,
             id,
             session,
             docs,
@@ -109,7 +131,7 @@ fn serve(
 ) {
     let mut window: Option<Window> = None;
     let mut tray_handle = None;
-    let mut local_tools = ai_tools::Service::open(&root);
+    let mut local_tools = Err(anyhow::anyhow!("服务尚未启动"));
     while let Ok(event) = rx.recv() {
         match event {
             Event::RequestQuit(handle) => {
@@ -121,9 +143,21 @@ fn serve(
                 }
                 tray::finish(handle);
             }
-            Event::Open => {
+            Event::Started => {
+                local_tools = ai_tools::Service::open(&root);
+                studio::sources::schedule(root.clone(), key);
+            }
+            Event::Open | Event::Capture(_) => {
+                let capture = if let Event::Capture(kind) = event {
+                    Some(kind)
+                } else {
+                    None
+                };
                 if let Some(w) = window.as_mut() {
                     if w.child.try_wait().ok() == Some(None) && w.send(Reply::Focus).is_ok() {
+                        if let Some(kind) = capture {
+                            let _ = w.respond(Server::Capture(kind));
+                        }
                         continue;
                     }
                 }
@@ -132,7 +166,12 @@ fn serve(
                 }
                 window.take();
                 match Window::launch(&root, &profile, &dir, key, tx.clone()) {
-                    Ok(w) => window = Some(w),
+                    Ok(mut w) => {
+                        if let Some(kind) = capture {
+                            let _ = w.respond(Server::Capture(kind));
+                        }
+                        window = Some(w)
+                    }
                     Err(e) => tray::alert(&format!("{e:#}")),
                 }
             }
@@ -147,6 +186,7 @@ fn serve(
                     continue;
                 };
                 let req = match req {
+                    Client::Cancel => continue,
                     Client::Quit => {
                         if let Some((_, handle)) =
                             tray_handle.take().filter(|(target, _)| *target == id)
@@ -161,6 +201,17 @@ fn serve(
                     }
                     Client::Studio(op) => {
                         w.session.close();
+                        let _progress = progress::Guard::start(
+                            &w.pipe,
+                            &w.stop,
+                            matches!(
+                                &*op,
+                                dj_studio::Op::AskModel {
+                                    selection: Some(_),
+                                    ..
+                                } | dj_studio::Op::Digest { .. }
+                            ),
+                        );
                         let result = match *op {
                             dj_studio::Op::Tools(action) => match &mut local_tools {
                                 Ok(service) => service
@@ -242,22 +293,12 @@ fn serve(
     }
 }
 fn run() -> Result<()> {
-    let mut profile = "phase2".to_string();
-    let mut hidden = false;
-    let mut smoke = false;
-    let mut args = std::env::args().skip(1);
-    while let Some(opt) = args.next() {
-        match opt.as_str() {
-            "--profile" => profile = args.next().context("缺少配置名")?,
-            "--hidden" => hidden = true,
-            "--self-test" => smoke = true,
-            _ => bail!("不支持的启动参数"),
-        }
-    }
-    ensure!(
-        valid_profile(&profile),
-        "配置名仅接受小写英文、数字和短横线"
-    );
+    let shell::Launch {
+        profile,
+        hidden,
+        smoke,
+        paths,
+    } = shell::parse(std::env::args().skip(1))?;
     let bytes = hex::decode(
         option_env!("DJ_VERIFY_KEY").context("请运行 build.ps1 构建含离线公钥的宿主")?,
     )?;
@@ -270,6 +311,12 @@ fn run() -> Result<()> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少本地应用目录")?)
         .join("Doujiao2/profiles")
         .join(&profile);
+    let ingest = !paths.is_empty();
+    if ingest {
+        shell::queue(&root, paths)?
+    }
+    let capture = crate::vault::load::<dj_studio::capture::Prefs>(&root.join("capture.dat"))
+        .unwrap_or_default();
     let (tx, rx) = mpsc::channel();
     let sender = tx.clone();
     let worker = profile.clone();
@@ -277,7 +324,7 @@ fn run() -> Result<()> {
         .unwrap_or_default()
         .shortcut;
     let controller = thread::spawn(move || serve(worker, dir, root, key, tx, rx));
-    let r = tray::run(&profile, hidden, sender.clone(), shortcut);
+    let r = tray::run(&profile, hidden, sender.clone(), shortcut, ingest, capture);
     let _ = sender.send(Event::Exit);
     let _ = controller.join();
     r

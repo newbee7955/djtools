@@ -1,5 +1,9 @@
 //! Single-profile service. Owner operations must only be dispatched by the trusted host.
 mod chat;
+mod native;
+pub mod records;
+mod scope;
+use dj_knowledge_model::records::Facets;
 mod search;
 mod store;
 mod vector;
