@@ -93,6 +93,17 @@ fn build(v: &str) -> Result<Vec<u8>> {
     Ok(fs::read(target().join("release/dj-dev-toys.exe"))?)
 }
 fn package(dir: &Path, key: &SigningKey) -> Result<()> {
+    cargo(&["build", "--release", "--locked", "-p", "dj-documents"])?;
+    for (id, binary) in [
+        ("markdown-editor", "dj-markdown.exe"),
+        ("knowledge-base", "dj-knowledge.exe"),
+    ] {
+        let m = dj_catalog::panel_manifest(id)?;
+        let image = fs::read(target().join("release").join(binary))?;
+        let path = pack(dir, &m, &image, key, now() + 365 * 24 * 3600)?;
+        ensure!(inspect(&path, &key.verifying_key())? == m);
+        println!("signed panel {id} {}", m.version);
+    }
     for version in ["2.0.0", "2.0.1"] {
         let m = manifest(version);
         let image = build(version)?;

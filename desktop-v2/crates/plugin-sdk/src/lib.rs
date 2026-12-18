@@ -110,6 +110,25 @@ pub fn serve(
                 ensure!(data.done, "file stream truncated");
                 answer
             }
+            Message::BeginExtract {
+                generation: g,
+                extension,
+            } if g == generation
+                && id == "knowledge-base"
+                && actions.iter().any(|s| s == "extract")
+                && extension.len() <= 12 =>
+            {
+                let mut chunks = Chunks {
+                    reader: &mut r,
+                    index: &mut nth,
+                    bytes: io::Cursor::default(),
+                    done: false,
+                };
+                let mut bytes = vec![];
+                (&mut chunks).take((16 << 20) + 1).read_to_end(&mut bytes)?;
+                ensure!(chunks.done, "文件超过 16 MiB 或未传输完成");
+                hash(&extension, &mut io::Cursor::new(bytes))
+            }
             _ => bail!("invalid operation"),
         };
         let response = match result {

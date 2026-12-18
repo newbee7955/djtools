@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 extern crate gpui_kit as gpui;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use dj_contract::{is_stream_hash, read, write, Command, Reply, Request, Status};
+use dj_contract::{is_stream_hash, write, Command, Reply, Request, Status};
+use dj_studio::{Client, Server};
 use gpui_kit::{
     component::{
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -12,11 +13,14 @@ use gpui_kit::{
 };
 use std::sync::{mpsc, Arc};
 mod dialog;
+use dialog::Pick;
 mod view;
 
 struct Desktop {
+    handle: AnyWindowHandle,
     status: Status,
-    tx: mpsc::Sender<Request>,
+    tx: mpsc::Sender<Client>,
+    desk: view::studio::Book,
     search: Entity<InputState>,
     input: Entity<TextareaState>,
     extra: Entity<TextareaState>,
@@ -38,14 +42,14 @@ impl Desktop {
         std::thread::spawn(move || {
             let mut dst = std::io::stdout().lock();
             while let Ok(req) = out.recv() {
-                if write(&mut dst, &req).is_err() {
+                if dj_studio::write(&mut dst, &req).is_err() {
                     break;
                 }
             }
         });
         std::thread::spawn(move || {
             let mut src = std::io::stdin().lock();
-            while let Ok(reply) = read::<Reply>(&mut src) {
+            while let Ok(reply) = dj_studio::read::<Server>(&mut src) {
                 if incoming.send_blocking(reply).is_err() {
                     break;
                 }
@@ -54,7 +58,17 @@ impl Desktop {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(reply) = rx.recv().await {
                 if this
-                    .update_in(cx, |s, w, cx| s.apply(reply, w, cx))
+                    .update_in(cx, |s, w, cx| match reply {
+                        Server::Tools(r) => s.apply(*r, w, cx),
+                        Server::Studio(result) => s.received(*result, w, cx),
+                        Server::Failed(e) => s.failed(e, cx),
+                        Server::RequestQuit => {
+                            w.activate_window();
+                            if s.should_close(true, cx) {
+                                s.end_session(w)
+                            }
+                        }
+                    })
                     .is_err()
                 {
                     return;
@@ -67,6 +81,8 @@ impl Desktop {
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         let mut s = Self {
+            handle: window.window_handle(),
+            desk: view::studio::Book::new(window, cx),
             tx,
             status: Status::default(),
             search,
@@ -96,7 +112,7 @@ impl Desktop {
             })
             .detach();
         }
-        s.send(Request::Status, cx);
+        s.initialize(window, cx);
         s
     }
     fn send(&mut self, req: Request, cx: &mut Context<Self>) {
@@ -115,7 +131,7 @@ impl Desktop {
             "正在处理…"
         }
         .into();
-        if self.tx.send(req).is_err() {
+        if self.tx.send(Client::Tools(Box::new(req))).is_err() {
             self.notice = "核心服务已退出".into();
             self.warning = true;
             self.busy = false;
@@ -251,18 +267,20 @@ impl Desktop {
         if !self.status.active || self.busy {
             return;
         }
-        let path = if file {
+        if file {
             if !self.status.allow_files {
                 self.alert("请先在插件中心开启所选文件权限", cx);
                 return;
             }
-            let Some(path) = dialog::choose(false) else {
-                return;
-            };
-            Some(path)
-        } else {
-            None
-        };
+            self.pick(Pick::Open, cx, |s, path, w, cx| {
+                s.run_input(Some(path), w, cx)
+            });
+            return;
+        }
+        self.run_input(None, window, cx)
+    }
+    fn run_input(&mut self, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let file = path.is_some();
         let input = if file {
             String::new()
         } else {
@@ -302,15 +320,15 @@ fn main() {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(1100.), px(730.)), cx);
+            let bounds = Bounds::centered(None, size(px(1210.), px(780.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(880.), px(575.))),
+                window_min_size: Some(size(px(1000.), px(635.))),
                 app_id: Some("Doujiao.Desktop.V2".into()),
                 ..Default::default()
             };
             let task = gpui_kit::open_window(options, cx, |window, cx| {
-                window.set_window_title("豆角 2.0  ·  原生工具箱");
+                window.set_window_title("豆角 2.0  ·  第二阶段预览版");
                 cx.new(|cx| Desktop::new(window, cx))
             });
             cx.spawn(async move |cx| {

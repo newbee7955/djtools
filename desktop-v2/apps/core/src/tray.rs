@@ -13,6 +13,12 @@ use windows_sys::Win32::{
 };
 const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
+const ACCEPT_EXIT: u32 = WM_APP + 3;
+pub fn finish(hwnd: isize) {
+    unsafe {
+        PostMessageW(hwnd as HWND, ACCEPT_EXIT, 0, 0);
+    }
+}
 static CHANNEL: OnceLock<Sender<Event>> = OnceLock::new();
 static RECREATE: OnceLock<u32> = OnceLock::new();
 fn wide(s: &str) -> Vec<u16> {
@@ -69,13 +75,17 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             match cmd {
                 1 => event(Event::Open),
                 2 => {
-                    DestroyWindow(hwnd);
+                    event(Event::RequestQuit(hwnd as isize));
                 }
                 _ => {}
             }
         }
         TRAY if l as u32 == WM_LBUTTONUP => event(Event::Open),
         OPEN => event(Event::Open),
+        WM_CLOSE => event(Event::RequestQuit(hwnd as isize)),
+        ACCEPT_EXIT => {
+            DestroyWindow(hwnd);
+        }
         WM_DESTROY => {
             icon(hwnd, NIM_DELETE);
             event(Event::Exit);

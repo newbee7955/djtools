@@ -1,0 +1,414 @@
+//! The core owns all paths, installs, writes, review decisions and source snapshots.
+use crate::{remote, session};
+use anyhow::{bail, ensure, Context, Result};
+use dj_catalog::{candidate_for, Catalog};
+use dj_knowledge::Knowledge;
+use dj_studio::{fs::Op as File, kb::Op as Note, *};
+use dj_supervisor::Worker;
+use dj_workspace::Workspace;
+use ed25519_dalek::VerifyingKey;
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+struct Panel {
+    kind: Tool,
+    db: Catalog,
+    worker: Option<Worker>,
+}
+fn launch(m: &dj_contract::Manifest, bytes: &[u8]) -> Result<Worker> {
+    let actions = m
+        .commands
+        .iter()
+        .filter_map(|c| c.id.split_once('.').map(|v| v.1.into()))
+        .collect::<Vec<_>>();
+    Worker::verified(bytes, &m.id, &m.version, rand::random(), &actions)
+}
+fn health(m: &dj_contract::Manifest, b: &[u8]) -> Result<()> {
+    let mut w = launch(m, b)?;
+    let action = if m.id == MD { "check" } else { "summarize" };
+    let value = w
+        .run(action, "# test", "", None)?
+        .map_err(anyhow::Error::msg)?;
+    ensure!(!value.trim().is_empty(), "插件启动测试失败");
+    w.close();
+    Ok(())
+}
+impl Panel {
+    fn open(root: &Path, key: &VerifyingKey, kind: Tool) -> Result<Self> {
+        Ok(Self {
+            kind,
+            db: Catalog::for_plugin(&root.join("panels").join(kind.id()), key, kind.id())?,
+            worker: None,
+        })
+    }
+    fn state(&self, repo: &Path, key: &VerifyingKey) -> Result<State> {
+        let s = self.db.state()?;
+        let (available, digest) = candidate_for(repo, key, s.active.as_deref(), self.kind.id())
+            .map(|(v, _, d, _)| (v, d))
+            .unwrap_or_default();
+        Ok(State {
+            installed: s.active.is_some(),
+            enabled: s.enabled && !self.db.quarantined()?,
+            version: s.active.unwrap_or_default(),
+            digest,
+            available,
+            previous: s.previous,
+        })
+    }
+    fn stop(&mut self) {
+        if let Some(w) = self.worker.take() {
+            w.close()
+        }
+    }
+    fn manage(&mut self, op: Manage, repo: &Path, key: &VerifyingKey) -> Result<()> {
+        self.stop();
+        match op {
+            Manage::Install { digest } => {
+                let (_, path, _, _) = candidate_for(
+                    repo,
+                    key,
+                    self.db.state()?.active.as_deref(),
+                    self.kind.id(),
+                )
+                .context("无可验证的新版本，请检查离线包")?;
+                self.db.install_pinned(&path, Some(&digest), true, health)?;
+            }
+            Manage::Enable(on) => {
+                if on {
+                    let (m, b) = self.db.verified()?;
+                    health(&m, &b)?;
+                }
+                self.db.enable(on)?;
+            }
+            Manage::Uninstall => self.db.uninstall()?,
+            Manage::Rollback => self.db.rollback(health)?,
+        }
+        Ok(())
+    }
+    fn ensure_ready(&mut self) -> Result<&mut Worker> {
+        let s = self.db.state()?;
+        ensure!(
+            s.active.is_some() && s.enabled && !self.db.quarantined()?,
+            "请先在插件中心安装或启用{}",
+            self.kind.label()
+        );
+        if self.worker.as_ref().is_some_and(|w| !w.alive()) {
+            self.worker.take();
+            self.db.record_crash()?;
+            bail!("插件异常退出，请重试")
+        }
+        if self.worker.is_none() {
+            let (m, b) = self.db.verified()?;
+            self.worker = Some(launch(&m, &b).inspect_err(|_| {
+                let _ = self.db.record_crash();
+            })?);
+        }
+        Ok(self.worker.as_mut().unwrap())
+    }
+    fn run(
+        &mut self,
+        action: &str,
+        text: &str,
+        ext: &str,
+        file: Option<std::fs::File>,
+    ) -> Result<String> {
+        let result = self.ensure_ready()?.run(action, text, ext, file);
+        match result {
+            Ok(r) => {
+                self.db.clear_crashes()?;
+                r.map_err(anyhow::Error::msg)
+            }
+            Err(_) => {
+                self.stop();
+                self.db.record_crash()?;
+                bail!("插件超时或退出，请重试")
+            }
+        }
+    }
+}
+struct Pending {
+    nonce: u64,
+    created: Instant,
+    source: String,
+    items: Vec<kb::Draft>,
+}
+pub struct Studio {
+    profile: String,
+    repo: PathBuf,
+    key: VerifyingKey,
+    md: Panel,
+    library: Panel,
+    files: Workspace,
+    kb: Knowledge,
+    pending: Option<Pending>,
+}
+pub(crate) fn safe_source(path: &Path) -> Result<()> {
+    // Compare normal directory components, including relocated and named
+    // profiles. Never open a protected path just to decide whether to deny it.
+    for dir in path.ancestors().skip(1).filter_map(Path::file_name) {
+        let name = dir.to_string_lossy().to_lowercase();
+        ensure!(
+            !["doujiao", "doujiao2", "djtools", "豆角", "豆角工具箱"]
+                .iter()
+                .any(|root| name == *root
+                    || name.strip_prefix(root).is_some_and(|s| s.starts_with('-'))),
+            "不允许访问豆角应用及配置目录"
+        );
+    }
+    Ok(())
+}
+fn clean_title(s: &str) -> String {
+    Path::new(s)
+        .file_stem()
+        .and_then(|p| p.to_str())
+        .unwrap_or("未命名")
+        .chars()
+        .take(128)
+        .collect()
+}
+impl Studio {
+    pub fn new(root: &Path, profile: &str, repo: &Path, key: VerifyingKey) -> Result<Self> {
+        Ok(Self {
+            profile: profile.into(),
+            repo: repo.into(),
+            key,
+            md: Panel::open(root, &key, Tool::Markdown)?,
+            library: Panel::open(root, &key, Tool::Knowledge)?,
+            files: Workspace::open(root)?,
+            kb: Knowledge::open(root)?,
+            pending: None,
+        })
+    }
+    pub fn stop(&mut self) {
+        self.md.stop();
+        self.library.stop();
+        self.pending = None;
+    }
+    fn shelf(&self) -> Result<Box<Shelf>> {
+        Ok(Box::new(Shelf {
+            profile: self.profile.clone(),
+            md: self.md.state(&self.repo, &self.key)?,
+            kb: self.library.state(&self.repo, &self.key)?,
+        }))
+    }
+    fn preview(&mut self, source: String, items: Vec<kb::Draft>) -> Result<Update> {
+        ensure!(!items.is_empty(), "没有可导入的资料");
+        ensure!(
+            items.len() <= kb::MAX_ITEMS
+                && items.iter().map(|a| a.body.len()).sum::<usize>() <= kb::MAX_BATCH_BYTES,
+            "本次导入最多 200 篇、正文合计 3 MiB"
+        );
+        let mut summary = format!(
+            "已读取 {} 篇资料，将作为待审核内容收录。未审核正文不参与问答。\n",
+            items.len()
+        );
+        for draft in items.iter().take(6) {
+            summary.push_str(&format!(
+                "\n• {}  ·  {} 字",
+                draft.title.chars().take(46).collect::<String>(),
+                draft.body.chars().count()
+            ));
+        }
+        if items.len() > 6 {
+            summary.push_str("\n…")
+        }
+        let nonce = rand::random();
+        self.pending = Some(Pending {
+            nonce,
+            created: Instant::now(),
+            source,
+            items,
+        });
+        Ok(Update::Batch { nonce, summary })
+    }
+    pub fn apply(&mut self, op: Op) -> Result<Update> {
+        use Op::*;
+        if !matches!(op, Commit(_)) {
+            self.pending = None;
+        }
+        let files = |v| Ok(Update::Files(Box::new(v)));
+        let note = |v| Ok(Update::Knowledge(Box::new(v)));
+        match op {
+            Start => {
+                self.stop();
+                Ok(Update::Ready {
+                    profile: self.shelf()?,
+                    files: Box::new(self.files.handle(File::List { dir: String::new() })?),
+                })
+            }
+            Manage(tool, operation) => {
+                let target = if tool == Tool::Markdown {
+                    &mut self.md
+                } else {
+                    &mut self.library
+                };
+                target.manage(operation, &self.repo, &self.key)?;
+                Ok(Update::Managed(self.shelf()?))
+            }
+            Files(cmd) => {
+                self.library.stop();
+                match &cmd {
+                    File::Open { .. }
+                    | File::Save { .. }
+                    | File::Revert { .. }
+                    | File::Create { .. }
+                    | File::Draft { .. }
+                    | File::DiscardDraft { .. }
+                    | File::History { .. }
+                    | File::Diff { .. }
+                    | File::Git { .. } => {
+                        self.md.ensure_ready()?;
+                    }
+                    _ => self.md.stop(),
+                }
+                let draft = matches!(cmd, File::Draft { .. } | File::DiscardDraft { .. });
+                let result = self.files.handle(cmd)?;
+                if draft {
+                    Ok(Update::Drafted)
+                } else {
+                    files(result)
+                }
+            }
+            Mount { path, write } => {
+                self.stop();
+                safe_source(Path::new(&path))?;
+                files(if write {
+                    self.files.mount_writable(Path::new(&path))?
+                } else {
+                    self.files.mount(Path::new(&path))?
+                })
+            }
+            Import { path, dir } => {
+                safe_source(Path::new(&path))?;
+                files(self.files.import(Path::new(&path), &dir)?)
+            }
+            Export { path, target } => {
+                safe_source(Path::new(&target))?;
+                self.files.export(&path, Path::new(&target))?;
+                Ok(Update::Notice("文件已导出".into()))
+            }
+            SaveAs { target, text } => {
+                self.md.ensure_ready()?;
+                safe_source(Path::new(&target))?;
+                self.files.save_as(Path::new(&target), &text)?;
+                Ok(Update::Notice("已另存副本，编辑器仍保留当前文档".into()))
+            }
+            Check(text) => {
+                ensure!(
+                    text.len() <= dj_contract::INPUT_LIMIT,
+                    "文档检查支持 256 KiB 以内的文本"
+                );
+                Ok(Update::Checked(self.md.run("check", &text, "", None)?))
+            }
+            Knowledge(cmd) => {
+                self.md.stop();
+                self.library.ensure_ready()?;
+                ensure!(!matches!(cmd, Note::Sync { .. }), "需预览并确认导入");
+                note(self.kb.handle(cmd)?)
+            }
+            Propose { title, text } => {
+                self.library.ensure_ready()?;
+                let draft = kb::Draft {
+                    title,
+                    body: text,
+                    category: "工作区".into(),
+                    ..Default::default()
+                };
+                note(self.kb.handle(Note::Capture(draft))?)
+            }
+            PreviewBatch(paths) => {
+                self.library.ensure_ready()?;
+                let source = format!("工作区-{}", self.files.root_id());
+                let items = self
+                    .files
+                    .documents(&paths)?
+                    .into_iter()
+                    .map(|d| kb::Draft {
+                        title: clean_title(&d.path),
+                        reference: d.path,
+                        body: d.text,
+                        category: "工作区".into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                self.preview(source, items)
+            }
+            PreviewSource(path) => {
+                let p = session::local_file(&path)?;
+                let f = session::pinned_local(p, true)?
+                    .pop()
+                    .context("文件不存在")?;
+                let ext = p
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                ensure!(
+                    ext.len() <= 12 && f.metadata()?.len() <= 16 << 20,
+                    "导入文件最大 16 MiB"
+                );
+                let body = self.library.run("extract", "", &ext, Some(f))?;
+                let category = if matches!(ext.as_str(), "json" | "jsonl") {
+                    "AI 会话"
+                } else {
+                    "本地资料"
+                };
+                self.preview(
+                    "本地文件".into(),
+                    vec![kb::Draft {
+                        title: clean_title(&path),
+                        reference: hex::encode(Sha256::digest(path.to_lowercase())),
+                        body,
+                        category: category.into(),
+                        ..Default::default()
+                    }],
+                )
+            }
+            PreviewRemote(settings) => {
+                self.library.ensure_ready()?;
+                let (source, items) = remote::fetch(&settings)?;
+                self.preview(source, items)
+            }
+            Commit(nonce) => {
+                let p = self.pending.take().context("请重新选择来源")?;
+                ensure!(
+                    nonce == p.nonce && p.created.elapsed().as_secs() <= 300,
+                    "确认过期，请重新预览"
+                );
+                self.library.ensure_ready()?;
+                note(self.kb.handle(Note::Sync {
+                    source: p.source,
+                    items: p.items,
+                })?)
+            }
+            Abort => Ok(Update::Notice("已取消，未收录".into())),
+            ExportNote {
+                id,
+                version,
+                target,
+            } => {
+                self.library.ensure_ready()?;
+                safe_source(Path::new(&target))?;
+                let text = self.kb.export_markdown(id, version)?;
+                self.files.save_as(Path::new(&target), &text)?;
+                Ok(Update::Notice("已导出 Markdown".into()))
+            }
+            AskModel {
+                settings,
+                conversation,
+                question,
+            } => {
+                self.library.ensure_ready()?;
+                note(self.kb.answer_with(conversation, &question, |prompt| {
+                    remote::ask(&settings, prompt)
+                })?)
+            }
+        }
+    }
+}
+#[path = "studio_smoke.rs"]
+mod smoke;
+pub use smoke::check;

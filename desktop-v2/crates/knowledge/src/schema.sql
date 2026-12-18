@@ -1,0 +1,65 @@
+PRAGMA foreign_keys = ON;
+PRAGMA secure_delete = ON;
+PRAGMA busy_timeout = 3000;
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER PRIMARY KEY,
+    head INTEGER NOT NULL DEFAULT 1,
+    published INTEGER,
+    source TEXT NOT NULL, reference TEXT NOT NULL, source_key TEXT UNIQUE,
+    source_hash BLOB, modified INTEGER NOT NULL DEFAULT 0,
+    review INTEGER NOT NULL DEFAULT 1,
+    private INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+    trashed INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS revisions (
+    id INTEGER REFERENCES entries(id),
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL, body TEXT NOT NULL, category TEXT NOT NULL, tags TEXT NOT NULL,
+    digest BLOB NOT NULL, sensitive INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY(id,version)
+);
+CREATE INDEX IF NOT EXISTS by_digest ON revisions(digest);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER NOT NULL REFERENCES entries(id),
+    version INTEGER NOT NULL, label TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS by_entry ON events(id);
+CREATE VIEW IF NOT EXISTS eligible AS
+    SELECT e.* FROM entries e JOIN revisions r ON e.id=r.id AND e.published=r.version
+    WHERE NOT (e.private OR e.paused OR e.trashed OR e.archived OR r.sensitive);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(
+    title, labels, terms, passage UNINDEXED, entry UNINDEXED, version UNINDEXED
+);
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS turns (
+    seq INTEGER PRIMARY KEY,
+    chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    question TEXT NOT NULL, answer TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,seq);
+CREATE TABLE IF NOT EXISTS citations (
+    turn INTEGER NOT NULL REFERENCES turns(seq) ON DELETE CASCADE,
+    id INTEGER NOT NULL, version INTEGER NOT NULL, excerpt TEXT NOT NULL,
+    FOREIGN KEY(id,version) REFERENCES revisions(id,version)
+);
+CREATE INDEX IF NOT EXISTS by_turn ON citations(turn);
+CREATE INDEX IF NOT EXISTS by_source ON citations(id);
+
+CREATE TABLE IF NOT EXISTS retired_turns (
+    seq INTEGER PRIMARY KEY REFERENCES turns(seq) ON DELETE CASCADE
+);
+CREATE VIEW IF NOT EXISTS active_turns AS
+    SELECT t.* FROM turns t WHERE t.seq NOT IN (SELECT seq FROM retired_turns) AND NOT EXISTS (
+        SELECT 1 FROM citations c LEFT JOIN eligible e
+        ON e.id=c.id AND e.published=c.version
+        WHERE c.turn=t.seq AND e.id IS NULL
+    );

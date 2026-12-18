@@ -154,6 +154,10 @@ pub enum Message {
         generation: u64,
         action: String,
     },
+    BeginExtract {
+        generation: u64,
+        extension: String,
+    },
     FileChunk {
         data: String,
     },

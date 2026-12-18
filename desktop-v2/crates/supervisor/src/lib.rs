@@ -114,11 +114,23 @@ impl Worker {
         let generation = self.generation;
         self.timed(if file.is_some() { 120 } else { 12 }, |s| {
             match file {
-                Some(mut reader) if is_stream_hash(action) => {
-                    ensure!(reader.metadata()?.len() <= 1 << 30, "文件上限 1 GiB");
-                    s.post(Message::BeginHash {
-                        generation,
-                        action: action.into(),
+                Some(mut reader) if is_stream_hash(action) || action == "extract" => {
+                    let limit = if action == "extract" {
+                        16 << 20
+                    } else {
+                        1 << 30
+                    };
+                    ensure!(reader.metadata()?.len() <= limit, "文件过大");
+                    s.post(if action == "extract" {
+                        Message::BeginExtract {
+                            generation,
+                            extension: extra.into(),
+                        }
+                    } else {
+                        Message::BeginHash {
+                            generation,
+                            action: action.into(),
+                        }
                     })?;
                     let mut buf = vec![0; 128 * 1024];
                     let mut total = 0;
@@ -128,7 +140,7 @@ impl Worker {
                             break;
                         }
                         total += n;
-                        ensure!(total <= 1 << 30, "文件超过 1 GiB");
+                        ensure!(total as u64 <= limit, "文件超限");
                         s.post(Message::FileChunk {
                             data: STANDARD.encode(&buf[..n]),
                         })?;

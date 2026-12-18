@@ -37,7 +37,7 @@ fn permitted(out: &Option<Output>, receipt: u64, authorized: bool, png: bool) ->
 }
 /// Hold every parent without FILE_SHARE_DELETE and reject links, mount points and network drives.
 /// Returns the opened file as the final handle on reads. There is no path reopen after validation.
-fn pinned_local(path: &Path, existing: bool) -> Result<Vec<fs::File>> {
+pub(crate) fn pinned_local(path: &Path, existing: bool) -> Result<Vec<fs::File>> {
     use std::os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -133,8 +133,9 @@ fn checked_png(value: &str) -> Result<Vec<u8>> {
         .write_image_data(&pixels[..frame.buffer_size()])?;
     Ok(clean)
 }
-fn local_file(path: &str) -> Result<&Path> {
+pub(crate) fn local_file(path: &str) -> Result<&Path> {
     let p = Path::new(path);
+    crate::studio::safe_source(p)?;
     let mut parts = p.components();
     ensure!(
         matches!(parts.next(),Some(Component::Prefix(a)) if matches!(a.kind(),Prefix::Disk(_)))
@@ -154,7 +155,7 @@ fn local_file(path: &str) -> Result<&Path> {
             .trim()
             .to_ascii_lowercase();
         ensure!(
-            !n.contains([':', '\0'])
+            !n.contains([':', '\0', '~'])
                 && !n.ends_with(['.', ' '])
                 && !matches!(
                     stem.as_str(),
@@ -228,7 +229,7 @@ impl Session {
             .filter(|v| v.len() < 64 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             .unwrap_or_else(|| "-".into())
     }
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.output = None;
         self.manifest = None;
         if let Some(w) = self.worker.take() {

@@ -37,6 +37,20 @@ fn paths_reject_devices_unc_and_aliases() {
     }
     assert!(local_file("C:\\Test\\中文.txt").is_ok());
 }
+
+#[test]
+fn old_profiles_are_never_a_file_capability() {
+    // String-only checks. Never create files in another version's profile.
+    for var in ["APPDATA", "LOCALAPPDATA"] {
+        let base = std::env::var(var).unwrap();
+        for folder in ["doujiao", "DOUJIAO-dev", "djtools", "豆角工具箱"] {
+            let path = format!(r"{base}\{folder}\notes.txt");
+            assert!(local_file(&path).is_err());
+            assert!(crate::studio::safe_source(Path::new(&path)).is_err());
+        }
+    }
+    assert!(local_file(r"C:\example\DOUJIA~1\settings.json").is_err());
+}
 #[test]
 fn refuses_bad_png_and_does_not_follow_directory_links() {
     assert!(checked_png("data:image/png;base64,iVBORw0KGgo=").is_err());

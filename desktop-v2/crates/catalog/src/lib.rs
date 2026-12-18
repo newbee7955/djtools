@@ -18,6 +18,15 @@ pub fn candidate(
     key: &VerifyingKey,
     current: Option<&str>,
 ) -> Option<(String, PathBuf, String, Vec<Permission>)> {
+    candidate_for(dir, key, current, TOOL_ID)
+}
+pub fn candidate_for(
+    dir: &Path,
+    key: &VerifyingKey,
+    current: Option<&str>,
+    id: &str,
+) -> Option<(String, PathBuf, String, Vec<Permission>)> {
+    let prefix = format!("{id}-");
     let lower = match current {
         Some(v) => Some(semver::Version::parse(v).ok()?),
         None => None,
@@ -27,7 +36,7 @@ pub fn candidate(
         let name = entry.file_name();
         let Some(raw) = name
             .to_str()
-            .and_then(|n| n.strip_prefix("dev-toys-"))
+            .and_then(|n| n.strip_prefix(&prefix))
             .and_then(|n| n.strip_suffix(".djp"))
         else {
             continue;
@@ -46,7 +55,12 @@ pub fn candidate(
     found.into_iter().find_map(|(v, p)| {
         let (signed, _) = package::open(&p, key).ok()?;
         let m = signed.target.manifest;
-        (m.version == v.to_string()).then_some((m.version, p, signed.target.archive, m.permissions))
+        (m.id == id && m.version == v.to_string()).then_some((
+            m.version,
+            p,
+            signed.target.archive,
+            m.permissions,
+        ))
     })
 }
 
@@ -95,6 +109,77 @@ pub fn developer_manifest(ver: &str, commands: Vec<Command>) -> Manifest {
         .collect(),
     }
 }
+pub fn panel_manifest(id: &str) -> Result<Manifest> {
+    let mut m = developer_manifest("2.0.0", vec![]);
+    type PanelSpec<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a [(&'a str, &'a str, bool)],
+    );
+    let (name, surface, actions, ops): PanelSpec<'_> = match id {
+        "markdown-editor" => (
+            "Markdown 编辑器",
+            "document-editor",
+            &["check"],
+            &[
+                ("workspace.pick", "user-action", true),
+                ("workspace.read", "selected-file", true),
+                ("workspace.write", "selected-file", false),
+                ("history.read", "selected-file", false),
+                ("kb.propose", "user-action", false),
+            ],
+        ),
+        "knowledge-base" => (
+            "知识库",
+            "knowledge-library",
+            &["summarize", "extract"],
+            &[
+                ("kb.read", "profile", true),
+                ("kb.review", "user-action", true),
+                ("kb.publish", "user-action", true),
+                ("kb.sync", "user-action", false),
+                ("workspace.read", "selected-file", false),
+            ],
+        ),
+        _ => anyhow::bail!("未登记的原生面板"),
+    };
+    m.id = id.into();
+    m.name = name.into();
+    m.surface.mode = "panel".into();
+    m.surface.key = surface.into();
+    m.commands = actions
+        .iter()
+        .map(|a| Command {
+            id: format!("{id}.{a}"),
+            title: a.to_string(),
+            group: name.into(),
+            hint: String::new(),
+            extra: String::new(),
+            example: String::new(),
+            example_extra: String::new(),
+        })
+        .collect();
+    m.services.clear();
+    m.permissions = ops
+        .iter()
+        .map(|&(op, scope, required)| {
+            let service = op.split('.').next().unwrap();
+            if !m.services.iter().any(|s| s.id == service) {
+                m.services.push(Service {
+                    id: service.into(),
+                    major: 1,
+                });
+            }
+            Permission {
+                op: op.into(),
+                scope: scope.into(),
+                required,
+            }
+        })
+        .collect();
+    Ok(m)
+}
 pub fn validate(m: &Manifest) -> Result<()> {
     let expected = developer_manifest(&m.version, vec![]);
     let ver = semver::Version::parse(&m.version)?;
@@ -102,6 +187,12 @@ pub fn validate(m: &Manifest) -> Result<()> {
         ver.major == 2 && ver.pre.is_empty() && ver.build.is_empty(),
         "版本不兼容"
     );
+    if m.id != TOOL_ID {
+        let mut panel = panel_manifest(&m.id)?;
+        panel.version.clone_from(&m.version);
+        ensure!(&panel == m, "原生面板声明与宿主不一致");
+        return Ok(());
+    }
     ensure!(
         m.format == expected.format
             && m.id == TOOL_ID
@@ -163,12 +254,19 @@ pub struct State {
     pub enabled: bool,
 }
 pub struct Catalog {
+    id: String,
     db: Connection,
     dir: PathBuf,
     key: VerifyingKey,
 }
 impl Catalog {
     pub fn open(root: &Path, key: &VerifyingKey) -> Result<Self> {
+        Self::for_plugin(root, key, TOOL_ID)
+    }
+    pub fn for_plugin(root: &Path, key: &VerifyingKey, id: &str) -> Result<Self> {
+        if id != TOOL_ID {
+            panel_manifest(id)?;
+        }
         let dir = root.join("packages");
         fs::create_dir_all(&dir)?;
         let db = Connection::open(root.join("plugins.sqlite"))?;
@@ -177,7 +275,12 @@ impl Catalog {
    CREATE TABLE IF NOT EXISTS crashes(version TEXT PRIMARY KEY, count INTEGER NOT NULL);
    CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1),active TEXT,previous TEXT,enabled INTEGER NOT NULL);
    INSERT OR IGNORE INTO state VALUES(1,NULL,NULL,1);")?;
-        Ok(Self { db, dir, key: *key })
+        Ok(Self {
+            db,
+            dir,
+            key: *key,
+            id: id.into(),
+        })
     }
     pub fn record_crash(&self) -> Result<()> {
         self.db.execute("INSERT INTO crashes(version,count) SELECT active,1 FROM state WHERE active IS NOT NULL ON CONFLICT(version) DO UPDATE SET count=MIN(count+1,3)",[])?;
@@ -217,6 +320,7 @@ impl Catalog {
             |r| r.get(0),
         )?;
         let signed = package::verify(&meta, &self.key, false)?;
+        ensure!(signed.target.manifest.id == self.id, "插件与安装目录不符");
         ensure!(signed.target.manifest.version == version, "版本记录已损坏");
         let path = self.dir.join(&signed.target.digest);
         let data = package::read_bounded(&path, package::IMAGE_LIMIT)?;
@@ -250,6 +354,7 @@ impl Catalog {
         health: impl FnOnce(&Manifest, &[u8]) -> Result<()>,
     ) -> Result<()> {
         let (signed, data) = package::open(path, &self.key)?;
+        ensure!(signed.target.manifest.id == self.id, "禁止跨插件安装");
         ensure!(
             expected.is_none_or(|v| v == signed.target.archive),
             "安装包发生变化，请刷新并重新确认"

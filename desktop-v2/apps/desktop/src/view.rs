@@ -1,4 +1,6 @@
 use super::*;
+#[path = "studio/mod.rs"]
+pub(crate) mod studio;
 
 const GREEN: u32 = 0x147855;
 const INK: u32 = 0x172d29;
@@ -113,6 +115,15 @@ impl Desktop {
                         }
                     })),
             );
+        if !active {
+            rail = rail.child(btn(
+                cx,
+                "studio-back",
+                "←  返回文件工作区",
+                false,
+                |s, w, cx| s.return_to_desk(w, cx),
+            ));
+        }
         let mut list = col().id("tool-list").flex_1().overflow_y_scroll().gap_1();
         if active {
             let mut group = "";
@@ -274,18 +285,18 @@ impl Desktop {
                 ),
                 st.installed.is_none(),
                 move |s, _, cx| {
-                    if dialog::confirm(&message) {
-                        s.send(
-                            Request::Install {
-                                version: ver.clone(),
-                                digest: digest.clone(),
-                                approve: !added.is_empty(),
-                            },
-                            cx,
-                        )
-                    } else {
-                        s.alert("已取消安装，原有版本和权限保持不变", cx)
-                    }
+                    let request = Request::Install {
+                        version: ver.clone(),
+                        digest: digest.clone(),
+                        approve: !added.is_empty(),
+                    };
+                    s.ask_user(message.clone(), cx, move |s, yes, _, cx| {
+                        if yes {
+                            s.send(request, cx)
+                        } else {
+                            s.alert("已取消安装，原有版本和权限保持不变", cx)
+                        }
+                    })
                 },
             ));
         }
@@ -352,10 +363,11 @@ impl Desktop {
                     format!("恢复 v{ver}"),
                     false,
                     |s, _, cx| {
-                        if dialog::confirm("切回上一个已验证版本并撤销当前授权？")
-                        {
-                            s.send(Request::Rollback, cx)
-                        }
+                        s.confirm(
+                            "切回上一个已验证版本并撤销当前授权？",
+                            cx,
+                            |s, _, cx| s.send(Request::Rollback, cx),
+                        )
                     },
                 ));
             }
@@ -365,9 +377,11 @@ impl Desktop {
                 "卸载",
                 false,
                 |s, _, cx| {
-                    if dialog::confirm("卸载开发者工具及其本地版本？") {
-                        s.send(Request::Uninstall, cx)
-                    }
+                    s.confirm(
+                        "卸载开发者工具及其本地版本？",
+                        cx,
+                        |s, _, cx| s.send(Request::Uninstall, cx),
+                    )
                 },
             ));
             plugin = plugin.child(manage);
@@ -512,9 +526,9 @@ impl Desktop {
                         s.alert("请先允许文件访问", cx);
                         return;
                     }
-                    if let Some(path) = dialog::choose(true) {
+                    s.pick(Pick::Save("png".into()), cx, move |s, path, _, cx| {
                         s.send(Request::Save { receipt, path }, cx)
-                    }
+                    })
                 }));
             } else {
                 tools = tools.child(btn(cx, "copy", "复制结果", false, move |s, _, cx| {
@@ -618,6 +632,9 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.desk.is_legacy() {
+            return self.studio_view(cx).into_any_element();
+        }
         let page = if self.status.active && self.current < self.commands().len() {
             self.workbench(cx).into_any_element()
         } else {
@@ -660,6 +677,7 @@ impl Render for Desktop {
                         ),
                 ),
             )
+            .into_any_element()
     }
 }
 #[cfg(test)]

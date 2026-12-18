@@ -1,9 +1,12 @@
 #![windows_subsystem = "windows"]
+mod remote;
 mod session;
 mod smoke;
+mod studio;
 mod tray;
 use anyhow::{bail, ensure, Context, Result};
-use dj_contract::{read, valid_profile, write, Reply, Request};
+use dj_contract::{valid_profile, Reply, Request};
+use dj_studio::{read, write, Client, Server};
 use ed25519_dalek::VerifyingKey;
 use session::{Interrupt, Session};
 use std::{
@@ -18,14 +21,16 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 enum Event {
     Open,
-    User(u64, Request),
+    User(u64, Client),
     Gone(u64),
+    RequestQuit(isize),
     Exit,
 }
 struct Window {
     child: Child,
     id: u64,
     session: Session,
+    docs: studio::Studio,
 }
 impl Drop for Window {
     fn drop(&mut self) {
@@ -36,6 +41,9 @@ impl Drop for Window {
 }
 impl Window {
     fn send(&mut self, msg: Reply) -> Result<()> {
+        self.respond(Server::Tools(Box::new(msg)))
+    }
+    fn respond(&mut self, msg: Server) -> Result<()> {
         write(self.child.stdin.as_mut().context("桌面连接中断")?, &msg)
     }
     fn launch(
@@ -47,6 +55,7 @@ impl Window {
     ) -> Result<Self> {
         let kill = Interrupt::default();
         let session = Session::new(root, profile, &dir.join("bundled"), key, kill.clone())?;
+        let docs = studio::Studio::new(root, profile, &dir.join("bundled"), key)?;
         let mut child = Command::new(dir.join("dj-desktop.exe"))
             .arg("--from-core")
             .stdin(Stdio::piped())
@@ -58,11 +67,12 @@ impl Window {
         let mut stdout = child.stdout.take().unwrap();
         let id = rand::random();
         thread::spawn(move || {
-            while let Ok(req) = read::<Request>(&mut stdout) {
-                if matches!(req, Request::Cancel | Request::Exit) {
+            while let Ok(req) = read::<Client>(&mut stdout) {
+                if matches!(&req,Client::Tools(x) if matches!(**x, Request::Cancel | Request::Exit))
+                {
                     if let Some(k) = kill.lock().unwrap().take() {
                         k.stop();
-                        if matches!(req, Request::Cancel) {
+                        if matches!(&req,Client::Tools(x) if matches!(**x, Request::Cancel)) {
                             continue;
                         }
                     }
@@ -76,7 +86,12 @@ impl Window {
             }
             let _ = tx.send(Event::Gone(id));
         });
-        Ok(Self { child, id, session })
+        Ok(Self {
+            child,
+            id,
+            session,
+            docs,
+        })
     }
 }
 fn serve(
@@ -88,8 +103,18 @@ fn serve(
     rx: Receiver<Event>,
 ) {
     let mut window: Option<Window> = None;
+    let mut tray_handle = None;
     while let Ok(event) = rx.recv() {
         match event {
+            Event::RequestQuit(handle) => {
+                if let Some(w) = window.as_mut() {
+                    tray_handle = Some((w.id, handle));
+                    if w.respond(Server::RequestQuit).is_ok() {
+                        continue;
+                    }
+                }
+                tray::finish(handle);
+            }
             Event::Open => {
                 if let Some(w) = window.as_mut() {
                     if w.child.try_wait().ok() == Some(None) && w.send(Reply::Focus).is_ok() {
@@ -108,6 +133,31 @@ fn serve(
             Event::User(id, req) => {
                 let Some(w) = window.as_mut().filter(|w| w.id == id) else {
                     continue;
+                };
+                let req = match req {
+                    Client::Quit => {
+                        if let Some((_, handle)) =
+                            tray_handle.take().filter(|(target, _)| *target == id)
+                        {
+                            tray::finish(handle);
+                        }
+                        continue;
+                    }
+                    Client::Tools(x) => {
+                        w.docs.stop();
+                        *x
+                    }
+                    Client::Studio(op) => {
+                        w.session.close();
+                        let response = match w.docs.apply(*op) {
+                            Ok(u) => Server::Studio(Box::new(u)),
+                            Err(e) => Server::Failed(e.to_string()),
+                        };
+                        if w.respond(response).is_err() {
+                            window.take();
+                        }
+                        continue;
+                    }
                 };
                 let event = match &req {
                     Request::Install { .. } => "install",
@@ -153,7 +203,7 @@ fn serve(
     }
 }
 fn run() -> Result<()> {
-    let mut profile = "default".to_string();
+    let mut profile = "phase2".to_string();
     let mut hidden = false;
     let mut smoke = false;
     let mut args = std::env::args().skip(1);
@@ -175,7 +225,8 @@ fn run() -> Result<()> {
     let key = VerifyingKey::from_bytes(bytes.as_slice().try_into()?)?;
     let dir = std::env::current_exe()?.parent().unwrap().to_owned();
     if smoke {
-        return smoke::check(&dir, key);
+        smoke::check(&dir, key)?;
+        return studio::check(&dir, key);
     }
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少本地应用目录")?)
         .join("Doujiao2/profiles")
