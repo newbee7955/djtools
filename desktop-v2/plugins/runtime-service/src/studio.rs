@@ -5,6 +5,9 @@ use crate::session;
 #[cfg(feature = "knowledge")]
 #[path = "../../knowledge-base/service/agents/mod.rs"]
 pub(crate) mod agents;
+#[cfg(feature = "album")]
+#[path = "../../time-album/service/mod.rs"]
+pub(crate) mod album_svc;
 #[cfg(feature = "knowledge")]
 #[path = "../../knowledge-base/service/capture/mod.rs"]
 mod capture;
@@ -223,6 +226,8 @@ pub struct Studio {
     downloader: downloader_svc::Service,
     #[cfg(feature = "samba")]
     samba: samba_svc::Service,
+    #[cfg(feature = "album")]
+    album: album_svc::Service,
     pending: Option<Pending>,
     summary: Option<kb::Turn>,
 }
@@ -295,6 +300,8 @@ impl Studio {
             downloader: downloader_svc::Service::new(root),
             #[cfg(feature = "samba")]
             samba: samba_svc::Service::new(root),
+            #[cfg(feature = "album")]
+            album: album_svc::Service::new(root),
             pending: None,
             summary: None,
         })
@@ -303,8 +310,9 @@ impl Studio {
         #[cfg(feature = "downloader")]
         self.downloader.attach_pipe(pipe.clone());
         #[cfg(feature = "samba")]
-        self.samba.attach_pipe(pipe);
-        #[cfg(not(any(feature = "downloader", feature = "samba")))]
+        self.samba.attach_pipe(pipe.clone());
+        #[cfg(feature = "album")]
+        self.album.attach_pipe(pipe.clone());
         let _ = pipe;
     }
     // Free only stateless helpers. Proposals, import previews, drafts, streams,
@@ -337,6 +345,8 @@ impl Studio {
         self.downloader.shutdown();
         #[cfg(feature = "samba")]
         self.samba.shutdown();
+        #[cfg(feature = "album")]
+        self.album.stop();
         self.pending = None;
     }
     fn shelf(&self) -> Result<Box<Shelf>> {
@@ -516,6 +526,14 @@ impl Studio {
                 let view = self.samba.handle(*action, &self.prefs)?;
                 Ok(Update::Samba(Box::new(view)))
             }
+            #[cfg(feature = "album")]
+            Album(action) => {
+                self.prefs = crate::prefs::Service::open(&self.root)?;
+                self.ai = crate::ai::Service::open(&self.root)?;
+                self.ai.set_proxy(self.prefs.proxy()?);
+                let view = self.album.handle(*action, &mut self.ai, &self.prefs)?;
+                Ok(Update::Album(Box::new(view)))
+            }
             Tools(_) => bail!("工具请求由托盘宿主管理"),
             Configure(options) => self.configure(options),
             Ai(cmd) => Ok(Update::Ai(Box::new(self.ai.handle(*cmd)?))),
@@ -640,6 +658,11 @@ pub use downloader_smoke::check;
 mod samba_smoke;
 #[cfg(feature = "samba")]
 pub use samba_smoke::check;
+#[cfg(feature = "album")]
+#[path = "../../time-album/service/smoke.rs"]
+mod album_smoke;
+#[cfg(feature = "album")]
+pub use album_smoke::check;
 
 #[cfg(all(test, any(feature = "knowledge", feature = "markdown")))]
 mod demand_tests {

@@ -73,6 +73,7 @@ def main():
             "markdown-editor",
             "video-downloader",
             "samba-manager",
+            "time-album",
         }
         for app in json.loads(index.read_bytes()):
             check("--check-app", app)

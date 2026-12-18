@@ -32,7 +32,8 @@ pub fn respond(root: &Path, key: VerifyingKey) -> Result<()> {
             feature = "settings",
             feature = "files",
             feature = "downloader",
-            feature = "samba"
+            feature = "samba",
+            feature = "album"
         ))]
         anyhow::bail!("插件未提供此服务")
     };

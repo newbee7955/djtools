@@ -2,15 +2,15 @@
 
 豆角功能迁移核对 · 2026-12-18　|　Windows x64　|　1.x 1.7.3 工作区 → 2.0 Preview 9 工作区及发行目录
 
-**七个已有插件**　按 1.x 用户操作拆出 342 项，209 项在当前源码中有对应实现，99 项部分对应，31 项未找到对等功能，1 项需复验，2 项因版本隔离保留差异。另有 13 个旧插件尚无独立入口，共 303 项。宿主的 29 项公共能力另列。
+**八个已有插件**　按 1.x 用户操作拆出 389 项，251 项在当前源码中有对应实现，104 项部分对应，31 项未找到对等功能，1 项需复验，2 项因版本隔离保留差异。另有 12 个旧插件尚无独立入口，共 256 项。宿主的 29 项公共能力另列。
 
 **范围调整**　内置浏览器 `browser`、轻便记事本 `notepad` 和 C 盘清理 `disk-cleaner` 均已排除。三者不建功能页、不计缺口、不列开发任务。保留旧版文件。其他插件的外部链接、平台登录、Markdown 与知识库资料仍按各自用途核对。
 
 这是源码核对文档。表内编号用于追溯和复验，不能换算成开发完成率。
 
-**查阅入口**　[七个已有插件](#七个已有插件)　·　[其他十三个插件](#尚无独立入口的插件)　·　[宿主](#公共宿主)　·　[差异索引](gaps.md)　·　[接口反查](interfaces.md)　·　[知识库方法](knowledge-methods.md)　·　[核对口径](#核对口径)
+**查阅入口**　[八个已有插件](#八个已有插件)　·　[其他十二个插件](#尚无独立入口的插件)　·　[宿主](#公共宿主)　·　[差异索引](gaps.md)　·　[接口反查](interfaces.md)　·　[知识库方法](knowledge-methods.md)　·　[核对口径](#核对口径)
 
-## 七个已有插件
+## 八个已有插件
 
 点击插件名查看每一项的旧版操作、现有行为、差异、复验条件与源码位置。功能编号如 [KB-002](knowledge-base.md#L22) 可直接搜索。
 
@@ -23,7 +23,8 @@
 | [应用设置与全局 AI 服务](settings.md) | 宿主内设 | 60 | 40 | 16 | 3 | 0 | 1 |
 | [视频下载器](downloader.md) `video-downloader` | [1.0.1](D:/wjh/project/doujiao/plugins/downloader/manifest.json) | 13 | 12 | 1 | 0 | 0 | 0 |
 | [Samba 文件管理](samba-manager.md) `samba-manager` | [1.0.3](D:/wjh/project/doujiao/plugins/samba-manager/manifest.json) | 17 | 16 | 1 | 0 | 0 | 0 |
-| **七个插件合计** |  | 342 | 209 | 99 | 31 | 1 | 2 |
+| [时光相册](time-album.md) `time-album` | [1.8.2](D:/wjh/project/doujiao/plugins/time-album/manifest.json) | 47 | 42 | 5 | 0 | 0 | 0 |
+| **八个插件合计** |  | 389 | 251 | 104 | 31 | 1 | 2 |
 
 ### 最影响使用的差异
 
@@ -37,12 +38,13 @@
 | 应用设置与全局 AI 服务 | 全局模型与用途分配、相册模型仓管理、抖音 Cookie 授权、低内存预警、OCR 语言切换与全屏截图、`clipboard_write` 及 `Merge/Overwrite` + Samba/对象存储分组备份均已实现。MCP 仍缺剪贴板历史查询，便携版更新需手动替换。 | [ST-019](settings.md#L42)、[ST-039](settings.md#L72)、[ST-046](settings.md#L79)、[ST-058](settings.md#L96) |
 | 视频下载器 | 抖音与 B 站解析、多 P 选集、创作者搜索分页、画质选择与 FFmpeg 混流均已原生实现。抖音授权改用系统浏览器登录 + 本机 DPAPI 保存 Cookie，不内嵌浏览器。 | [DL-002](downloader.md#L22)、[DL-003](downloader.md#L23)、[DL-012](downloader.md#L32) |
 | Samba 文件管理 | 内置 SMB2/NTLMv2 客户端、DPAPI 档案管理、异步缩略图、流式上传下载与文本/图片预览。视频流通过本机 HTTP Range 票据 + FFmpeg 解码播放与外链打开。 | [SM-003](samba-manager.md#L23)、[SM-015](samba-manager.md#L35)、[SM-016](samba-manager.md#L36) |
+| 时光相册 | 内置 `dj-time-album` 与 SQLite WAL 库，支持本地目录及 S3/OSS/COS/MinIO/R2 只读扫描、EXIF 摆正、InsightFace 人物聚类与快照恢复、dHash/色彩搜图与重复优选、Windows OCR、内置 `places.json` 足迹地图、以及 FFmpeg 关键帧检索与窗内播放。 | [AL-016](time-album.md#L39)、[AL-025](time-album.md#L48)、[AL-043](time-album.md#L66) |
 
 **复验时容易混淆的两个右键操作**　[KB-002](knowledge-base.md#L22) 是 Windows 资源管理器对文件发起收录，[MD-042](markdown-editor.md#L72) 是编辑器中仅收录选中的文字。前者有对应链路，后者未找到同等入口。
 
 ## 尚无独立入口的插件
 
-以下 13 个插件以 1.x 源码为基准逐项列出。个别基础能力已被知识库、应用设置或其他插件使用，例如 OCR、文件读写或模型调用。这里统计能否从原插件完成相应流程。点击插件名可查看具体操作和复验条件。
+以下 12 个插件以 1.x 源码为基准逐项列出。个别基础能力已被知识库、应用设置或其他插件使用，例如 OCR、文件读写或模型调用。这里统计能否从原插件完成相应流程。点击插件名可查看具体操作和复验条件。
 
 | 1.x 插件及 ID | 源码版本 | 随包版本 | 市场最高记录 | 未迁移项 | 功能范围 |
 | --- | --- | --- | --- | --- | --- |
@@ -57,9 +59,8 @@
 | [远程协助](remote-assist.md) `remote-assist` | [1.2.1](D:/wjh/project/doujiao/plugins/remote-assist/manifest.json) | 1.2.1 | 1.0.2 | 33 | 账号、设备、授权、观看、控制、剪贴板、文件和消息 |
 | [屏幕贴图标注](screen-pin.md) `screen-pin` | [1.1.0](D:/wjh/project/doujiao/plugins/screen-pin/manifest.json) | 1.1.0 | 1.0.1 | 19 | 创建、独立贴图、穿透、标注、输出与入库 |
 | [屏幕录制与 GIF](screen-recorder.md) `screen-recorder` | [1.0.0](D:/wjh/project/doujiao/plugins/screen-recorder/manifest.json) | — | 1.0.0 | 16 | 屏幕或区域、音频、浮栏、批注、录制、取消及保存 |
-| [时光相册](time-album.md) `time-album` | [1.8.2](D:/wjh/project/doujiao/plugins/time-album/manifest.json) | 1.8.2 | 1.3.0 | 47 | 本机和云端来源、人物、地图、回忆、搜索、整理和视频索引 |
 | [AI 视频分析](video-analyzer.md) `video-analyzer` | [1.4.10](D:/wjh/project/doujiao/plugins/video-analyzer/manifest.json) | 1.4.10 | 1.4.9 | 31 | 来源、字幕与转写、分镜、报告、追问和收录 |
-| **合计** | — | — | — | 303 | 逐项见各页 |
+| **合计** | — | — | — | 256 | 逐项见各页 |
 
 ## 公共宿主
 
@@ -69,15 +70,15 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | [宿主、插件中心与公共接口](host.md) | 29 | 9 | 8 | 11 | 0 | 1 |
 
-本次共核对 **674 项**，包括现有七个插件的 342 项、其他 13 个插件的 303 项和公共宿主的 29 项。其中有相互依赖的操作，例如编辑器提交 Git 和工作区写入 Git，从两个入口分别核对。合计表示表格行数，不能当作去重的底层能力或独立开发任务数。
+本次共核对 **674 项**，包括现有八个插件的 389 项、其他 12 个插件的 256 项和公共宿主的 29 项。其中有相互依赖的操作，例如编辑器提交 Git 和工作区写入 Git，从两个入口分别核对。合计表示表格行数，不能当作去重的底层能力或独立开发任务数。
 
 ## 发行范围
 
 1. 旧版以 [宿主 1.7.3](D:/wjh/project/doujiao/apps/host/package.json)、各插件源码和清单为准。原目录有 21 份插件清单。与 [随包清单](D:/wjh/project/doujiao/apps/host/src/main/plugins/bundled-plugins.json) 及 [市场清单](D:/wjh/project/doujiao/registry/plugins-registry.json) 取并集后没有新增 ID。两份清单原有 13 和 20 个 ID，按当前范围筛选后分别为 12 和 17 个。市场最高记录取本地清单里每个 ID 的最高版本，未请求在线市场。
 
-2. 纳入的 18 个旧插件中，5 个存在同名 2.0 插件（含本次迁移的 `video-downloader` 与 `samba-manager`），另 13 个没有。文件工作区取自旧宿主工作区服务与编辑器，应用设置取自旧宿主设置和全局 AI，二者没有旧版同名独立清单。因此共有 20 个功能页，覆盖 18 个保留插件和 2 组从宿主拆出的功能，另附 1 个公共宿主页。
+2. 纳入的 18 个旧插件中，6 个存在同名 2.0 插件（含 `video-downloader`、`samba-manager` 与 `time-album`），另 12 个没有。文件工作区取自旧宿主工作区服务与编辑器，应用设置取自旧宿主设置和全局 AI，二者没有旧版同名独立清单。因此共有 20 个功能页，覆盖 18 个保留插件和 2 组从宿主拆出的功能，另附 1 个公共宿主页。
 
-3. 2.0 按 [构建目标](../../build.ps1#L43)、[架构分工](../../ARCHITECTURE.md#L44)、七份 app.json 与本地 Preview 9 完整包中的实际 .djn 文件核对。`panel`、`runtime-window`、`runtime-service` 和文档处理组件按依赖归入业务功能。升级样例与旧版测试包不重复计数。
+3. 2.0 按 [构建目标](../../build.ps1#L49)、[架构分工](../../ARCHITECTURE.md#L44)、八份 app.json 与本地 Preview 9 完整包中的实际 .djn 文件核对。`panel`、`runtime-window`、`runtime-service` 和文档处理组件按依赖归入业务功能。升级样例与旧版测试包不重复计数。
 
 | 已交付插件 | 1.x 源码版本或归属 | 随包版本 | 市场最高记录 | 2.0 清单和包文件 | 界面方式 |
 | --- | --- | --- | --- | --- | --- |
@@ -88,6 +89,7 @@
 | [应用设置与全局 AI 服务](settings.md) | 宿主内设 | — | — | [settings-2.4.0.djn](../../plugins/settings/app.json) | 原生模块 API 3 |
 | [视频下载器](downloader.md) | [1.0.1](D:/wjh/project/doujiao/plugins/downloader/manifest.json) | 1.0.1 | 1.0.0 | [video-downloader-2.4.0.djn](../../plugins/video-downloader/app.json) | 原生模块 API 3 |
 | [Samba 文件管理](samba-manager.md) | [1.0.3](D:/wjh/project/doujiao/plugins/samba-manager/manifest.json) | — | 1.0.3 | [samba-manager-2.4.0.djn](../../plugins/samba-manager/app.json) | 原生模块 API 3 |
+| [时光相册](time-album.md) | [1.8.2](D:/wjh/project/doujiao/plugins/time-album/manifest.json) | 1.8.2 | 1.3.0 | [time-album-2.4.0.djn](../../plugins/time-album/app.json) | 原生模块 API 3 |
 
 例如知识库随 1.x 主程序内置，在当前本地市场清单中缺席。Markdown 编辑器源码和随包为 1.5.4，市场只记录到 1.5.2。用户操作均以工作区源码为准。下载器清单 ID 为 `video-downloader`，源码文件夹为 `downloader`。
 

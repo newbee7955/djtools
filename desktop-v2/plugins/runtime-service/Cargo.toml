@@ -22,6 +22,7 @@ dj-workspace={path="../../crates/workspace"}
 dj-knowledge={optional=true,path="../../crates/knowledge"}
 dj-video-downloader={optional=true,path="../../crates/video-downloader"}
 dj-smb2={optional=true,path="../../crates/smb2"}
+dj-time-album={optional=true,path="../../crates/time-album"}
 encoding_rs={optional=true,version="0.8"}
 dj-studio.workspace = true
 ureq = {version="3",features=["json","win-system-proxy","socks-proxy"]}
@@ -56,6 +57,7 @@ tools=["dep:dj-devtools-engine"]
 settings=["dep:image"]
 downloader=["dep:dj-video-downloader"]
 samba=["dep:dj-smb2","dj-smb2/test-server","dep:image","dep:encoding_rs"]
+album=["dep:dj-time-album","dep:image"]
 sample=[]
 
 [dev-dependencies]

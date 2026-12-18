@@ -29,7 +29,7 @@ def idle(start, job, root, profile, win, core, options):
         lambda: (
             showing(main)
             and showing(control(main, 11))
-            and send(control(main, 100), 0x18B, 0, 0) == 7
+            and send(control(main, 100), 0x18B, 0, 0) == 8
         ),
         "sidebar",
         60,

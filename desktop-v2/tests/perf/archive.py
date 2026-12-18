@@ -55,6 +55,7 @@ def validate(base, extract):
             "file-workspace",
             "video-downloader",
             "samba-manager",
+            "time-album",
         ]
         expected = {
             "version.txt",

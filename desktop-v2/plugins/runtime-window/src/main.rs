@@ -81,6 +81,11 @@ impl Desktop {
                             #[cfg(feature = "samba")]
                             s.samba_event(*ev, cx);
                         }
+                        Server::AlbumEvent(ev) => {
+                            let _ = &ev;
+                            #[cfg(feature = "album")]
+                            s.album_event(*ev, cx);
+                        }
                         Server::Failed(e) => s.failed(e, cx),
                         Server::RequestQuit => {
                             dock::activate(w);

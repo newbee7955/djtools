@@ -6,6 +6,8 @@ pub const ID: &str = if cfg!(feature = "knowledge") {
     "video-downloader"
 } else if cfg!(feature = "samba") {
     "samba-manager"
+} else if cfg!(feature = "album") {
+    "time-album"
 } else if cfg!(feature = "tools") {
     "dev-toys"
 } else if cfg!(feature = "files") {

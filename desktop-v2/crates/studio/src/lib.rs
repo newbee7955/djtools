@@ -4,6 +4,7 @@ pub use dj_knowledge_model as kb;
 pub use dj_workspace_model as fs;
 pub mod agents;
 pub mod ai;
+pub mod album;
 pub mod capture;
 pub mod downloader;
 pub mod prefs;
@@ -93,6 +94,7 @@ pub enum Op {
     Agents(Box<agents::Op>),
     Start,
     Settings,
+    Album(Box<album::Op>),
     Downloader(Box<downloader::Op>),
     Samba(Box<samba::Op>),
     Tools(Box<tools::Op>),
@@ -186,6 +188,7 @@ pub enum Update {
         configuration: Box<Configuration>,
     },
     Configuration(Box<Configuration>),
+    Album(Box<album::View>),
     Downloader(Box<downloader::View>),
     Samba(Box<samba::View>),
     Tools(Box<tools::View>),
@@ -220,6 +223,7 @@ pub enum Client {
 #[derive(Serialize, Deserialize)]
 pub enum Server {
     Progress(String),
+    AlbumEvent(Box<album::Event>),
     DownloaderEvent(Box<downloader::Event>),
     SambaEvent(Box<samba::Event>),
     Capture(u8),

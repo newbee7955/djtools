@@ -80,7 +80,12 @@ fn png_grayscale(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     Ok((w, h, gray))
 }
 
-#[cfg(any(feature = "settings", feature = "knowledge", feature = "samba"))]
+#[cfg(any(
+    feature = "settings",
+    feature = "album",
+    feature = "knowledge",
+    feature = "samba"
+))]
 fn image_grayscale(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return png_grayscale(bytes);
@@ -102,7 +107,12 @@ fn image_grayscale(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     Ok((w, h, gray))
 }
 
-#[cfg(not(any(feature = "settings", feature = "knowledge", feature = "samba")))]
+#[cfg(not(any(
+    feature = "settings",
+    feature = "album",
+    feature = "knowledge",
+    feature = "samba"
+)))]
 fn image_grayscale(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     png_grayscale(bytes)
 }
@@ -287,7 +297,7 @@ pub(super) fn capture_primary_screen_png() -> Result<Vec<u8>> {
     Ok(png_bytes)
 }
 
-pub(super) fn write_clipboard_text(text: &str) -> Result<()> {
+pub(crate) fn write_clipboard_text(text: &str) -> Result<()> {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},

@@ -5,6 +5,9 @@ use fs::Op as F;
 use kb::{Action as A, Filter, Op as K};
 use std::collections::HashMap;
 use std::time::Duration;
+#[cfg(feature = "album")]
+#[path = "../../../time-album/ui/mod.rs"]
+mod album;
 #[cfg(feature = "downloader")]
 #[path = "../../../video-downloader/ui/mod.rs"]
 mod downloader;
@@ -45,6 +48,8 @@ enum Page {
     Downloader,
     #[cfg(feature = "samba")]
     Samba,
+    #[cfg(feature = "album")]
+    Album,
 }
 #[derive(Copy, Clone, PartialEq)]
 enum Mode {
@@ -155,6 +160,10 @@ pub(crate) struct Book {
     smb: dj_studio::samba::View,
     #[cfg(feature = "samba")]
     smb_panel: samba::Panel,
+    #[cfg(feature = "album")]
+    album: dj_studio::album::View,
+    #[cfg(feature = "album")]
+    album_panel: album::Panel,
 
     after: Option<Box<Op>>,
     next: Option<Page>,
@@ -284,6 +293,10 @@ impl Book {
             smb: Default::default(),
             #[cfg(feature = "samba")]
             smb_panel: samba::Panel::new(w, cx),
+            #[cfg(feature = "album")]
+            album: Default::default(),
+            #[cfg(feature = "album")]
+            album_panel: album::Panel::new(w, cx),
 
             after: None,
             next: None,
@@ -432,6 +445,15 @@ impl Desktop {
         if self.smb_has_active_transfers() {
             self.confirm(
                 "仍有 Samba 文件正在传输，确认取消并关闭？",
+                cx,
+                |s, w, _| s.end_session(w),
+            );
+            return false;
+        }
+        #[cfg(feature = "album")]
+        if self.album_has_active_job() {
+            self.confirm(
+                "时光相册仍有后台索引/扫描任务运行中，确认中止并关闭？",
                 cx,
                 |s, w, _| s.end_session(w),
             );
@@ -589,6 +611,12 @@ impl Desktop {
                         self.smb_dispatch(dj_studio::samba::Op::Refresh, cx);
                         return;
                     }
+                    #[cfg(feature = "album")]
+                    {
+                        self.desk.page = Page::Album;
+                        self.album_dispatch(dj_studio::album::Op::Refresh, cx);
+                        return;
+                    }
                 }
             }
             #[cfg(feature = "knowledge")]
@@ -621,6 +649,11 @@ impl Desktop {
             Update::Samba(view) => {
                 self.desk.smb = *view;
                 self.received_samba(w, cx);
+            }
+            #[cfg(feature = "album")]
+            Update::Album(view) => {
+                self.desk.album = *view;
+                self.received_album(w, cx);
             }
             #[cfg(feature = "settings")]
             Update::Tools(view) => {

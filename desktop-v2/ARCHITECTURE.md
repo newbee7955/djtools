@@ -52,6 +52,7 @@ dj-core.exe
 | [应用设置](plugins/settings/) | 2.4.0 | API 3，允许后台 | 偏好、系统集成、备份、全局模型、服务和场景 |
 | [视频下载器](plugins/video-downloader/) | 2.4.0 | API 3，按需 | 抖音/B站解析、作者搜索与主页分页、清晰度、FFmpeg 混流、下载队列（[核心库](crates/video-downloader/)） |
 | [Samba 文件管理](plugins/samba-manager/) | 2.4.0 | API 3，按需 | SMB2/NTLMv2 客户端、连接管理、目录浏览、缩略图、流式传输、预览与范围流（[核心库](crates/smb2/)） |
+| [时光相册](plugins/time-album/) | 2.4.0 | API 3，按需 | 本地与 S3/OSS/COS/MinIO/R2 只读相册、EXIF/地理轨迹、以图搜图与重复整理、InsightFace 人物分组及视频检索（[核心库](crates/time-album/)） |
 
 ## 打开、切换和弹出
 

@@ -78,7 +78,7 @@ try {
     } finally { $core=$original }
     $seen = @{}
     $packagesToTest = Get-ChildItem "$Base/plugins" -File -Filter '*.djn'
-    if ($packagesToTest.Count -ne 7) { throw 'Expected seven bundled packages' }
+    if ($packagesToTest.Count -ne 8) { throw 'Expected eight bundled packages' }
     foreach ($pkg in $packagesToTest) {
         $id = $pkg.BaseName -replace '-\d+\.\d+\.\d+$',''
         Invoke-DoujiaoFixture --install $pkg.FullName | Out-Null
@@ -95,7 +95,7 @@ try {
     }
     $profile += '-full'
     Invoke-DoujiaoFixture --init | Out-Null
-    if ((Get-DoujiaoInstalled).Count -ne 7) {throw 'First load catalog incomplete'}
+    if ((Get-DoujiaoInstalled).Count -ne 8) {throw 'First load catalog incomplete'}
     $root = "$sandbox/Doujiao2/profiles/$profile"
     $kb = (Get-ChildItem "$root/native-v1/apps/knowledge-base" -Filter 'app.exe' -Recurse | Select-Object -First 1).FullName
     $kbHash = (Get-FileHash $kb).Hash
@@ -103,7 +103,7 @@ try {
     Set-Content -LiteralPath $marker -Value 'retain'
     $engine=Join-Path $Base 'runtime/2.1.0/dj-ui.exe'
     $runtimeHash=(Get-FileHash -LiteralPath $engine).Hash
-    foreach ($id in 'dev-toys','file-workspace','knowledge-base','markdown-editor','settings','video-downloader','samba-manager') {
+    foreach ($id in 'dev-toys','file-workspace','knowledge-base','markdown-editor','settings','video-downloader','samba-manager','time-album') {
         $sample=Join-Path $Packages "$id-2.4.1.djn"
         if (!(Test-Path $sample)) {continue}
         $other=if ($id -eq 'dev-toys') {'file-workspace'} else {'dev-toys'}

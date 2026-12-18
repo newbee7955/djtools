@@ -89,7 +89,7 @@ fn one_tray_and_independent_services() -> Result<()> {
     let global = handle(&settings);
     ensure!(!manager.is_null() && unsafe { IsWindowVisible(manager) } == 0);
     wait(
-        || unsafe { SendDlgItemMessageW(manager, 100, LB_GETCOUNT, 0, 0) } == 7,
+        || unsafe { SendDlgItemMessageW(manager, 100, LB_GETCOUNT, 0, 0) } == 8,
         "missing launcher rows",
     )?;
     for name in [
@@ -98,6 +98,7 @@ fn one_tray_and_independent_services() -> Result<()> {
         "file-workspace",
         "video-downloader",
         "samba-manager",
+        "time-album",
     ] {
         ensure!(
             handle(&format!("Doujiao2.Native.{profile}.{name}")).is_null(),

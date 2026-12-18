@@ -88,10 +88,11 @@
 
 JWT 仅解析，不验证签名。正则引擎使用 fancy-regex，与旧版 JavaScript 的语法和 Unicode 行为有差异。遇到无法安全表示的 YAML 键、标签或非有限数字时会报错。超长输出、过深文档和耗时过长的操作也可能被拒绝。
 
-## 视频下载器与 Samba 文件管理
+## 视频下载器、Samba 文件管理与时光相册
 
 - **视频下载器**：支持抖音（单作品、合集、专题、创作者搜索及主页分页加载）与哔哩哔哩（单视频、多 P 选集、清晰度选择）的链接解析、并发队列下载、取消重试与状态展示。B 站 DASH 流在 **应用设置 → FFmpeg 组件** 可用时自动混流音视频，不可用时自动降级为单流 MP4。抖音会话使用系统浏览器登录并在本机经当前 Windows 用户 DPAPI 加密保存，不内嵌浏览器窗口；支持在界面中开启/关闭任务前确认退出。
 - **Samba 文件管理**：内置纯 Rust 实现的 SMB2（含 SMB 2.0.2/2.1/3.x 基础方言协商、NTLMv2 / 匿名登录、HMAC-SHA256 签名），支持连接预设存储（密码经 DPAPI 加密保存）、连接测试、目录导航、搜索排序、网格/列表与异步缩略图、文件夹与重命名、上传下载流式队列、文本与图片预览，以及基于本机 `127.0.0.1` HTTP Range 票据服务器的 FFmpeg 窗口内解码播放/跳转、串流地址复制与撤销授权。
+- **时光相册**：内置 `dj-time-album` 与 per-profile SQLite WAL 索引库（按 `source_id` 严格隔离），支持本地目录与纯 Rust AWS SigV4 只读对象存储（AWS S3 / 阿里云 OSS / 腾讯云 COS / MinIO / Cloudflare R2 / 自定义）、EXIF Orientation 自动校正、本地缩略图缓存与离线续览、InsightFace ONNX 人脸检测与可恢复自动分组、dHash/色彩指纹搜图与重复优选、Windows OCR 照片文字识别、内置 `places.json` 离线足迹与旅行聚类、以及 FFmpeg + WinMM 关键帧检索与窗口内播放。
 
 ## 从源码构建
 
@@ -110,6 +111,7 @@ JWT 仅解析，不验证签名。正则引擎使用 fancy-regex，与旧版 Jav
 ./build.ps1 -Plugin settings
 ./build.ps1 -Plugin video-downloader
 ./build.ps1 -Plugin samba-manager
+./build.ps1 -Plugin time-album
 ```
 
-第一条构建完整包、生成升级样本并运行验证。后面的命令可分别构建宿主、共享运行时和七个插件。原生界面模块绑定 GPUI 构建摘要，请使用同一套 SDK。正式升级需要先提高相应 `plugins/<id>/app.json` 的版本号，再构建该插件。构建私钥留在 `build/local.key`，不要上传或随包分发。完整测试包位于 `dist/Doujiao2-Preview9-win-x64.zip`，各独立安装包在 `dist/Preview9-Packages`。系统架构、签名与验收范围见源码的 `tests/reports/S9.md`。
+第一条构建完整包、生成升级样本并运行验证。后面的命令可分别构建宿主、共享运行时和八个插件。原生界面模块绑定 GPUI 构建摘要，请使用同一套 SDK。正式升级需要先提高相应 `plugins/<id>/app.json` 的版本号，再构建该插件。构建私钥留在 `build/local.key`，不要上传或随包分发。完整测试包位于 `dist/Doujiao2-Preview9-win-x64.zip`，各独立安装包在 `dist/Preview9-Packages`。系统架构、签名与验收范围见源码的 `tests/reports/S9.md`。

@@ -207,6 +207,8 @@ impl Desktop {
         let content = self.downloader_view(cx).into_any_element();
         #[cfg(feature = "samba")]
         let content = self.samba_view(cx).into_any_element();
+        #[cfg(feature = "album")]
+        let content = self.album_view(cx).into_any_element();
         let notice = if self.notice.is_empty() {
             if p == Page::Editor {
                 "Ctrl + S   保存      Ctrl + F   查找      Ctrl + B   加粗"
@@ -239,6 +241,11 @@ impl Desktop {
                         w.prevent_default();
                         return;
                     }
+                }
+                #[cfg(feature = "album")]
+                if !s.busy && e.keystroke.key == "escape" && s.album_handle_escape(cx) {
+                    w.prevent_default();
+                    return;
                 }
                 if !e.keystroke.modifiers.control || s.busy {
                     return;

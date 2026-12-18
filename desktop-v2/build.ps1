@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('all','host','runtime','knowledge-base','file-workspace','markdown-editor','dev-toys','settings','video-downloader','samba-manager')]
+    [ValidateSet('all','host','runtime','knowledge-base','file-workspace','markdown-editor','dev-toys','settings','video-downloader','samba-manager','time-album')]
     [string]$Plugin = 'all',
     [switch]$SkipTests,
     [switch]$UpgradeSample
@@ -46,7 +46,7 @@ try {
         if (!$sdk) { throw 'Windows SDK fxc.exe is required' }
         $env:Path = "$($sdk.DirectoryName);$env:Path"
     }
-    $modes = [ordered]@{'knowledge-base'='knowledge'; 'file-workspace'='files'; 'markdown-editor'='markdown'; 'dev-toys'='tools'; 'settings'='settings'; 'video-downloader'='downloader'; 'samba-manager'='samba'}
+    $modes = [ordered]@{'knowledge-base'='knowledge'; 'file-workspace'='files'; 'markdown-editor'='markdown'; 'dev-toys'='tools'; 'settings'='settings'; 'video-downloader'='downloader'; 'samba-manager'='samba'; 'time-album'='album'}
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $PSScriptRoot 'target' }
     $nativeTarget = if ($env:DJ_HOST_TARGET) { $env:DJ_HOST_TARGET } else { Join-Path $target 'host' }
     $env:DJ_VERIFY_KEY = (Invoke-DoujiaoCargo run --release --locked -q -p xtask '--' public-key).Trim()
@@ -107,7 +107,7 @@ try {
         foreach ($v in $versions) {
             $parts += "$PSScriptRoot/build/bundled/$id-$v.djp", "$PSScriptRoot/build/bundled/$id-$v.djp.sig"
         }
-        $rich = $mode -in 'knowledge','markdown','settings','downloader','samba'
+        $rich = $mode -in 'knowledge','markdown','settings','downloader','samba','album'
         $binary=if($rich){'dj-plugin-service'}else{'dj-panel'}
         if ($rich) { $parts += "$target/release/view.dll" }
         $editions = @($false)
@@ -144,7 +144,7 @@ try {
     if ($Plugin -ne 'all') { return }
     if (!$SkipTests) {
         Invoke-DoujiaoCargo test --locked --release --workspace --exclude dj-gpui --exclude dj-ui --exclude dj-plugin-window
-        foreach ($mode in 'knowledge','markdown','settings','downloader','samba') {
+        foreach ($mode in 'knowledge','markdown','settings','downloader','samba','album') {
             Invoke-DoujiaoUi $mode 'test'
             if ($mode -ne 'knowledge') {
                 Invoke-DoujiaoCargo test --release --locked -p dj-plugin-service --no-default-features --features $mode
