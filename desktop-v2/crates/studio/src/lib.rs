@@ -80,6 +80,11 @@ pub struct Endpoint {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Op {
+    Linked {
+        root: Option<String>,
+        writable: bool,
+        op: Box<Op>,
+    },
     Capture(Box<capture::Op>),
     Records(Box<records::Op>),
     Sources(Box<sources::Op>),

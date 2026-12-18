@@ -69,7 +69,7 @@ impl Workspace {
                 skipped = true;
                 continue;
             }
-            let _pin = pin?;
+            let pin = pin?;
             let files = fs::read_dir(&path);
             if files.is_err() && current != dir {
                 skipped = true;
@@ -98,7 +98,7 @@ impl Workspace {
                 if !m.is_file() && !m.is_dir() {
                     continue;
                 }
-                if Locked::open(&item.path(), m.is_dir(), false).is_err() {
+                if pin.check_entry(&item, m.is_dir()).is_err() {
                     skipped = true;
                     continue;
                 }

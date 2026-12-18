@@ -26,3 +26,23 @@ fn panel_has_own_publisher_slot_and_permissions() {
     assert!(validate(&md).is_err());
     assert!(panel_manifest("browser").is_err());
 }
+
+#[test]
+fn long_worker_cache_can_install_and_reopen() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let cache = root
+        .path()
+        .join("deep-profile-".repeat(6))
+        .join("a".repeat(64))
+        .join("panels/knowledge-base");
+    let key = SigningKey::from_bytes(&[17; 32]);
+    let manifest = panel_manifest("knowledge-base")?;
+    let package = pack(root.path(), &manifest, b"image", &key, now() + 300)?;
+    let open = || Catalog::for_plugin(&cache, &key.verifying_key(), "knowledge-base");
+    let mut db = open()?;
+    db.install(&package, true, |_, _| Ok(()))?;
+    drop(db);
+    let db = open()?;
+    assert_eq!(db.verified()?.1, b"image");
+    Ok(())
+}

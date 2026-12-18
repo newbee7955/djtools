@@ -1,7 +1,7 @@
 //! Private desktop preferences. Replies never include proxy credentials.
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: &str = "2.0.0-preview.4";
+pub const VERSION: &str = "2.0.0-preview.9";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Section {

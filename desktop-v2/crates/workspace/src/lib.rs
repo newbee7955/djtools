@@ -129,6 +129,20 @@ impl Workspace {
             _pins: [root_pin, store_pin],
         })
     }
+    pub fn share(&self) -> (Option<String>, bool) {
+        let external = (self.root != self.profile.join("documents"))
+            .then(|| self.root.to_string_lossy().to_string());
+        (external, !self.read_only)
+    }
+    pub fn reload(&mut self) -> Result<()> {
+        let current = Self::connect(&self.profile, &self.root, self.read_only, false)?;
+        ensure!(
+            current.root_id == self.root_id,
+            "工作区已被替换，请重新选择"
+        );
+        self.state = current.state;
+        Ok(())
+    }
     pub fn root_id(&self) -> &str {
         &self.root_id
     }

@@ -276,6 +276,10 @@ impl Catalog {
         }
         let dir = root.join("packages");
         fs::create_dir_all(&dir)?;
+        // On Windows tempfile persists with MoveFileExW. Keep the verbatim
+        // prefix on both paths when the two pinned digests exceed MAX_PATH.
+        #[cfg(windows)]
+        let dir = fs::canonicalize(&dir)?;
         let db = Connection::open(root.join("plugins.sqlite"))?;
         db.execute_batch("PRAGMA synchronous=FULL;
    CREATE TABLE IF NOT EXISTS packages(version TEXT PRIMARY KEY, metadata BLOB NOT NULL);

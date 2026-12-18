@@ -1,0 +1,43 @@
+[package]
+name = "dj-plugin-window"
+version = "2.4.0"
+edition = "2021"
+publish = false
+autobins=false
+build=false
+
+[lib]
+name="view"
+path="src/main.rs"
+crate-type=["cdylib"]
+
+[dependencies]
+raw-window-handle = "0.6"
+dj-markdown={path="../../crates/markdown"}
+chrono = { version="0.4", default-features=false,features=["clock"] }
+dj-studio.workspace = true
+async-channel = "2"
+dj-contract.workspace = true
+base64.workspace = true
+windows-sys={workspace=true,features=["Win32_Security_Cryptography"]}
+gpui-kit={package="dj-gpui",path="../../runtime/gpui"}
+dj-native={path="../../native"}
+dj-catalog.workspace=true
+rand.workspace=true
+anyhow.workspace=true
+serde.workspace=true
+serde_json.workspace=true
+ring="0.17"
+zeroize="1"
+sha2.workspace=true
+hex.workspace=true
+tempfile.workspace=true
+
+[features]
+default=["knowledge"]
+knowledge=[]
+markdown=[]
+settings=[]
+sample=[]
+files=[]
+tools=[]

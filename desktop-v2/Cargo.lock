@@ -1695,65 +1695,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dj-core"
-version = "2.0.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "dj-catalog",
- "dj-contract",
- "dj-devtools-engine",
- "dj-embeddings",
- "dj-knowledge",
- "dj-studio",
- "dj-supervisor",
- "dj-workspace",
- "ed25519-dalek",
- "embed-resource",
- "hex",
- "html5gum",
- "httparse",
- "image",
- "notify",
- "png",
- "rand 0.8.8",
- "regex",
- "ring",
- "rusqlite",
- "ruzstd",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "unicode-normalization",
- "ureq",
- "url",
- "windows 0.62.2",
- "windows-sys 0.61.2",
- "winreg",
- "zeroize",
- "zip",
-]
-
-[[package]]
-name = "dj-desktop"
-version = "2.0.0"
-dependencies = [
- "async-channel",
- "base64 0.22.1",
- "chrono",
- "dj-contract",
- "dj-markdown",
- "dj-studio",
- "embed-resource",
- "gpui-kit",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "dj-dev-toys"
 version = "2.0.0"
 dependencies = [
@@ -1815,6 +1756,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dj-gpui"
+version = "1.0.0"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "dj-knowledge"
 version = "2.0.0"
 dependencies = [
@@ -1848,6 +1796,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "dj-native"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "ed25519-dalek",
+ "embed-resource",
+ "hex",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dj-panel"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "dj-catalog",
+ "dj-contract",
+ "dj-native",
+ "dj-studio",
+ "dj-supervisor",
+ "dj-surface",
+ "dj-workspace",
+ "ed25519-dalek",
+ "embed-resource",
+ "hex",
+ "png",
+ "rand 0.8.8",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "dj-plugin-sdk"
 version = "2.0.0"
 dependencies = [
@@ -1856,6 +1848,77 @@ dependencies = [
  "dj-contract",
  "dj-supervisor",
  "tempfile",
+]
+
+[[package]]
+name = "dj-plugin-service"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "dj-catalog",
+ "dj-contract",
+ "dj-devtools-engine",
+ "dj-embeddings",
+ "dj-knowledge",
+ "dj-native",
+ "dj-studio",
+ "dj-supervisor",
+ "dj-workspace",
+ "ed25519-dalek",
+ "embed-resource",
+ "hex",
+ "html5gum",
+ "httparse",
+ "image",
+ "notify",
+ "png",
+ "rand 0.8.8",
+ "regex",
+ "ring",
+ "rusqlite",
+ "ruzstd",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "unicode-normalization",
+ "ureq",
+ "url",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+ "winreg",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "dj-plugin-window"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "dj-catalog",
+ "dj-contract",
+ "dj-gpui",
+ "dj-markdown",
+ "dj-native",
+ "dj-studio",
+ "hex",
+ "rand 0.8.8",
+ "raw-window-handle",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1880,6 +1943,29 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dj-surface"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dj-ui"
+version = "2.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "dj-gpui",
+ "dj-native",
+ "dj-surface",
+ "embed-resource",
+ "raw-window-handle",
  "windows-sys 0.61.2",
 ]
 

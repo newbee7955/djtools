@@ -93,16 +93,33 @@ fn build(v: &str) -> Result<Vec<u8>> {
     Ok(fs::read(target().join("release/dj-dev-toys.exe"))?)
 }
 fn package(dir: &Path, key: &SigningKey) -> Result<()> {
-    cargo(&["build", "--release", "--locked", "-p", "dj-documents"])?;
+    workers(dir, key, "all")
+}
+fn workers(dir: &Path, key: &SigningKey, only: &str) -> Result<()> {
     for (id, binary) in [
         ("markdown-editor", "dj-markdown.exe"),
         ("knowledge-base", "dj-knowledge.exe"),
     ] {
+        if only != "all" && only != id {
+            continue;
+        }
+        cargo(&[
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "dj-documents",
+            "--bin",
+            binary.strip_suffix(".exe").unwrap(),
+        ])?;
         let m = dj_catalog::panel_manifest(id)?;
         let image = fs::read(target().join("release").join(binary))?;
         let path = pack(dir, &m, &image, key, now() + 365 * 24 * 3600)?;
         ensure!(inspect(&path, &key.verifying_key())? == m);
         println!("signed panel {id} {}", m.version);
+    }
+    if only != "all" && only != "dev-toys" {
+        return Ok(());
     }
     for version in ["2.0.0", "2.0.1"] {
         let m = manifest(version);
@@ -147,6 +164,13 @@ fn sandbox(profile: &str) -> Result<()> {
 fn main() -> Result<()> {
     env::set_current_dir(root())?;
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "workers" {
+        ensure!(matches!(
+            args[1].as_str(),
+            "all" | "dev-toys" | "knowledge-base" | "markdown-editor"
+        ));
+        return workers(&root().join("build/bundled"), &key()?, &args[1]);
+    }
     if args == ["public-key"] {
         println!("{}", hex::encode(key()?.verifying_key().as_bytes()));
         return Ok(());
@@ -186,7 +210,7 @@ fn main() -> Result<()> {
                 "-p",
                 "dj-catalog",
                 "-p",
-                "dj-core",
+                "dj-plugin-service",
                 "-p",
                 "dj-plugin-sdk",
                 "-p",
