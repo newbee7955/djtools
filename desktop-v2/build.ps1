@@ -17,7 +17,8 @@ try {
         $env:Path = "$($sdk.DirectoryName);$env:Path"
     }
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'target' }
-    $app = Join-Path $PSScriptRoot 'dist\Doujiao2-Preview2'
+    $output = Join-Path $PSScriptRoot 'dist\Doujiao2-Preview3-win-x64'
+    $app = Join-Path $output 'Doujiao2-Preview3'
     $bundles = @('dev-toys-2.0.0','dev-toys-2.0.1','knowledge-base-2.0.0','markdown-editor-2.0.0')
     New-Item -Path "$app\bundled" -ItemType Directory -Force | Out-Null
     $env:DJ_VERIFY_KEY = (Invoke-DjCargo run -q --locked -p xtask -- public-key).Trim()
@@ -42,7 +43,8 @@ try {
     $deps | Where-Object {$_ -notmatch '^dj-' } | ForEach-Object { $_ -replace ' \(\*\)$','' } | Sort-Object -Unique | Set-Content "$app\dependencies.txt" -Encoding utf8
     $smoke = & "$app\dj-core.exe" --self-test 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "Packaged self-test failed ($LASTEXITCODE) $smoke" }
-    $files = @("$app\dj-core.exe","$app\dj-desktop.exe","$app\README.md","$app\dependencies.txt") + @(
+    Set-Content -LiteralPath "$app\version.txt" -Value '2.0.0-preview.3' -Encoding ascii -NoNewline
+    $files = @("$app\version.txt","$app\dj-core.exe","$app\dj-desktop.exe","$app\README.md","$app\dependencies.txt") + @(
         foreach ($v in $bundles) { "$app\bundled\$v.djp"; "$app\bundled\$v.djp.sig" }
     )
     Get-FileHash -LiteralPath $files -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path.Substring($app.Length+1))" } |
@@ -52,10 +54,10 @@ try {
     $zip = [System.IO.Compression.ZipFile]::Open($tmp, 'Create')
     try {
         foreach ($path in $files + @("$app\SHA256SUMS.txt")) {
-            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$path,('Doujiao2-Preview2/' + $path.Substring($app.Length+1).Replace('\','/'))) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$path,('Doujiao2-Preview3/' + $path.Substring($app.Length+1).Replace('\','/'))) | Out-Null
         }
     } finally { $zip.Dispose() }
-    Move-Item -LiteralPath $tmp -Destination "$app-win-x64.zip" -Force
+    Move-Item -LiteralPath $tmp -Destination "$output.zip" -Force
     Write-Host "Ready: $app\dj-core.exe"
 } finally {
     $env:DJ_VERIFY_KEY = $oldPin

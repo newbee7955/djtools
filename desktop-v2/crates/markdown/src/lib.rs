@@ -23,7 +23,7 @@ mod native;
 #[cfg(test)]
 use model::preview;
 #[cfg(feature = "native")]
-pub use native::render_preview;
+pub use native::{render_preview, set_dark};
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 

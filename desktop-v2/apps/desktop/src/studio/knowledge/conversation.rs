@@ -7,35 +7,47 @@ impl Desktop {
             return;
         }
         let conversation = self.desk.lib.chat.as_ref().map(|c| c.id);
-        let req = if self.desk.external {
-            let endpoint = self.val("url", cx);
-            let model = self.val("model", cx);
-            if endpoint.is_empty() || model.is_empty() {
-                self.alert("请先在来源与模型中填写完整服务地址和模型名", cx);
+        let d = &self.desk;
+        let mut targets = Vec::new();
+        let selection = if d.external {
+            let Some(p) = d.ai.chat("ask") else {
+                self.alert("请在应用设置的 AI 服务中为问答分配一个已启用的模型", cx);
                 return;
-            }
-            let message=format!("允许本次向以下地址发送问题、匹配的已发布资料标题和摘录？\n\n{endpoint}\n模型    {model}\n\n请确认该服务可信。此授权仅用于本次提问。");
-            let req = Op::AskModel {
-                settings: Endpoint {
-                    provider: Provider::Model,
-                    endpoint,
-                    query: model,
-                    token: self.val("key", cx),
-                    account: String::new(),
-                },
-                conversation,
-                question,
             };
-            return self.confirm(message, cx, move |s, _, cx| {
-                s.request(req, Some(Page::Ask), cx)
-            });
+            targets.push(format!(
+                "问答模型  {}\n{}\n发送问题和匹配的已发布资料标题、摘录。",
+                p.model, p.base_url
+            ));
+            Some(dj_studio::selection(p))
         } else {
+            None
+        };
+        let vectors = d.options.semantic.then(|| d.ai.embedding_id());
+        if vectors.is_some() && self.vector_remote() {
+            targets.push(format!("向量模型  {}\n仅发送问题。", self.vector_label()));
+        }
+        let req = if selection.is_none() && vectors.is_none() {
             Op::Knowledge(K::Ask {
                 conversation,
                 question,
             })
+        } else {
+            Op::AskModel {
+                selection,
+                vectors,
+                conversation,
+                question,
+            }
         };
-        self.request(req, Some(Page::Ask), cx)
+        if targets.is_empty() {
+            self.request(req, Some(Page::Ask), cx)
+        } else {
+            self.confirm(
+                format!("是否允许本次提问访问以下服务？\n\n{}", targets.join("\n\n")),
+                cx,
+                move |s, _, cx| s.request(req, Some(Page::Ask), cx),
+            )
+        }
     }
     fn sync_remote(&mut self, cx: &mut Ctx) {
         let endpoint = self.val("server", cx);
@@ -57,7 +69,7 @@ impl Desktop {
     pub(super) fn connections(&self, cx: &mut Ctx) -> impl IntoElement {
         let jira = self.desk.provider == Provider::Jira;
         col().id("connections").overflow_y_scroll().p_6().gap_4().flex_1()
-   .child(row().child(title("来源与模型")).child(div().flex_1()).child(btn(cx,"back","返回知识库",false,|s,w,cx|s.go(Page::Library,w,cx))))
+   .child(row().child(title("数据来源")).child(div().flex_1()).child(btn(cx,"back","返回知识库",false,|s,w,cx|s.go(Page::Library,w,cx))))
    .child(label("连接参数只在本窗口使用，关闭后清除。不会自动联网或读取其他版本的配置。"))
    .child(card().flex_none().child(row().child(title("资料同步")).child(div().flex_1())
     .child(btn(cx,"conf","Confluence",!jira,|s,_,cx|{s.desk.provider=Provider::Confluence;cx.notify()}))
@@ -66,10 +78,6 @@ impl Desktop {
     .child(row().child(div().flex_1().child(self.field("server"))).child(div().flex_1().child(self.field("source"))))
     .child(row().child(div().flex_1().child(self.field("account"))).child(div().flex_1().child(self.field("token")))
       .child(btn(cx,"sync","读取并预览",true,|s,_,cx|s.sync_remote(cx)))))
-   .child(card().flex_none().child(title("问答模型"))
-    .child(label("默认使用本地摘录。可指定兼容 Chat Completions 的完整接口地址，支持 HTTPS 和本机回环 HTTP。每次请求前确认。"))
-    .child(self.field("url")).child(row().child(div().flex_1().child(self.field("model"))).child(div().flex_1().child(self.field("key")))
-      .child(btn(cx,"use-model","前往模型问答",true,|s,w,cx|{s.desk.external=true;s.go(Page::Ask,w,cx)}))))
    .child(card().flex_none().child(title("本地资料与 AI 会话"))
     .child(label("支持 Markdown、纯文本、含文字 PDF、DOCX、PPTX、Excel、HTML，以及包含用户和助手消息的 JSON / JSONL。文件最大 16 MiB，提取文本最大 512 KiB。"))
     .child(row().child(btn(cx,"import","选择文件",true,|s,_,cx|s.pick(Pick::Open,cx,|s,p,_,cx|s.request(Op::PreviewSource(p),None,cx))))
@@ -195,7 +203,7 @@ impl Desktop {
                 .p_5()
                 .child(
                     row()
-                        .child(title("知识问答"))
+                        .child(title("AI 问答"))
                         .child(div().flex_1())
                         .child(small(
                             cx,
@@ -210,16 +218,20 @@ impl Desktop {
                         .child(small(
                             cx,
                             "model",
-                            "指定模型",
+                            "全局模型",
                             d.external,
                             |s, _, cx| {
                                 s.desk.external = true;
                                 cx.notify()
                             },
                         ))
-                        .child(btn(cx, "settings", "来源与模型", false, |s, w, cx| {
-                            s.go(Page::Connections, w, cx)
-                        })),
+                        .child(btn(
+                            cx,
+                            "ai-settings",
+                            "配置 AI 服务",
+                            false,
+                            |s, w, cx| s.open_ai(0, w, cx),
+                        )),
                 )
                 .child(transcript)
                 .child(
@@ -228,9 +240,13 @@ impl Desktop {
                         .child(btn(cx, "ask", "提问  ↵", true, |s, _, cx| s.ask(cx))),
                 )
                 .child(hint(if d.external {
-                    "发送前会显示本次请求的目标地址。"
+                    d.ai.chat("ask")
+                        .map(|p| format!("{}  ·  {}    发送前会确认目标地址。", p.name, p.model))
+                        .unwrap_or_else(|| "尚未分配问答模型，请先配置 AI 服务。".to_string())
+                } else if d.options.semantic {
+                    format!("原文摘录  ·  混合检索使用 {}", self.vector_label())
                 } else {
-                    "本地检索并摘录原文，不调用外部模型。点击引用可核对来源。"
+                    "在本机检索并摘录原文。点击引用可核对来源。".to_string()
                 })),
         )
     }

@@ -385,7 +385,7 @@ impl Desktop {
                         .child(
                             text.id(("item", i))
                                 .cursor_pointer()
-                                .hover(|x| x.text_color(rgb(GREEN)))
+                                .hover(|x| x.text_color(palette::accent()))
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if !s.busy {
                                         s.open_path(p.clone(), folder, can, cx)

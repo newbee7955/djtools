@@ -71,12 +71,13 @@ impl Desktop {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let initial = self.desk.download_dir().to_owned();
         self.modal(
             cx,
             move |owner| match kind {
                 Pick::Directory => folder(owner),
-                Pick::Open => file(owner, false, ""),
-                Pick::Save(ext) => file(owner, true, &ext),
+                Pick::Open => file(owner, false, "", ""),
+                Pick::Save(ext) => file(owner, true, &ext, &initial),
             },
             move |s, p, w, cx| {
                 if let Some(p) = p {
@@ -101,7 +102,7 @@ fn confirm(owner: isize, text: &str) -> bool {
         ) == IDYES
     }
 }
-fn file(owner: isize, save: bool, extension: &str) -> Option<String> {
+fn file(owner: isize, save: bool, extension: &str, initial: &str) -> Option<String> {
     let mut buf = vec![0u16; 32768];
     let filter = if save {
         wide(&format!("*.{extension}\0*.{extension}\0"))
@@ -114,7 +115,13 @@ fn file(owner: isize, save: bool, extension: &str) -> Option<String> {
     } else {
         "选择本次处理的文件"
     });
+    let dir = wide(initial);
     let mut dialog = OPENFILENAMEW {
+        lpstrInitialDir: if initial.is_empty() {
+            null_mut()
+        } else {
+            dir.as_ptr()
+        },
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         lpstrTitle: title.as_ptr(),
         lpstrFile: buf.as_mut_ptr(),

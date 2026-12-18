@@ -116,11 +116,11 @@ pub fn index(db: &Connection, c: &Card) -> Result<()> {
     Ok(())
 }
 
-struct Hit {
-    id: i64,
-    version: i64,
-    score: f64,
-    excerpt: String,
+pub(super) struct Hit {
+    pub id: i64,
+    pub version: i64,
+    pub score: f64,
+    pub excerpt: String,
 }
 
 fn excerpt(passage: &str, query: &BTreeSet<String>) -> String {
@@ -169,10 +169,10 @@ fn score(terms: &BTreeSet<String>, fields: [&str; 3], bm25: f64) -> Option<f64> 
     Some(coverage * 4.0 + cosine + 0.15 * title_count.min(3) as f64 + 0.1 * bm25.abs().ln_1p())
 }
 
-pub fn retrieve(db: &Connection, q: &str, offset: usize, limit: usize) -> Result<View> {
+pub(super) fn rank(db: &Connection, q: &str) -> Result<Vec<Hit>> {
     let terms = query_terms(q);
     if terms.is_empty() {
-        return Ok(View::default());
+        return Ok(Vec::new());
     }
     let expression = terms
         .iter()
@@ -208,6 +208,14 @@ pub fn retrieve(db: &Connection, q: &str, offset: usize, limit: usize) -> Result
     }
     let mut hits: Vec<_> = best.into_values().collect();
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    Ok(hits)
+}
+
+pub fn retrieve(db: &Connection, q: &str, offset: usize, limit: usize) -> Result<View> {
+    render(db, rank(db, q)?, offset, limit)
+}
+
+pub(super) fn render(db: &Connection, hits: Vec<Hit>, offset: usize, limit: usize) -> Result<View> {
     let mut view = View {
         total: hits.len(),
         offset,

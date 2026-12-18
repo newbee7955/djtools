@@ -1,6 +1,6 @@
 use crate::model::*;
 use gpui_kit::{
-    div, px, rgb, AnyElement, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
+    div, px, AnyElement, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
     IntoElement, ParentElement, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
     UnderlineStyle,
 };
@@ -9,6 +9,26 @@ use pulldown_cmark::Alignment;
 const ACCENT: u32 = 0x147855;
 const BORDER: u32 = 0xdde6e2;
 const PALE: u32 = 0xf2f7f5;
+thread_local! {static DARK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+pub fn set_dark(dark: bool) {
+    DARK.set(dark)
+}
+fn rgb(c: u32) -> gpui_kit::Rgba {
+    gpui_kit::rgb(if DARK.get() {
+        match c {
+            0xffefbf => 0x644a18,
+            0xe4f1ec | 0xe7f4ec | 0xf3faf6 | PALE => 0x253b39,
+            ACCENT => 0x70ddba,
+            BORDER => 0x495e5b,
+            0x637571 | 0x61736e => 0xb4c8c4,
+            0x6547a1 => 0xcda9ff,
+            0xa23e1e => 0xffad86,
+            _ => 0xecf3f2,
+        }
+    } else {
+        c
+    })
+}
 
 fn styled(rich: Rich) -> StyledText {
     let mut text = String::new();

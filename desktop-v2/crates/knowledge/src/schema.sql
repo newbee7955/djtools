@@ -35,6 +35,24 @@ CREATE VIEW IF NOT EXISTS eligible AS
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(
     title, labels, terms, passage UNINDEXED, entry UNINDEXED, version UNINDEXED
 );
+-- Vectors contain no second copy of the document or of the provider settings.
+CREATE TABLE IF NOT EXISTS vectors (
+    model BLOB NOT NULL,
+    id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    embedding BLOB NOT NULL,
+    PRIMARY KEY(model,id,version,start),
+    FOREIGN KEY(id,version) REFERENCES revisions(id,version)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS vectors_by_entry ON vectors(id);
+CREATE TRIGGER IF NOT EXISTS invalidate_vectors
+AFTER UPDATE OF private, paused, archived, trashed, published ON entries
+WHEN NEW.private OR NEW.paused OR NEW.archived OR NEW.trashed
+     OR NEW.published IS NOT OLD.published
+BEGIN
+    DELETE FROM vectors WHERE id=NEW.id;
+END;
 CREATE TABLE IF NOT EXISTS chats (
     id INTEGER PRIMARY KEY,
     updated_at INTEGER NOT NULL DEFAULT (unixepoch())

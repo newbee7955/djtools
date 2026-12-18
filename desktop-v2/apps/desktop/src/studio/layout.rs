@@ -10,7 +10,7 @@ pub(super) fn badge(s: impl Into<SharedString>) -> Div {
         .px_2()
         .py_1()
         .bg(rgb(TINT))
-        .text_color(rgb(GREEN))
+        .text_color(palette::accent())
         .rounded_md()
 }
 pub(super) fn small(
@@ -31,7 +31,7 @@ pub(super) fn small(
         .text_size(px(13.))
         .when(active, |d| {
             d.font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(GREEN))
+                .text_color(palette::accent())
                 .bg(rgb(TINT))
         })
         .hover(|d| d.bg(rgb(0xdbece4)))
@@ -68,7 +68,7 @@ pub(super) fn side(
         .px_3()
         .text_size(px(14.))
         .when(active, |d| {
-            d.text_color(rgb(GREEN))
+            d.text_color(palette::accent())
                 .bg(rgb(TINT))
                 .font_weight(FontWeight::SEMIBOLD)
         })
@@ -95,7 +95,11 @@ impl Desktop {
         }
         self.navigate(page, w, cx)
     }
-    fn navigate(&mut self, page: Page, w: &mut Window, cx: &mut Ctx) {
+    pub(super) fn navigate(&mut self, page: Page, w: &mut Window, cx: &mut Ctx) {
+        if self.desk.page == Page::Settings && page != Page::Settings {
+            self.clear_ai_secrets(w, cx);
+            self.forget_passwords(w, cx);
+        }
         match page {
             Page::Files => {
                 let dir = self.desk.files.dir.clone();
@@ -115,11 +119,10 @@ impl Desktop {
                 self.list_notes(Filter::All, 0, cx)
             }
             Page::Ask => self.request(Op::Knowledge(K::Chats), Some(Page::Ask), cx),
+            Page::KnowledgeSettings => self.request(Op::IndexStatus, Some(page), cx),
+            Page::Settings => self.request(Op::Settings, Some(page), cx),
             Page::Plugins => self.request(Op::Start, Some(Page::Plugins), cx),
-            Page::Legacy => {
-                self.desk.page = Page::Legacy;
-                self.send(Request::Status, cx)
-            }
+            Page::Legacy => self.request(Op::Start, Some(Page::Legacy), cx),
             _ => {
                 self.desk.page = page;
                 cx.notify()
@@ -275,7 +278,7 @@ impl Desktop {
                     .bg(rgb(GREEN))
                     .rounded_lg()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(0xffffff))
+                    .text_color(gpui::rgb(0xffffff))
                     .child("豆"),
             )
             .child(
@@ -289,25 +292,34 @@ impl Desktop {
             ("文件工作区", Page::Files),
             ("Markdown", Page::Editor),
             ("知识库", Page::Library),
-            ("知识问答", Page::Ask),
+            ("开发者工具", Page::Legacy),
             ("插件中心", Page::Plugins),
+            ("应用设置", Page::Settings),
         ]
         .into_iter()
         .enumerate()
         {
             let on = page == p
                 || page == Page::Library
-                    && matches!(p, Page::Article | Page::Compose | Page::Connections);
+                    && matches!(
+                        p,
+                        Page::Article
+                            | Page::Compose
+                            | Page::Connections
+                            | Page::Ask
+                            | Page::KnowledgeSettings
+                    );
             header = header.child(small(cx, format!("nav{i}"), t, on, move |s, w, cx| {
                 s.go(page, w, cx)
             }))
         }
         header = header
             .child(div().flex_1())
-            .child(hint("2.0   /   Preview 2"));
+            .child(hint("2.0   /   Preview 3"));
         let content = match p {
             Page::Files => self.files_view(cx).into_any_element(),
             Page::Editor => self.editor_view(cx).into_any_element(),
+            Page::Settings => self.settings_view(cx).into_any_element(),
             Page::Plugins => col()
                 .id("plugins")
                 .overflow_y_scroll()
@@ -334,6 +346,11 @@ impl Desktop {
             .font_family("Microsoft YaHei UI")
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 if !e.keystroke.modifiers.control || s.busy {
+                    return;
+                }
+                if e.keystroke.key == "," {
+                    s.go(Page::Settings, w, cx);
+                    w.prevent_default();
                     return;
                 }
                 if s.desk.page == Page::Editor {

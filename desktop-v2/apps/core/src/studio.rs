@@ -1,5 +1,6 @@
 //! The core owns all paths, installs, writes, review decisions and source snapshots.
 use crate::{remote, session};
+mod settings;
 use anyhow::{bail, ensure, Context, Result};
 use dj_catalog::{candidate_for, Catalog};
 use dj_knowledge::Knowledge;
@@ -136,6 +137,12 @@ struct Pending {
     items: Vec<kb::Draft>,
 }
 pub struct Studio {
+    root: PathBuf,
+    options: Options,
+    ai: crate::ai::Service,
+    prefs: crate::prefs::Service,
+    restore: Option<settings::Restore>,
+    startup_notice: String,
     profile: String,
     repo: PathBuf,
     key: VerifyingKey,
@@ -171,13 +178,30 @@ fn clean_title(s: &str) -> String {
 }
 impl Studio {
     pub fn new(root: &Path, profile: &str, repo: &Path, key: VerifyingKey) -> Result<Self> {
+        let mut files = Workspace::open(root)?;
+        let mut startup_notice = String::new();
+        let prefs = crate::prefs::Service::open(root)?;
+        if let Some(path) = prefs.workspace() {
+            if files.mount_writable(&path).is_err() {
+                startup_notice = "自定义目录无法打开，本次回到豆角本地目录".into();
+            }
+        }
+        let mut ai = crate::ai::Service::open(root)?;
+        ai.set_proxy(prefs.proxy()?);
+        let options = crate::vault::load(&root.join("general.dat"))?;
         Ok(Self {
+            root: root.to_owned(),
+            ai,
+            prefs,
+            options,
+            restore: None,
+            startup_notice,
             profile: profile.into(),
             repo: repo.into(),
             key,
             md: Panel::open(root, &key, Tool::Markdown)?,
             library: Panel::open(root, &key, Tool::Knowledge)?,
-            files: Workspace::open(root)?,
+            files,
             kb: Knowledge::open(root)?,
             pending: None,
         })
@@ -194,7 +218,12 @@ impl Studio {
             kb: self.library.state(&self.repo, &self.key)?,
         }))
     }
-    fn preview(&mut self, source: String, items: Vec<kb::Draft>) -> Result<Update> {
+    fn preview(&mut self, source: String, mut items: Vec<kb::Draft>) -> Result<Update> {
+        if self.options.private_first {
+            for draft in &mut items {
+                draft.private = true;
+            }
+        }
         ensure!(!items.is_empty(), "没有可导入的资料");
         ensure!(
             items.len() <= kb::MAX_ITEMS
@@ -229,16 +258,44 @@ impl Studio {
         if !matches!(op, Commit(_)) {
             self.pending = None;
         }
+        if !matches!(op, RestoreConfig(_)) {
+            self.restore = None;
+        }
         let files = |v| Ok(Update::Files(Box::new(v)));
         let note = |v| Ok(Update::Knowledge(Box::new(v)));
         match op {
             Start => {
                 self.stop();
+                let notice = std::mem::take(&mut self.startup_notice);
                 Ok(Update::Ready {
                     profile: self.shelf()?,
+                    configuration: self.configuration(notice)?,
                     files: Box::new(self.files.handle(File::List { dir: String::new() })?),
                 })
             }
+            Settings => Ok(Update::Configuration(self.configuration(String::new())?)),
+            Tools(_) => bail!("工具请求由托盘宿主管理"),
+            Configure(options) => self.configure(options),
+            Ai(cmd) => Ok(Update::Ai(Box::new(self.ai.handle(*cmd)?))),
+            Prefs(cmd) => {
+                let view = self.prefs.handle(*cmd)?;
+                self.ai.set_proxy(self.prefs.proxy()?);
+                Ok(Update::Prefs(Box::new(view)))
+            }
+            ExportConfig {
+                path,
+                password,
+                parts,
+            } => self.export_config(&path, password, parts),
+            PreviewConfig {
+                path,
+                password,
+                parts,
+            } => self.preview_config(&path, password, parts),
+            RestoreConfig(nonce) => self.restore_config(nonce),
+            CancelRestore => Ok(Update::Notice("已取消，配置未变更".into())),
+            DownloadModel(id) => self.download_model(&id),
+            IndexStatus | Rebuild(_) | Hybrid { .. } | AskModel { .. } => self.query(op),
             Manage(tool, operation) => {
                 let target = if tool == Tool::Markdown {
                     &mut self.md
@@ -315,6 +372,7 @@ impl Studio {
                     title,
                     body: text,
                     category: "工作区".into(),
+                    private: self.options.private_first,
                     ..Default::default()
                 };
                 note(self.kb.handle(Note::Capture(draft))?)
@@ -369,7 +427,7 @@ impl Studio {
             }
             PreviewRemote(settings) => {
                 self.library.ensure_ready()?;
-                let (source, items) = remote::fetch(&settings)?;
+                let (source, items) = remote::fetch(&settings, self.prefs.proxy()?.as_deref())?;
                 self.preview(source, items)
             }
             Commit(nonce) => {
@@ -395,16 +453,6 @@ impl Studio {
                 let text = self.kb.export_markdown(id, version)?;
                 self.files.save_as(Path::new(&target), &text)?;
                 Ok(Update::Notice("已导出 Markdown".into()))
-            }
-            AskModel {
-                settings,
-                conversation,
-                question,
-            } => {
-                self.library.ensure_ready()?;
-                note(self.kb.answer_with(conversation, &question, |prompt| {
-                    remote::ask(&settings, prompt)
-                })?)
             }
         }
     }

@@ -2,12 +2,14 @@
 mod chat;
 mod search;
 mod store;
+mod vector;
 mod write;
 
 use anyhow::{ensure, Result};
 pub use dj_knowledge_model::*;
 use rusqlite::{Connection, TransactionBehavior};
 use std::path::Path;
+pub use write::sensitive;
 
 pub struct Knowledge {
     db: Connection,
@@ -44,7 +46,7 @@ impl Knowledge {
             Op::Ask {
                 conversation,
                 question,
-            } => chat::ask(&tx, conversation, &question, None)?,
+            } => chat::ask(&tx, conversation, &question, None, None)?,
             Op::Chats => View {
                 conversations: chat::list(&tx)?,
                 ..View::default()
@@ -78,11 +80,49 @@ impl Knowledge {
         question: &str,
         model: F,
     ) -> Result<View> {
+        self.answer(conversation, question, None, Some(Box::new(model)))
+    }
+
+    /// Return local cited passages with hybrid retrieval and no completion call.
+    pub fn ask_with_vectors(
+        &mut self,
+        conversation: Option<i64>,
+        question: &str,
+        key: &str,
+        embedding: &[f32],
+    ) -> Result<View> {
+        self.answer(conversation, question, Some((key, embedding)), None)
+    }
+
+    /// The host authorizes query embedding and completion independently.
+    pub fn answer_with_vectors(
+        &mut self,
+        conversation: Option<i64>,
+        question: &str,
+        key: &str,
+        embedding: &[f32],
+        model: impl FnOnce(&str) -> Result<String>,
+    ) -> Result<View> {
+        self.answer(
+            conversation,
+            question,
+            Some((key, embedding)),
+            Some(Box::new(model)),
+        )
+    }
+
+    fn answer(
+        &mut self,
+        conversation: Option<i64>,
+        question: &str,
+        vector: Option<(&str, &[f32])>,
+        model: Option<chat::Model<'_>>,
+    ) -> Result<View> {
         // Keep publication eligibility stable across selection and dispatch.
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let view = chat::ask(&tx, conversation, question, Some(Box::new(model)))?;
+        let view = chat::ask(&tx, conversation, question, vector, model)?;
         checked(&view)?;
         tx.commit()?;
         Ok(view)

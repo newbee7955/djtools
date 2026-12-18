@@ -1,0 +1,315 @@
+use super::super::layout::{badge, hint};
+use super::*;
+use dj_studio::prefs::{self as api, Folder, Mode as ProxyMode, Op as P, Section};
+
+pub(crate) struct Panel {
+    address: Entity<InputState>,
+    user: Entity<InputState>,
+    password: Entity<InputState>,
+    feed: Entity<InputState>,
+    media_url: Entity<InputState>,
+    media_hash: Entity<InputState>,
+}
+
+impl Panel {
+    pub(crate) fn new(w: &mut Window, cx: &mut Ctx) -> Self {
+        let mut entry = |label: &'static str, masked| {
+            cx.new(|cx| InputState::new(w, cx).placeholder(label).masked(masked))
+        };
+        Self {
+            address: entry(
+                "例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+                false,
+            ),
+            user: entry("代理账号（可选）", true),
+            password: entry("代理密码（可选）", true),
+            feed: entry("豆角 2.x 专用清单 HTTPS 地址（.json）", false),
+            media_url: entry("Windows x64 独立版 HTTPS 直链（.exe）", false),
+            media_hash: entry("从可信来源取得的 64 位 SHA-256", false),
+        }
+    }
+}
+
+fn heading(name: &'static str) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(16.))
+        .child(name)
+}
+
+fn block(name: &'static str, info: &'static str) -> Div {
+    card()
+        .flex_none()
+        .gap_3()
+        .child(heading(name))
+        .child(label(info))
+}
+
+fn result(report: &api::Report) -> Div {
+    col()
+        .flex_none()
+        .gap_1()
+        .p_3()
+        .rounded_md()
+        .bg(rgb(if report.ok { TINT } else { 0xfff1e9 }))
+        .child(label(report.message.clone()).text_color(if report.ok {
+            palette::accent()
+        } else {
+            rgb(0xb6402a)
+        }))
+        .child(hint(format!("检查时间  {}", date(report.checked_at))))
+}
+
+fn path(text: &str) -> Div {
+    label(text.to_owned())
+        .text_color(rgb(INK))
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(rgb(TINT))
+}
+
+fn submit(s: &mut Desktop, op: P, cx: &mut Ctx) {
+    s.request(Op::Prefs(Box::new(op)), None, cx);
+}
+
+impl Desktop {
+    pub(crate) fn received_prefs(&mut self, w: &mut Window, cx: &mut Ctx) {
+        // Replace the fields to discard any edit history containing credentials.
+        self.desk.prefs_panel = Panel::new(w, cx);
+        let address = self.desk.prefs.address.clone();
+        self.desk
+            .prefs_panel
+            .address
+            .update(cx, |f, cx| f.set_value(address, w, cx));
+        let feed = self.desk.prefs.feed.clone();
+        self.desk
+            .prefs_panel
+            .feed
+            .update(cx, |f, cx| f.set_value(feed, w, cx));
+    }
+
+    pub(super) fn prefs_view(&self, section: Section, cx: &mut Ctx) -> impl IntoElement {
+        let view = &self.desk.prefs;
+        let page = col().flex_none().w_full().gap_4();
+        match section {
+            Section::Network => self.network_prefs(page, cx),
+            Section::Directories => self.directory_prefs(page, cx),
+            Section::Media => {
+                let selected = !view.media_path.is_empty();
+                page.child(block("FFmpeg 多媒体组件", "检查 Windows x64 程序头和 FFmpeg 标识，并记录文件摘要。可以引用现有文件，或将独立版复制到当前配置。")
+                    .child(path(if selected { &view.media_path } else { "尚未选择 FFmpeg" }))
+                    .when_some(view.media.as_ref(), |d, r| d.child(result(r)))
+                    .child(row().flex_wrap()
+                        .child(btn(cx, "ff-select", "选择本地文件", true, |s, _, cx| {
+                            s.pick(Pick::Open, cx, |s, p, _, cx| submit(s, P::Media(Some(p)), cx))
+                        }))
+                        .child(btn(cx, "ff-import", "导入副本", false, |s, _, cx| {
+                            s.pick(Pick::Open,cx,|s,p,_,cx| {
+                                s.confirm(format!("把以下 ffmpeg.exe 复制到本配置的组件目录？\n\n{p}\n\n仅复制主程序，请选择无需其他 DLL 的独立版。不会执行该程序。"),cx,
+                                    move |s,_,cx| submit(s,P::ImportMedia(p),cx))
+                            })
+                        }))
+                        .child(btn(cx, "ff-find", "检测 PATH", false, |s, _, cx| {
+                            submit(s, P::DetectMedia, cx)
+                        }))
+                        .when(selected, |d| d.child(btn(cx, "ff-verify", "重新校验", false, |s, _, cx| {
+                            submit(s, P::CheckMedia, cx)
+                        }))))
+                    .when(selected, |d| d.child(row()
+                        .child(btn(cx, "ff-folder", "打开目录", false, |s, _, cx| submit(s, P::Open(Folder::Media), cx)))
+                        .child(btn(cx, "ff-forget", "清除设置", false, |s, _, cx| submit(s, P::Media(None), cx)))))
+                    .child(hint("检测 PATH 会保存首个匹配项。清除设置会保留导入的文件。静态检查无法确认来源或可运行性。")))
+                    .child(self.media_source(cx))
+            }
+            Section::Updates => self.update_prefs(page, cx),
+            Section::Security => page
+                .child(block("安全诊断", "检查当前配置、Windows 加密存储及随应用发布的离线插件。检查在本机完成。")
+                    .child(row().child(btn(cx, "prefs-check", "运行诊断", true, |s, _, cx| submit(s, P::Diagnose, cx))))
+                    .children(view.diagnostics.iter().map(result)))
+                .child(block("数据保护范围", "代理凭据和已保存的 AI 密钥由 Windows 当前用户保护。导出的配置备份使用独立密码。")
+                    .child(label("知识库正文、会话、工作区文档与草稿保存在本地，未单独加密。"))
+                    .child(label("插件安装时校验开发签名，在独立进程中运行。离线包诊断不验证主程序的发布者身份。"))),
+        }
+    }
+
+    fn network_prefs(&self, page: Div, cx: &mut Ctx) -> Div {
+        let v = &self.desk.prefs;
+        let panel = &self.desk.prefs_panel;
+        let mut options = row().flex_wrap();
+        for (mode, name) in [
+            (ProxyMode::System, "跟随系统"),
+            (ProxyMode::Direct, "直接连接"),
+            (ProxyMode::Manual, "使用已存代理"),
+        ] {
+            if mode == ProxyMode::Manual && v.address.is_empty() {
+                continue;
+            }
+            options = options.child(btn(
+                cx,
+                format!("proxy-{mode:?}"),
+                name,
+                v.mode == mode,
+                move |s, _, cx| submit(s, P::Switch(mode), cx),
+            ));
+        }
+        let route = match v.mode {
+            ProxyMode::System => "跟随环境变量与 Windows 代理设置".to_owned(),
+            ProxyMode::Direct => "直接连接，不使用代理".to_owned(),
+            ProxyMode::Manual => format!("手动代理 · {}", v.address),
+        };
+        page.child(block("网络连接", "网络设置适用于 AI 服务和远程资料来源。保存后对新请求生效。")
+            .child(options)
+            .child(path(&route))
+            .child(row().child(btn(cx, "proxy-test", "测试 GitHub 连接", false, |s, _, cx| {
+                s.confirm("通过当前已保存的连接方式向 github.com 发起一次 HTTPS 测试？\n不会发送文档、问题或 AI 密钥。", cx,
+                    |s, _, cx| submit(s, P::TestNetwork, cx))
+            })))
+            .when_some(v.network.as_ref(), |d, r| d.child(result(r))))
+            .child(block("手动代理", "支持 HTTP、HTTPS、SOCKS5。地址中请勿填写账号、密码或查询参数。")
+                .child(Input::new(&panel.address))
+                .child(row()
+                    .child(div().flex_1().min_w_0().child(Input::new(&panel.user)))
+                    .child(div().flex_1().min_w_0().child(Input::new(&panel.password))))
+                .when(v.authenticated, |d| d.child(hint("已保存认证信息。地址不变且两项留空时保留原凭据，修改地址会清除原凭据。")))
+                .child(row().flex_wrap()
+                    .child(btn(cx, "proxy-save", "保存并使用", true, |s, w, cx| {
+                        let fields = &s.desk.prefs_panel;
+                        let op = P::Manual {
+                            address: fields.address.read(cx).value().to_string(),
+                            user: fields.user.read(cx).value().to_string(),
+                            password: fields.password.read(cx).value().to_string(),
+                        };
+                        s.desk.prefs_panel.user = cx.new(|cx| InputState::new(w, cx).placeholder("代理账号（可选）").masked(true));
+                        s.desk.prefs_panel.password = cx.new(|cx| InputState::new(w, cx).placeholder("代理密码（可选）").masked(true));
+                        submit(s, op, cx)
+                    }))
+                    .when(!v.address.is_empty(), |d| d.child(btn(cx, "proxy-clear", "清除代理及凭据", false, |s, _, cx| {
+                        s.confirm("清除已保存的代理地址和凭据？正在使用手动代理时将恢复跟随系统。", cx, |s, _, cx| submit(s, P::ClearProxy, cx))
+                    })))))
+    }
+
+    fn directory_prefs(&self, mut page: Div, cx: &mut Ctx) -> Div {
+        let v = &self.desk.prefs;
+        for (folder, title, info, current, custom) in [
+            (
+                Folder::Workspace,
+                "文件工作区与 Markdown",
+                "下次打开窗口时作为默认读写目录。更改或重置不会移动原有文档。",
+                v.workspace.as_str(),
+                v.custom_workspace,
+            ),
+            (
+                Folder::Downloads,
+                "下载与导出",
+                "保存副本或导出文件时优先打开此位置。最终文件名与保存位置由你确认。",
+                v.downloads.as_str(),
+                true,
+            ),
+        ] {
+            let workspace = folder == Folder::Workspace;
+            page = page.child(block(title, info)
+                .child(path(if current.is_empty() { "使用 Windows 保存对话框默认位置" } else { current }))
+                .child(row().flex_wrap()
+                    .child(btn(cx, format!("dir-set-{folder:?}"), "选择目录", true, move |s, _, cx| {
+                        s.pick(Pick::Directory, cx, move |s, path, _, cx| {
+                            if workspace {
+                                s.confirm(format!("将以下目录设为默认读写工作区？\n\n{path}\n\n此授权在下次打开窗口时继续生效。后续编辑、移动或删除会影响该目录的文件。"), cx,
+                                    move |s, _, cx| submit(s, P::Workspace(Some(path)), cx))
+                            } else {
+                                submit(s, P::Downloads(Some(path)), cx)
+                            }
+                        })
+                    }))
+                    .when(!current.is_empty(), |d| d.child(btn(cx, format!("dir-open-{folder:?}"), "打开目录", false, move |s, _, cx| submit(s, P::Open(folder), cx))))
+                    .when(custom, |d| d.child(btn(cx, format!("dir-reset-{folder:?}"), "恢复默认", false, move |s, _, cx| {
+                        submit(s, if workspace { P::Workspace(None) } else { P::Downloads(None) }, cx)
+                    })))));
+        }
+        page.child(hint(
+            "仅支持本地独立文件夹。系统目录、豆角配置、网络路径和目录链接不可用。",
+        ))
+    }
+
+    fn update_prefs(&self, page: Div, cx: &mut Ctx) -> Div {
+        let v = &self.desk.prefs;
+        let chosen = !v.package.is_empty();
+        let auto = v.auto_check;
+        page.child(block("主程序版本", "选择豆角 2.x 便携包 ZIP，比较版本号并校验包内文件。")
+            .child(row().child(badge(format!("当前版本  v{}", api::VERSION))))
+            .when(chosen, |d| d.child(path(&v.package)))
+            .when_some(v.update.as_ref(), |d, r| d.child(result(r)))
+            .child(row().flex_wrap()
+                .child(btn(cx, "package-pick", "选择便携包", true, |s, _, cx| {
+                    s.pick(Pick::Open, cx, |s, p, _, cx| submit(s, P::Package(Some(p)), cx))
+                }))
+                .when(chosen, |d| d.child(btn(cx, "package-check", "重新检查", false, |s, _, cx| submit(s, P::CheckUpdate, cx)))
+                    .child(btn(cx, "package-folder", "打开目录", false, |s, _, cx| submit(s, P::Open(Folder::Updates), cx)))
+                    .child(btn(cx, "package-clear", "清除选择", false, |s, _, cx| submit(s, P::Package(None), cx)))))
+            .when(chosen, |d| d.child(row()
+                .child(label("打开窗口时检查这个便携包").flex_1())
+                .child(btn(cx, "package-auto", if auto { "关闭自动检查" } else { "开启自动检查" }, !auto, move |s, _, cx| submit(s, P::AutoCheck(!auto), cx)))))
+            .child(hint("清单校验可以发现内容差异，无法证明发布者身份。请核对来源，退出托盘后再手动更换版本。")))
+            .child(self.online_source(cx))
+            .child(block("开机启动", "登录 Windows 时静默启动当前配置，豆角会常驻系统托盘。")
+                .when_some(v.auto_start, |d, on| d.child(row()
+                    .child(label(if on { "当前用户已注册启动项" } else { "当前用户未注册启动项" }).flex_1())
+                    .child(btn(cx, "prefs-startup", if on { "关闭开机启动" } else { "开启开机启动" }, !on, move |s, _, cx| {
+                        let question = if on { "移除当前用户的豆角 2.0 启动项？" } else { "为当前 Windows 用户添加豆角 2.0 启动项？\n便携包移动后需要重新设置。" };
+                        s.confirm(question, cx, move |s, _, cx| submit(s, P::AutoStart(!on), cx))
+                    }))))
+                .when(v.auto_start.is_none(), |d| d.child(hint("此配置暂时无法管理启动项。请检查系统策略或其他安装位置的同名启动项。"))))
+    }
+
+    fn media_source(&self, cx: &mut Ctx) -> Div {
+        let panel = &self.desk.prefs_panel;
+        block("从可信来源下载", "提供独立版 ffmpeg.exe 的 HTTPS 直链和 SHA-256。校验成功后保存在当前配置，程序不会自动运行。")
+            .child(Input::new(&panel.media_url))
+            .child(Input::new(&panel.media_hash))
+            .child(hint("最多 512 MiB。下载地址不会保存。组件摘要用于后续校验。"))
+            .child(row().child(btn(cx,"ff-download","下载并校验",false,|s,_,cx|{
+                let panel=&s.desk.prefs_panel;
+                let url=panel.media_url.read(cx).value().trim().to_owned();
+                let sha256=panel.media_hash.read(cx).value().trim().to_owned();
+                if !url.starts_with("https://") || url.contains(['@','?','#']) || sha256.len()!=64 || !sha256.bytes().all(|b|b.is_ascii_hexdigit()) {
+                    s.alert("请检查 HTTPS 直链和 64 位十六进制 SHA-256，不支持账号或查询参数",cx);
+                    return;
+                }
+                s.confirm(format!("从以下地址下载 FFmpeg？\n\n{url}\n\n请确认已从可信来源取得 SHA-256。\n{sha256}"),cx,
+                    move |s,_,cx| submit(s,P::DownloadMedia{url,sha256},cx))
+            })))
+    }
+
+    fn online_source(&self, cx: &mut Ctx) -> Div {
+        let view = &self.desk.prefs;
+        let configured = !view.feed.is_empty();
+        let mut card=block("手动检查在线版本", "默认仅检查本地便携包。可选填可信的 2.x 清单地址，保存不会联网。")
+            .child(Input::new(&self.desk.prefs_panel.feed))
+            .child(hint("清单需包含 version、url（HTTPS ZIP 直链）和 sha256 三个字符串字段。只支持 2.x，禁止重定向。"))
+            .child(row().flex_wrap()
+                .child(btn(cx,"feed-save","保存更新源",false,|s,_,cx|{
+                    let value=s.desk.prefs_panel.feed.read(cx).value().to_string();
+                    submit(s,P::Feed(value),cx)
+                }))
+                .when(configured, |d|d
+                    .child(btn(cx,"feed-check","检查已保存的更新源",true,|s,_,cx|{
+                        let link=&s.desk.prefs.feed;
+                        s.confirm(format!("联网读取以下 2.x 更新清单？\n\n{link}\n\n此操作只检查版本，下载便携包需单独确认。"),cx,
+                            |s,_,cx|submit(s,P::CheckFeed,cx))
+                    }))
+                    .child(btn(cx,"feed-remove","清除更新源",false,|s,_,cx|submit(s,P::Feed(String::new()),cx)))))
+            .when_some(view.online.as_ref(),|d,r|d.child(result(r)));
+        if let Some(candidate) = &view.available {
+            let value = candidate.clone();
+            card=card.child(path(&candidate.url))
+                .child(hint(format!("SHA-256  {}",candidate.sha256)))
+                .child(row().child(btn(cx,"feed-download","下载到新文件",true,move |s,_,cx|{
+                    let message=format!("下载豆角 v{} 的便携包？\n\n{}\n\n请确认信任此来源。下载后将校验版本及 SHA-256，不覆盖现有文件，不执行安装。",value.version,value.url);
+                    s.confirm(message,cx,|s,_,cx|{
+                        s.pick(Pick::Save("zip".into()),cx,|s,p,_,cx|submit(s,P::Download(p),cx))
+                    })
+                })));
+        }
+        card
+    }
+}

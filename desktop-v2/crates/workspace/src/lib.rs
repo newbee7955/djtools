@@ -5,6 +5,7 @@ mod changes;
 mod disk;
 mod git;
 mod paths;
+pub use paths::external;
 
 use anyhow::{Context, Result, ensure};
 use disk::{Locked, Pin};

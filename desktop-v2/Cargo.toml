@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["apps/desktop", "crates/contract", "crates/catalog", "crates/supervisor", "crates/plugin-sdk", "apps/core", "tools/xtask","plugins/dev-toys","plugins/dev-toys/engine","plugins/documents","crates/studio","crates/markdown","crates/workspace","crates/workspace/model","crates/knowledge","crates/knowledge/model"]
+members = ["apps/desktop", "crates/contract", "crates/catalog", "crates/supervisor", "crates/plugin-sdk", "apps/core", "tools/xtask","plugins/dev-toys","plugins/dev-toys/engine","plugins/documents","crates/studio","crates/markdown","crates/workspace","crates/workspace/model","crates/knowledge","crates/knowledge/model","crates/embeddings"]
 
 [workspace.dependencies]
 dj-studio = { path = "crates/studio" }

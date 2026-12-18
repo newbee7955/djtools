@@ -2,7 +2,12 @@
 use anyhow::{ensure, Result};
 pub use dj_knowledge_model as kb;
 pub use dj_workspace_model as fs;
+pub mod ai;
+pub mod prefs;
+mod settings;
+pub mod tools;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+pub use settings::*;
 use std::io::{Read, Write};
 pub const MD: &str = "markdown-editor";
 pub const KB: &str = "knowledge-base";
@@ -59,7 +64,6 @@ pub enum Manage {
 pub enum Provider {
     Jira,
     Confluence,
-    Model,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -70,8 +74,34 @@ pub struct Endpoint {
     pub query: String,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Op {
     Start,
+    Settings,
+    Tools(Box<tools::Op>),
+    Ai(Box<ai::Op>),
+    Prefs(Box<prefs::Op>),
+    Configure(Options),
+    ExportConfig {
+        path: String,
+        password: String,
+        parts: Parts,
+    },
+    PreviewConfig {
+        path: String,
+        password: String,
+        parts: Parts,
+    },
+    RestoreConfig(u64),
+    CancelRestore,
+    IndexStatus,
+    Rebuild(String),
+    DownloadModel(String),
+    Hybrid {
+        key: String,
+        query: String,
+        offset: usize,
+    },
     Manage(Tool, Manage),
     Files(fs::Op),
     Mount {
@@ -107,7 +137,9 @@ pub enum Op {
         target: String,
     },
     AskModel {
-        settings: Endpoint,
+        /// The exact global selection presented for this one request.
+        selection: Option<String>,
+        vectors: Option<String>,
         conversation: Option<i64>,
         question: String,
     },
@@ -117,6 +149,19 @@ pub enum Update {
     Ready {
         profile: Box<Shelf>,
         files: Box<fs::View>,
+        configuration: Box<Configuration>,
+    },
+    Configuration(Box<Configuration>),
+    Tools(Box<tools::View>),
+    Restore {
+        nonce: u64,
+        summary: String,
+    },
+    Ai(Box<ai::View>),
+    Prefs(Box<prefs::View>),
+    Index {
+        count: usize,
+        notice: String,
     },
     Managed(Box<Shelf>),
     Files(Box<fs::View>),

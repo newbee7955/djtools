@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::params;
 
-type Model<'a> = Box<dyn FnOnce(&str) -> Result<String> + 'a>;
+pub(super) type Model<'a> = Box<dyn FnOnce(&str) -> Result<String> + 'a>;
 
 // A later resume must not reactivate old answers. Only DeleteChat erases history.
 // Each turn stores only its own retrieved sources. Prior answers never enter prompts.
@@ -95,8 +95,17 @@ pub fn view(db: &Connection, id: i64) -> Result<View> {
     })
 }
 
-fn evidence(db: &Connection, question: &str, history: Option<&Chat>) -> Result<Vec<Citation>> {
-    let mut hits = search::retrieve(db, question, 0, 4)?.cards;
+fn evidence(
+    db: &Connection,
+    question: &str,
+    history: Option<&Chat>,
+    vector: Option<(&str, &[f32])>,
+) -> Result<Vec<Citation>> {
+    let retrieve = |text: &str| match vector {
+        Some((key, embedding)) => vector::hybrid(db, key, text, embedding, 4),
+        None => search::retrieve(db, text, 0, 4),
+    };
+    let mut hits = retrieve(question)?.cards;
     let followup = [
         "继续",
         "然后",
@@ -119,7 +128,7 @@ fn evidence(db: &Connection, question: &str, history: Option<&Chat>) -> Result<V
             if hits.is_empty() {
                 return Ok(t.citations.clone());
             }
-            let related = search::retrieve(db, &format!("{question} {}", t.question), 0, 4)?;
+            let related = retrieve(&format!("{question} {}", t.question))?;
             if !related.cards.is_empty() {
                 hits = related.cards;
             }
@@ -142,6 +151,7 @@ pub fn ask(
     db: &Connection,
     conversation: Option<i64>,
     question: &str,
+    vector: Option<(&str, &[f32])>,
     model: Option<Model<'_>>,
 ) -> Result<View> {
     let question = question.trim();
@@ -150,7 +160,7 @@ pub fn ask(
         "请输入 4096 字节以内的问题"
     );
     let previous = conversation.map(|id| history(db, id)).transpose()?;
-    let refs = evidence(db, question, previous.as_ref())?;
+    let refs = evidence(db, question, previous.as_ref(), vector)?;
     let answer = if refs.is_empty() {
         "未找到可用的已发布资料。请补充关键词或先审核发布资料。".into()
     } else if let Some(model) = model {

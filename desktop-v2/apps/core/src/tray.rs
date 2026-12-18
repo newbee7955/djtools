@@ -1,10 +1,15 @@
 //! Hidden native window owns the tray icon and receives activation from a second launch.
 use super::Event;
 use anyhow::{ensure, Result};
+use dj_studio::Shortcut;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::{
     mem::size_of,
     ptr::{null, null_mut},
     sync::{mpsc::Sender, OnceLock},
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -13,6 +18,27 @@ use windows_sys::Win32::{
 };
 const TRAY: u32 = WM_APP + 1;
 const OPEN: u32 = WM_APP + 2;
+const SHORTCUT: u32 = WM_APP + 4;
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static ACTIVE_KEY: AtomicU32 = AtomicU32::new(0);
+pub fn set_shortcut(key: Shortcut) -> Result<()> {
+    let hwnd = TRAY_HWND.load(Ordering::Acquire) as HWND;
+    let (mods, vk) = match key {
+        Shortcut::Off => (0, 0),
+        Shortcut::CtrlAltD => (MOD_CONTROL | MOD_ALT, b'D' as u32),
+        Shortcut::AltSpace => (MOD_ALT, 32),
+        Shortcut::CtrlShiftSpace => (MOD_CONTROL | MOD_SHIFT, 32),
+    };
+    if hwnd.is_null() {
+        ensure!(vk == 0, "无法连接托盘");
+        return Ok(());
+    }
+    ensure!(
+        unsafe { SendMessageW(hwnd, SHORTCUT, mods as WPARAM, vk as LPARAM) } == 1,
+        "快捷键已被占用，原设置不变"
+    );
+    Ok(())
+}
 const ACCEPT_EXIT: u32 = WM_APP + 3;
 pub fn finish(hwnd: isize) {
     unsafe {
@@ -82,11 +108,36 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         TRAY if l as u32 == WM_LBUTTONUP => event(Event::Open),
         OPEN => event(Event::Open),
+        WM_HOTKEY if w != 0 && w as u32 == ACTIVE_KEY.load(Ordering::Acquire) => event(Event::Open),
+        SHORTCUT => {
+            let old = ACTIVE_KEY.load(Ordering::Acquire);
+            let new = if l == 0 {
+                0
+            } else if old == 1 {
+                2
+            } else {
+                1
+            };
+            if new != 0 && RegisterHotKey(hwnd, new as i32, w as u32 | MOD_NOREPEAT, l as u32) == 0
+            {
+                return 0;
+            }
+            if old != 0 {
+                UnregisterHotKey(hwnd, old as i32);
+            }
+            ACTIVE_KEY.store(new, Ordering::Release);
+            return 1;
+        }
         WM_CLOSE => event(Event::RequestQuit(hwnd as isize)),
         ACCEPT_EXIT => {
             DestroyWindow(hwnd);
         }
         WM_DESTROY => {
+            TRAY_HWND.store(0, Ordering::Release);
+            let old = ACTIVE_KEY.swap(0, Ordering::AcqRel);
+            if old != 0 {
+                UnregisterHotKey(hwnd, old as i32);
+            }
             icon(hwnd, NIM_DELETE);
             event(Event::Exit);
             PostQuitMessage(0);
@@ -98,7 +149,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     }
     0
 }
-pub fn run(profile: &str, hidden: bool, sender: Sender<Event>) -> Result<()> {
+pub fn run(profile: &str, hidden: bool, sender: Sender<Event>, shortcut: Shortcut) -> Result<()> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     let class = wide(&format!("Doujiao2.Tray.{profile}"));
     unsafe {
@@ -148,6 +199,10 @@ pub fn run(profile: &str, hidden: bool, sender: Sender<Event>) -> Result<()> {
         );
         ensure!(!hwnd.is_null(), "无法启动托盘");
         ensure!(icon(hwnd, NIM_ADD), "系统托盘不可用");
+        TRAY_HWND.store(hwnd as isize, Ordering::Release);
+        if set_shortcut(shortcut).is_err() && !hidden {
+            alert("偏好中的快捷键已被占用。请在应用设置中重新选择。")
+        }
         if !hidden {
             event(Event::Open);
         }

@@ -1,5 +1,6 @@
 use super::*;
 use dj_studio::{fs, kb, Endpoint, Manage, Op, Provider, Shelf, Tool, Update};
+use dj_studio::{Appearance, Home, Options, Parts, Shortcut};
 use fs::Op as F;
 use kb::{Action as A, Filter, Op as K};
 use std::collections::HashMap;
@@ -8,6 +9,7 @@ mod editor;
 mod files;
 mod knowledge;
 mod layout;
+mod settings;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Page {
     Files,
@@ -17,6 +19,8 @@ enum Page {
     Compose,
     Ask,
     Connections,
+    KnowledgeSettings,
+    Settings,
     Plugins,
     Legacy,
 }
@@ -55,6 +59,17 @@ type Field = &'static str;
 type Ctx<'a> = Context<'a, Desktop>;
 pub(crate) struct Book {
     page: Page,
+    started: bool,
+    options: Options,
+    ai: dj_studio::ai::View,
+    ai_panel: settings::ai::Panel,
+    prefs: dj_studio::prefs::View,
+    prefs_panel: settings::prefs::Panel,
+    tools: dj_studio::tools::View,
+    tools_panel: settings::ai_tools::Panel,
+    section: settings::Section,
+    parts: Parts,
+    count: usize,
     shelf: Shelf,
     files: fs::View,
     lib: kb::View,
@@ -89,6 +104,9 @@ pub(crate) struct Book {
     return_to: Page,
 }
 impl Book {
+    pub(crate) fn download_dir(&self) -> &str {
+        &self.prefs.downloads
+    }
     fn unsynced(&self) -> bool {
         if self.dirty {
             self.drafted != self.revision
@@ -124,24 +142,31 @@ impl Book {
             ("account", "邮箱，使用 Bearer 时留空"),
             ("token", "仅在本次窗口使用的令牌"),
             ("source", "页面 ID 或 Jira 查询语句"),
-            (
-                "url",
-                "完整地址，例如 http://127.0.0.1:11434/v1/chat/completions",
-            ),
-            ("model", "模型名"),
-            ("key", "API Key，可留空"),
+            ("backup-pass", "至少 8 个字符的备份密码"),
+            ("backup-confirm", "再次输入密码（导出时使用）"),
         ] {
             fields.insert(
                 id,
                 cx.new(|cx| {
                     InputState::new(w, cx)
                         .placeholder(label)
-                        .masked(matches!(id, "token" | "key"))
+                        .masked(matches!(id, "token" | "backup-pass" | "backup-confirm"))
                 }),
             );
         }
         Self {
             page: Page::Files,
+            started: false,
+            options: Options::default(),
+            ai: Default::default(),
+            prefs: Default::default(),
+            ai_panel: settings::ai::Panel::new(w, cx),
+            prefs_panel: settings::prefs::Panel::new(w, cx),
+            tools: Default::default(),
+            tools_panel: settings::ai_tools::Panel::new(w, cx),
+            section: settings::Section::General,
+            parts: Parts::default(),
+            count: 0,
             shelf: Shelf::default(),
             files: fs::View::default(),
             lib: kb::View::default(),
@@ -359,6 +384,9 @@ impl Desktop {
             | Op::PreviewBatch(_)
             | Op::PreviewSource(_)
             | Op::PreviewRemote(_)
+            | Op::IndexStatus
+            | Op::Rebuild(_)
+            | Op::Hybrid { .. }
             | Op::AskModel { .. } => Some(Tool::Knowledge),
             _ => None,
         };
@@ -416,10 +444,69 @@ impl Desktop {
         self.warning = false;
         self.notice.clear();
         match v {
-            Update::Ready { profile, files } => {
+            Update::Ready {
+                profile,
+                files,
+                configuration,
+            } => {
                 self.desk.shelf = *profile;
                 self.desk.files = *files;
                 self.desk.page = Page::Files;
+                self.apply_configuration(*configuration, w, cx);
+                if !self.desk.started {
+                    self.desk.started = true;
+                    let target = match self.desk.options.home {
+                        Home::Files => None,
+                        Home::Library => Some(Page::Library),
+                        Home::Ask => Some(Page::Ask),
+                        Home::Plugins => Some(Page::Plugins),
+                    };
+                    if let Some(page) = target {
+                        if page == Page::Plugins {
+                            self.desk.page = page;
+                        } else {
+                            self.go(page, w, cx);
+                            return;
+                        }
+                    }
+                }
+            }
+            Update::Configuration(config) => self.apply_configuration(*config, w, cx),
+            Update::Tools(view) => {
+                self.notice = view.notice.clone();
+                self.desk.tools = *view;
+                self.received_tools(w, cx);
+            }
+            Update::Ai(view) => {
+                if view.embedding_id() != self.desk.ai.embedding_id() {
+                    self.desk.count = 0
+                }
+                self.notice = view.notice.clone();
+                self.warning = view.failed;
+                self.desk.ai = *view;
+                self.received_ai(w, cx);
+            }
+            Update::Prefs(view) => {
+                self.notice = view.notice.clone();
+                self.desk.prefs = *view;
+                self.received_prefs(w, cx)
+            }
+            Update::Index { count, notice } => {
+                self.desk.count = count;
+                self.notice = notice;
+            }
+            Update::Restore { nonce, summary } => {
+                self.ask_user(summary, cx, move |s, yes, _, cx| {
+                    s.dispatch(
+                        if yes {
+                            Op::RestoreConfig(nonce)
+                        } else {
+                            Op::CancelRestore
+                        },
+                        cx,
+                    );
+                });
+                return;
             }
             Update::Managed(state) => {
                 self.desk.shelf = *state;
@@ -521,7 +608,15 @@ impl Desktop {
             return;
         }
         if let Some(page) = self.desk.next.take() {
-            self.desk.page = page
+            self.desk.page = page;
+            if page == Page::Settings && self.desk.section == settings::Section::Tools {
+                self.request(Op::Tools(Box::new(dj_studio::tools::Op::Refresh)), None, cx);
+                return;
+            }
+            if page == Page::Legacy {
+                self.send(Request::Status, cx);
+                return;
+            }
         }
         if self.desk.page == Page::Editor
             && self.desk.unsynced()

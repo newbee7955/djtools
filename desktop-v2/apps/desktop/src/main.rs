@@ -328,7 +328,7 @@ fn main() {
                 ..Default::default()
             };
             let task = gpui_kit::open_window(options, cx, |window, cx| {
-                window.set_window_title("豆角 2.0  ·  第二阶段预览版");
+                window.set_window_title("豆角 2.0  ·  Preview 3");
                 cx.new(|cx| Desktop::new(window, cx))
             });
             cx.spawn(async move |cx| {

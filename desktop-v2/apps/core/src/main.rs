@@ -1,9 +1,14 @@
 #![windows_subsystem = "windows"]
+mod ai;
+mod ai_tools;
+mod net;
+mod prefs;
 mod remote;
 mod session;
 mod smoke;
 mod studio;
 mod tray;
+mod vault;
 use anyhow::{bail, ensure, Context, Result};
 use dj_contract::{valid_profile, Reply, Request};
 use dj_studio::{read, write, Client, Server};
@@ -104,6 +109,7 @@ fn serve(
 ) {
     let mut window: Option<Window> = None;
     let mut tray_handle = None;
+    let mut local_tools = ai_tools::Service::open(&root);
     while let Ok(event) = rx.recv() {
         match event {
             Event::RequestQuit(handle) => {
@@ -121,6 +127,9 @@ fn serve(
                         continue;
                     }
                 }
+                if let Ok(service) = &local_tools {
+                    service.panels(&Default::default());
+                }
                 window.take();
                 match Window::launch(&root, &profile, &dir, key, tx.clone()) {
                     Ok(w) => window = Some(w),
@@ -128,6 +137,9 @@ fn serve(
                 }
             }
             Event::Gone(id) if window.as_ref().is_some_and(|w| w.id == id) => {
+                if let Ok(service) = &local_tools {
+                    service.panels(&Default::default());
+                }
                 window.take();
             }
             Event::User(id, req) => {
@@ -149,11 +161,35 @@ fn serve(
                     }
                     Client::Studio(op) => {
                         w.session.close();
-                        let response = match w.docs.apply(*op) {
+                        let result = match *op {
+                            dj_studio::Op::Tools(action) => match &mut local_tools {
+                                Ok(service) => service
+                                    .handle(*action)
+                                    .map(|view| dj_studio::Update::Tools(Box::new(view))),
+                                Err(_) => Err(anyhow::anyhow!(
+                                    "无法载入本机 AI 工具配置，请检查当前用户和数据目录"
+                                )),
+                            },
+                            op => w.docs.apply(op),
+                        };
+                        if let (
+                            Ok(service),
+                            Ok(
+                                dj_studio::Update::Ready { profile, .. }
+                                | dj_studio::Update::Managed(profile),
+                            ),
+                        ) = (&local_tools, &result)
+                        {
+                            service.panels(profile);
+                        }
+                        let response = match result {
                             Ok(u) => Server::Studio(Box::new(u)),
                             Err(e) => Server::Failed(e.to_string()),
                         };
                         if w.respond(response).is_err() {
+                            if let Ok(service) = &local_tools {
+                                service.panels(&Default::default());
+                            }
                             window.take();
                         }
                         continue;
@@ -194,6 +230,9 @@ fn serve(
                     );
                 }
                 if w.send(reply).is_err() {
+                    if let Ok(service) = &local_tools {
+                        service.panels(&Default::default());
+                    }
                     window.take();
                 }
             }
@@ -234,8 +273,11 @@ fn run() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let sender = tx.clone();
     let worker = profile.clone();
+    let shortcut = crate::vault::load::<dj_studio::Options>(&root.join("general.dat"))
+        .unwrap_or_default()
+        .shortcut;
     let controller = thread::spawn(move || serve(worker, dir, root, key, tx, rx));
-    let r = tray::run(&profile, hidden, sender.clone());
+    let r = tray::run(&profile, hidden, sender.clone(), shortcut);
     let _ = sender.send(Event::Exit);
     let _ = controller.join();
     r

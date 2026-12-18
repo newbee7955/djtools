@@ -1,6 +1,9 @@
 use super::*;
+#[path = "studio/palette.rs"]
+mod palette;
 #[path = "studio/mod.rs"]
 pub(crate) mod studio;
+use palette::rgb;
 
 const GREEN: u32 = 0x147855;
 const INK: u32 = 0x172d29;
@@ -52,7 +55,11 @@ fn btn(
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .bg(rgb(if primary { GREEN } else { 0xeff4f2 }))
-        .text_color(rgb(if primary { 0xffffff } else { INK }))
+        .text_color(if primary {
+            gpui::rgb(0xffffff)
+        } else {
+            rgb(INK)
+        })
         .hover(move |d| d.bg(rgb(if primary { 0x0b6444 } else { 0xddece6 })))
         .on_click(cx.listener(move |s, _, w, cx| {
             if !s.busy || s.running {
@@ -90,7 +97,7 @@ impl Desktop {
                             .size(px(36.))
                             .rounded_xl()
                             .bg(rgb(GREEN))
-                            .text_color(rgb(0xffffff))
+                            .text_color(gpui::rgb(0xffffff))
                             .font_weight(FontWeight::BOLD)
                             .child("豆"),
                     )
@@ -107,7 +114,7 @@ impl Desktop {
                     .cursor_pointer()
                     .rounded_md()
                     .hover(|s| s.bg(rgb(TINT)))
-                    .when(!active, |d| d.bg(rgb(TINT)).text_color(rgb(GREEN)))
+                    .when(!active, |d| d.bg(rgb(TINT)).text_color(palette::accent()))
                     .child("插件中心")
                     .on_click(cx.listener(|s, _, _, cx| {
                         if s.status.active {
@@ -148,7 +155,7 @@ impl Desktop {
                         .text_size(px(14.))
                         .when(i == self.current, |d| {
                             d.bg(rgb(TINT))
-                                .text_color(rgb(GREEN))
+                                .text_color(palette::accent())
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
                         .hover(|d| d.bg(rgb(0xe3eee8)))
@@ -312,7 +319,7 @@ impl Desktop {
                             .text_size(px(21.))
                             .font_weight(FontWeight::BOLD)
                             .bg(rgb(0xd8f3e5))
-                            .text_color(rgb(GREEN))
+                            .text_color(palette::accent())
                             .child("</>"),
                     )
                     .child(
