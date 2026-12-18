@@ -2,7 +2,10 @@
 //! Prefix queries in the AI service before calling embed; documents are raw.
 mod assets;
 use anyhow::{bail, ensure, Context, Result};
-pub use assets::{files, import_model, is_ready};
+pub use assets::{files, import_model, is_ready, mirror_urls, remove_model};
+pub fn environment() -> Result<&'static ort::environment::Environment> {
+    ENVIRONMENT.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
+}
 use ort::{session::Session, value::Tensor};
 use std::{
     path::{Path, PathBuf},

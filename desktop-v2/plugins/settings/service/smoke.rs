@@ -34,6 +34,20 @@ pub fn check(dir: &Path, key: VerifyingKey) -> Result<()> {
         .to_string_lossy()
         .into_owned();
     let secret = "sample-12345";
+    crate::vault::save(
+        &root.join("samba-profiles.dat"),
+        &vec![serde_json::json!({
+            "id":"smb-1","name":"NAS","host":"192.168.1.10","port":445,
+            "share":"media","base_path":"","username":"u","password":"p","domain":"","created_at":1,"last_connected":null
+        })],
+    )?;
+    crate::vault::save(
+        &root.join("album-s3-profiles.dat"),
+        &vec![serde_json::json!({
+            "id":"s3-1","name":"COS","endpoint":"https://cos.example.invalid","region":"ap-beijing",
+            "bucket":"photos","prefix":"","access_key":"ak","secret_key":"sk","path_style":false,"created_at":1
+        })],
+    )?;
     s.apply(Op::ExportConfig {
         path: backup.clone(),
         password: secret.into(),
@@ -42,15 +56,22 @@ pub fn check(dir: &Path, key: VerifyingKey) -> Result<()> {
     ensure!(!String::from_utf8_lossy(&std::fs::read(&backup)?).contains(fake_key));
     s.apply(Op::Ai(Box::new(Model::Delete(model.id.clone()))))?;
     ensure!(s.ai.view().chat("ask").is_none());
+    crate::vault::save::<Vec<serde_json::Value>>(&root.join("samba-profiles.dat"), &Vec::new())?;
+    crate::vault::save::<Vec<serde_json::Value>>(&root.join("album-s3-profiles.dat"), &Vec::new())?;
     s.apply(Op::Configure(Options::default()))?;
-    let preview = |password: &str| Op::PreviewConfig {
+    let preview = |password: &str, mode: dj_studio::RestoreMode| Op::PreviewConfig {
         path: backup.clone(),
         password: password.into(),
         parts: Parts::default(),
+        mode,
     };
-    ensure!(s.apply(preview("invalid-pass")).is_err());
+    ensure!(s
+        .apply(preview("invalid-pass", dj_studio::RestoreMode::Overwrite))
+        .is_err());
     ensure!(s.options == Options::default());
-    let Update::Restore { nonce, .. } = s.apply(preview(secret))? else {
+    let Update::Restore { nonce, .. } =
+        s.apply(preview(secret, dj_studio::RestoreMode::Overwrite))?
+    else {
         bail!("missing preview")
     };
     ensure!(s.options == Options::default());
@@ -61,6 +82,13 @@ pub fn check(dir: &Path, key: VerifyingKey) -> Result<()> {
         .chat("ask")
         .is_some_and(|p| p.id == model.id && p.has_key));
     ensure!(s.options == saved_options);
+    ensure!(
+        crate::vault::load::<Vec<serde_json::Value>>(&root.join("samba-profiles.dat"))?.len() == 1
+    );
+    ensure!(
+        crate::vault::load::<Vec<serde_json::Value>>(&root.join("album-s3-profiles.dat"))?.len()
+            == 1
+    );
     ensure!(s.apply(Op::RestoreConfig(nonce)).is_err());
     Ok(())
 }

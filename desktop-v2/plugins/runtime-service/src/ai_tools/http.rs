@@ -271,7 +271,7 @@ fn rpc(state: &Shared, msg: &Value) -> Http<(u16, Value)> {
             let tools=state.lock().map_err(|_|503u16)?.tools().into_iter().filter(|t|t.allowed&&t.available)
             .map(|t|json!({"name":t.name,"title":t.label,"description":t.description,
                 "inputSchema":scoped::schema(&t.name),
-                "annotations":{"readOnlyHint":!matches!(t.name.as_str(),"kb_ingest_text"|"markdown_create"),"openWorldHint":false,"destructiveHint":false}})).collect::<Vec<_>>();
+                "annotations":{"readOnlyHint":!matches!(t.name.as_str(),"kb_ingest_text"|"markdown_create"|"clipboard_write"),"openWorldHint":false,"destructiveHint":false}})).collect::<Vec<_>>();
             json!({"tools":tools})
         }
         "tools/call" => {
@@ -287,6 +287,10 @@ fn rpc(state: &Shared, msg: &Value) -> Http<(u16, Value)> {
                     args.to_string()
                 };
                 serialized.as_str()
+            } else if name == super::SCREEN
+                && (args.is_null() || args.as_object().is_some_and(|a| a.is_empty()))
+            {
+                ""
             } else if let Some(text) = args["input"]
                 .as_str()
                 .filter(|_| args.as_object().is_some_and(|a| a.len() == 1))

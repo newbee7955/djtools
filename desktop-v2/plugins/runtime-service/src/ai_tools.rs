@@ -19,6 +19,8 @@ mod scoped;
 mod tests;
 
 const OCR: &str = "image_ocr";
+pub(super) const SCREEN: &str = "screen_capture_fullscreen";
+const CLIPBOARD_WRITE: &str = "clipboard_write";
 const TOOLS: &[(&str, &str, &str)] = &[
     ("format-json", "JSON 格式化", "解析并缩进 JSON 文本"),
     ("minify-json", "JSON 压缩", "去掉 JSON 中多余的空白"),
@@ -34,7 +36,17 @@ const TOOLS: &[(&str, &str, &str)] = &[
     (
         OCR,
         "图片文字识别",
-        "用 Windows OCR 识别 Base64 编码的 PNG，原图不超过 3 MiB",
+        "用 Windows OCR 识别本地图片或 Base64 图片中的文字",
+    ),
+    (
+        SCREEN,
+        "全屏截图",
+        "截取当前主屏幕图像并返回 Base64 PNG（需显式授权）",
+    ),
+    (
+        CLIPBOARD_WRITE,
+        "写入剪贴板",
+        "将文本写入系统剪贴板（需显式授权）",
     ),
     (
         "markdown_list",
@@ -54,7 +66,7 @@ const TOOLS: &[(&str, &str, &str)] = &[
     (
         "kb_search",
         "检索知识库",
-        "检索已发布、非私密的可用资料，返回标题、摘要和引用",
+        "检索已发布、非私密的可用资料，返回标题、分类、摘要和引用",
     ),
     (
         "kb_read",
@@ -64,10 +76,10 @@ const TOOLS: &[(&str, &str, &str)] = &[
     (
         "kb_ingest_text",
         "收录文本",
-        "向知识库提交待审文本，不自动发布",
+        "向知识库提交待审文本（可选分类），不自动发布",
     ),
 ];
-const MAX_CALLS: usize = 100;
+const MAX_CALLS: usize = 200;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +90,8 @@ struct Config {
     folder: Option<String>,
     token: String,
     allowed: BTreeSet<String>,
+    #[serde(default)]
+    ocr_language: String,
 }
 impl Drop for Config {
     fn drop(&mut self) {
@@ -134,7 +148,7 @@ impl State {
         } else if name.starts_with("kb_") {
             self.kb && active("knowledge-base")
         } else {
-            name == OCR || active("dev-toys")
+            matches!(name, OCR | SCREEN | CLIPBOARD_WRITE) || active("dev-toys")
         }
     }
     fn tools(&self) -> Vec<Tool> {
@@ -197,8 +211,24 @@ fn run(state: &Shared, name: &str, input: &str, remote: bool) -> Result<String> 
             return out;
         }
     }
+    let ocr_lang = if name == OCR {
+        state
+            .lock()
+            .ok()
+            .map(|g| g.config.ocr_language.clone())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     let output = if name == OCR {
-        ocr::recognize(input)
+        ocr::recognize_with_lang(input, ocr_lang.as_deref())
+    } else if name == SCREEN {
+        ocr::capture_primary_screen_png().map(|bytes| {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            STANDARD.encode(bytes)
+        })
+    } else if name == CLIPBOARD_WRITE {
+        ocr::write_clipboard_text(input).map(|_| r#"{"ok":true}"#.to_owned())
     } else {
         #[cfg(test)]
         {
@@ -292,6 +322,8 @@ impl Service {
             } else {
                 String::new()
             },
+            ocr_languages: ocr::available_languages(),
+            ocr_language: state.config.ocr_language.clone(),
             ..Default::default()
         }
     }
@@ -312,6 +344,7 @@ impl Service {
             .config
             .clone();
         let mut connection = None;
+        let mut preview_connection = None;
         let mut output = None;
         let notice = match op {
             Op::Refresh => return Ok(self.view()),
@@ -352,13 +385,19 @@ impl Service {
                 self.save(next)?;
                 "权限已更新"
             }
-            Op::CopyConnection => {
+            Op::CopyConnection | Op::ShowConnection => {
                 ensure!(self.running(), "请先开启本地 MCP");
-                connection = Some(serde_json::to_string_pretty(&json!({
+                let text = serde_json::to_string_pretty(&json!({
                     "transport":"streamable-http","url":self.view().url,
                     "headers":{"Authorization":format!("Bearer {}",next.token)}
-                }))?);
-                "已复制连接配置，含访问凭据，请妥善保管"
+                }))?;
+                if matches!(op, Op::CopyConnection) {
+                    connection = Some(text);
+                    "已复制连接配置，含访问凭据，请妥善保管"
+                } else {
+                    preview_connection = Some(text);
+                    "已展开完整连接配置（含访问凭据，请注意环境安全）"
+                }
             }
             Op::Rotate => {
                 ensure!(self.running(), "请先开启本地 MCP");
@@ -374,6 +413,26 @@ impl Service {
                 next.allowed.retain(|name| !name.starts_with("markdown_"));
                 self.save(next)?;
                 "目录已更新，Markdown 工具需重新授权"
+            }
+            Op::SetOcrLanguage(lang) => {
+                let lang = lang.trim().to_string();
+                if !lang.is_empty() {
+                    ensure!(
+                        ocr::available_languages()
+                            .iter()
+                            .any(|t| t.eq_ignore_ascii_case(&lang)),
+                        "未安装对应的 Windows OCR 语言包"
+                    );
+                }
+                next.ocr_language = lang;
+                self.save(next)?;
+                "OCR 识别语言偏好已更新"
+            }
+            Op::CaptureScreen => {
+                let bytes = ocr::capture_primary_screen_png()?;
+                let lang = (!next.ocr_language.is_empty()).then_some(next.ocr_language.as_str());
+                output = Some(ocr::recognize_bytes(&bytes, lang)?);
+                "已完成全屏截图识别"
             }
             Op::Document { name, path, text } => {
                 let args = match name.as_str() {
@@ -394,12 +453,22 @@ impl Service {
             }
             Op::RecognizeFile(path) => {
                 ensure!(next.allowed.contains(OCR), "请先允许图片文字识别");
-                output = Some(run(
-                    &self.state,
-                    OCR,
-                    &scoped::recognize_file(&path)?,
-                    false,
-                )?);
+                let bytes = scoped::recognize_file_bytes(&path)?;
+                let lang = (!next.ocr_language.is_empty()).then_some(next.ocr_language.as_str());
+                output = Some(ocr::recognize_bytes(&bytes, lang)?);
+                "本机识别完成"
+            }
+            Op::RecognizeFileWithLang { path, language } => {
+                ensure!(next.allowed.contains(OCR), "请先允许图片文字识别");
+                let bytes = scoped::recognize_file_bytes(&path)?;
+                let lang = language
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        (!next.ocr_language.is_empty()).then_some(next.ocr_language.as_str())
+                    });
+                output = Some(ocr::recognize_bytes(&bytes, lang)?);
                 "本机识别完成"
             }
             Op::ClearCalls => {
@@ -418,6 +487,7 @@ impl Service {
         Ok(View {
             notice: notice.into(),
             connection,
+            preview_connection,
             output,
             ..self.view()
         })

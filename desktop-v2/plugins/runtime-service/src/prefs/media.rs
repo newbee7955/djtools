@@ -1,6 +1,6 @@
 //! Only inspect bytes. The desktop never executes a binary selected here.
 use super::*;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 const LIMIT: u64 = 512 << 20;
 
@@ -72,7 +72,11 @@ fn inspect(mut file: std::fs::File) -> Result<String> {
 
 pub(super) fn detect(root: &Path) -> Result<(String, String)> {
     let env = std::env::var_os("PATH").unwrap_or_default();
-    for folder in std::env::split_paths(&env).take(128) {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&env).take(128).collect();
+    for extra in [r"C:\ffmpeg\bin", r"C:\Program Files\ffmpeg\bin"] {
+        dirs.push(PathBuf::from(extra));
+    }
+    for folder in dirs {
         let path = folder.join("ffmpeg.exe");
         if let Some(name) = path.to_str() {
             if let Ok(digest) = read(root, name) {
@@ -80,7 +84,7 @@ pub(super) fn detect(root: &Path) -> Result<(String, String)> {
             }
         }
     }
-    anyhow::bail!("PATH 中未找到可识别的本地 Windows x64 版 FFmpeg，请手动选择")
+    anyhow::bail!("PATH 及常见目录中未找到可识别的本地 Windows x64 版 FFmpeg，请手动选择")
 }
 
 pub(super) fn summary(hash: &str) -> String {
@@ -116,7 +120,7 @@ pub(super) fn owned(root: &Path, cfg: &Settings) -> bool {
 /// Copy into a private, pinned directory. Never overwrite a previous executable.
 pub(super) fn store(
     root: &Path,
-    source: impl Read,
+    mut source: impl Read,
     expected: Option<&str>,
 ) -> Result<(String, String)> {
     let _profile = platform::pin_dir(root)?;
@@ -129,8 +133,26 @@ pub(super) fn store(
     }
     let _pins = platform::pin_dir(&dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-    let n = std::io::copy(&mut source.take(LIMIT + 1), &mut temp).context("无法读取完整组件")?;
-    ensure!(n <= LIMIT, "组件大小超过 512 MiB");
+    let mut buf = [0u8; 65536];
+    let mut n = 0u64;
+    let mut reported = 0u64;
+    loop {
+        crate::progress::check()?;
+        let k = source.read(&mut buf).context("无法读取完整组件")?;
+        if k == 0 {
+            break;
+        }
+        n += k as u64;
+        ensure!(n <= LIMIT, "组件大小超过 512 MiB");
+        temp.write_all(&buf[..k])?;
+        if expected.is_some() && n.saturating_sub(reported) >= (1 << 20) {
+            reported = n;
+            crate::progress::report(&format!(
+                "正在下载 FFmpeg 组件 {:.1} MiB…",
+                n as f64 / (1024.0 * 1024.0)
+            ));
+        }
+    }
     temp.as_file().sync_all()?;
     let hash = inspect(temp.as_file().try_clone()?)?;
     if let Some(expected) = expected {

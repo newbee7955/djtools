@@ -71,12 +71,12 @@ impl Studio {
                 items,
             } => {
                 ensure!(
-                    self.ai.view().chat("ask").map(selection).as_ref() == Some(&binding),
+                    self.ai.view().chat("chat-summary").map(selection).as_ref() == Some(&binding),
                     "模型已变化，请重新确认"
                 );
                 let turn = self.kb.summarize(&query, &items, |p| {
                     crate::progress::check()?;
-                    let answer = self.ai.chat("ask", p)?;
+                    let answer = self.ai.chat("chat-summary", p)?;
                     crate::progress::check()?;
                     Ok(answer)
                 })?;

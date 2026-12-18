@@ -108,6 +108,8 @@ pub enum Op {
         path: String,
         password: String,
         parts: Parts,
+        #[serde(default)]
+        mode: RestoreMode,
     },
     RestoreConfig(u64),
     CancelRestore,

@@ -8,6 +8,7 @@ pub(crate) struct Panel {
     output: Entity<TextareaState>,
     active: String,
     page: usize,
+    preview_conn: Option<String>,
 }
 
 impl Panel {
@@ -18,6 +19,7 @@ impl Panel {
             output: cx.new(|cx| TextareaState::new(w, cx).placeholder("处理结果会显示在这里")),
             active: String::new(),
             page: 0,
+            preview_conn: None,
         }
     }
 }
@@ -33,6 +35,11 @@ impl Desktop {
             cx.write_to_clipboard(ClipboardItem::new_string(config));
         }
         let panel = &mut self.desk.tools_panel;
+        if let Some(cfg) = view.preview_connection.take() {
+            panel.preview_conn = Some(cfg);
+        } else if !view.running {
+            panel.preview_conn = None;
+        }
         if let Some(result) = view.output.take() {
             if result.is_empty() {
                 view.notice = "已完成，结果为空。识别图片时可尝试更清晰的截图。".into();
@@ -133,9 +140,22 @@ impl Desktop {
             .child(label("仅监听 127.0.0.1，使用 Streamable HTTP 和 Bearer 凭据。本机试用无需开启服务。"))
             .child(hint("客户端可能将结果发送给云端模型。请逐项核对权限，只分享允许外发的信息。"));
         if view.running {
-            area=area.child(row().flex_wrap()
+            let shown = self.desk.tools_panel.preview_conn.is_some();
+            area = area.child(row().flex_wrap()
                 .child(label(view.url.clone()).text_color(rgb(INK)))
                 .child(div().flex_1())
+                .child(btn(cx, "mcp-show", if shown { "隐藏配置" } else { "查看配置" }, false, move |s, _, cx| {
+                    if s.desk.tools_panel.preview_conn.is_some() {
+                        s.desk.tools_panel.preview_conn = None;
+                        cx.notify();
+                    } else {
+                        s.confirm(
+                            "将在当前窗口明文展示含 Bearer 访问凭据的 MCP 连接 JSON，请确保周围无他人或录屏。继续查看？",
+                            cx,
+                            |s, _, cx| submit(s, Action::ShowConnection, cx),
+                        );
+                    }
+                }))
                 .child(btn(cx,"mcp-copy","复制连接配置",true,|s,_,cx|{
                     s.confirm("连接配置含访问凭据。复制后，其他应用及剪贴板历史可能读取该凭据。仅粘贴到可信客户端，继续复制？",cx,
                         |s,_,cx|submit(s,Action::CopyConnection,cx))
@@ -144,6 +164,15 @@ impl Desktop {
                     s.confirm("立即作废旧凭据？所有已连接的客户端都需要重新复制配置。",cx,
                         |s,_,cx|submit(s,Action::Rotate,cx))
                 })));
+            if let Some(ref cfg) = self.desk.tools_panel.preview_conn {
+                area = area.child(
+                    label(cfg.clone())
+                        .p_3()
+                        .rounded_md()
+                        .bg(rgb(TINT))
+                        .text_color(rgb(INK)),
+                );
+            }
         }
         area
     }
@@ -240,7 +269,27 @@ impl Desktop {
         body = body.child(tabs);
         let ocr = panel.active == "image_ocr";
         if ocr {
-            body=body.child(label("按 Win + Shift + S 截取区域后选择识别剪贴板图片，也可以直接选择本机 PNG。识别后可以编辑文字并另存为 Markdown。"));
+            body=body.child(label("按 Win + Shift + S 截取区域后识别剪贴板图片、一键全屏截图识别，或选择本机 PNG/JPG/WebP/BMP/GIF 图片。"));
+            let tools_view = &self.desk.tools;
+            let mut lang_row = row().flex_wrap().child(hint("识别语言：")).child(small(
+                cx,
+                "ocr-lang-auto",
+                "自动（中文优先）",
+                tools_view.ocr_language.is_empty(),
+                |s, _, cx| submit(s, Action::SetOcrLanguage(String::new()), cx),
+            ));
+            for (li, tag) in tools_view.ocr_languages.iter().enumerate() {
+                let selected = tools_view.ocr_language.eq_ignore_ascii_case(tag);
+                let val = tag.clone();
+                lang_row = lang_row.child(small(
+                    cx,
+                    format!("ocr-lang-{li}"),
+                    tag.clone(),
+                    selected,
+                    move |s, _, cx| submit(s, Action::SetOcrLanguage(val.clone()), cx),
+                ));
+            }
+            body = body.child(lang_row);
         } else if panel.active == "markdown_list" {
             body = body.child(hint("运行后列出所选目录中的 Markdown 文件。"));
         } else if panel.active.starts_with("markdown_") || panel.active.starts_with("kb_") {
@@ -274,12 +323,28 @@ impl Desktop {
                 .when(ocr, |r| {
                     r.child(btn(
                         cx,
+                        "ocr-capture",
+                        "全屏截图识别",
+                        false,
+                        |s, _, cx| submit(s, Action::CaptureScreen, cx),
+                    ))
+                    .child(btn(
+                        cx,
                         "ocr-disk",
-                        "选择 PNG 识别",
+                        "选择图片识别",
                         false,
                         |s, _, cx| {
                             s.pick(Pick::Open, cx, |s, p, _, cx| {
-                                submit(s, Action::RecognizeFile(p), cx)
+                                let lang = (!s.desk.tools.ocr_language.is_empty())
+                                    .then(|| s.desk.tools.ocr_language.clone());
+                                submit(
+                                    s,
+                                    Action::RecognizeFileWithLang {
+                                        path: p,
+                                        language: lang,
+                                    },
+                                    cx,
+                                )
                             })
                         },
                     ))
@@ -384,7 +449,7 @@ impl Desktop {
                     })),
             )
             .child(hint(
-                "仅在当前进程中保留最近 100 条调用的工具名、来源、时间、耗时与状态。",
+                "仅在当前进程中保留最近 200 条调用的工具名、来源、时间、耗时与状态。",
             ));
         if calls.is_empty() {
             return body.child(label("暂无记录"));

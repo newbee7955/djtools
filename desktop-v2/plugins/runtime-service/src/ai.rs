@@ -305,6 +305,7 @@ impl Service {
             roles: self.config.roles.clone(),
             usage: self.recent.clone(),
             local_ready: LOCAL_MODELS.map(|id| dj_embeddings::is_ready(&self.root, id)),
+            system_total_memory_bytes: system_total_memory_bytes(),
             ..View::default()
         }
     }
@@ -321,7 +322,46 @@ impl Service {
         Self::decode(json.clone()).map(|_| ())
     }
     pub fn import(&mut self, json: Value) -> Result<()> {
-        self.commit(Self::decode(json)?)
+        self.import_with_mode(json, dj_studio::RestoreMode::Overwrite)
+    }
+    pub fn import_with_mode(&mut self, json: Value, mode: dj_studio::RestoreMode) -> Result<()> {
+        let incoming = Self::decode(json)?;
+        let next = match mode {
+            dj_studio::RestoreMode::Overwrite => incoming,
+            dj_studio::RestoreMode::Merge => {
+                let mut merged = self.config.clone();
+                for entry in incoming.providers {
+                    if let Some(slot) = merged
+                        .providers
+                        .iter_mut()
+                        .find(|v| v.provider.id == entry.provider.id)
+                    {
+                        *slot = entry;
+                    } else {
+                        ensure!(merged.providers.len() < 64, "合并后模型数量超过 64 个上限");
+                        merged.providers.push(entry);
+                    }
+                }
+                if merged.roles.chat.is_empty() && !incoming.roles.chat.is_empty() {
+                    merged.roles.chat = incoming.roles.chat;
+                }
+                if merged.roles.vision.is_empty() && !incoming.roles.vision.is_empty() {
+                    merged.roles.vision = incoming.roles.vision;
+                }
+                for (scene, pid) in incoming.roles.scenes {
+                    merged.roles.scenes.entry(scene).or_insert(pid);
+                }
+                if merged.roles.ollama_model.is_empty() && !incoming.roles.ollama_model.is_empty() {
+                    merged.roles.ollama_url = incoming.roles.ollama_url;
+                    merged.roles.ollama_model = incoming.roles.ollama_model;
+                }
+                if merged.roles.remote.is_empty() && !incoming.roles.remote.is_empty() {
+                    merged.roles.remote = incoming.roles.remote;
+                }
+                merged
+            }
+        };
+        self.commit(next)
     }
 
     pub fn handle(&mut self, op: Op) -> Result<View> {
@@ -411,6 +451,11 @@ impl Service {
                     dj_embeddings::import_model(&self.root, &model, &source)?;
                 }
                 format!("{model} 已校验并导入")
+            }
+            Op::DeleteLocalModel(model) => {
+                ensure!(LOCAL_MODELS.contains(&model.as_str()), "本地模型无效");
+                dj_embeddings::remove_model(&self.root, &model)?;
+                format!("已删除本地模型 {model}")
             }
             Op::ClearUsage => {
                 vault::save(&self.root.join("ai-usage-v2.dat"), &Vec::<Usage>::new())?;
@@ -590,4 +635,20 @@ fn query_text(model: &str, s: &str) -> String {
     } else {
         s.into()
     }
+}
+
+fn system_total_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `dwLength` matches `MEMORYSTATUSEX` size and `status` is stack-allocated.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            return status.ullTotalPhys;
+        }
+    }
+    0
 }

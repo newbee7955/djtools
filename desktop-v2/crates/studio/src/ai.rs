@@ -106,6 +106,7 @@ pub enum Op {
     TestVision(String),
     ProbeOllama(String),
     ImportLocal { model: String, directory: String },
+    DeleteLocalModel(String),
     TestEmbedding(Roles),
     ClearUsage,
 }
@@ -139,6 +140,8 @@ pub struct View {
     pub ollama: Vec<Model>,
     pub saved: String,
     pub local_ready: [bool; 3],
+    #[serde(default)]
+    pub system_total_memory_bytes: u64,
 }
 impl View {
     pub fn provider(&self, id: &str) -> Option<&Provider> {

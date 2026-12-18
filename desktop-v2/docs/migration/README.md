@@ -2,7 +2,7 @@
 
 豆角功能迁移核对 · 2026-12-18　|　Windows x64　|　1.x 1.7.3 工作区 → 2.0 Preview 9 工作区及发行目录
 
-**七个已有插件**　按 1.x 用户操作拆出 342 项，192 项在当前源码中有对应实现，109 项部分对应，38 项未找到对等功能，1 项需复验，2 项因版本隔离保留差异。另有 13 个旧插件尚无独立入口，共 303 项。宿主的 29 项公共能力另列。
+**七个已有插件**　按 1.x 用户操作拆出 342 项，209 项在当前源码中有对应实现，99 项部分对应，31 项未找到对等功能，1 项需复验，2 项因版本隔离保留差异。另有 13 个旧插件尚无独立入口，共 303 项。宿主的 29 项公共能力另列。
 
 **范围调整**　内置浏览器 `browser`、轻便记事本 `notepad` 和 C 盘清理 `disk-cleaner` 均已排除。三者不建功能页、不计缺口、不列开发任务。保留旧版文件。其他插件的外部链接、平台登录、Markdown 与知识库资料仍按各自用途核对。
 
@@ -20,10 +20,10 @@
 | [Markdown 编辑器](markdown-editor.md) `markdown-editor` | [1.5.4](D:/wjh/project/doujiao/plugins/markdown-editor/manifest.json) | 42 | 11 | 19 | 11 | 1 | 0 |
 | [文件工作区](file-workspace.md) | 宿主与编辑器 | 23 | 7 | 10 | 6 | 0 | 0 |
 | [开发者工具](dev-toys.md) `dev-toys` | [1.0.0](D:/wjh/project/doujiao/plugins/dev-toys/manifest.json) | 36 | 21 | 11 | 4 | 0 | 0 |
-| [应用设置与全局 AI 服务](settings.md) | 宿主内设 | 60 | 23 | 26 | 10 | 0 | 1 |
+| [应用设置与全局 AI 服务](settings.md) | 宿主内设 | 60 | 40 | 16 | 3 | 0 | 1 |
 | [视频下载器](downloader.md) `video-downloader` | [1.0.1](D:/wjh/project/doujiao/plugins/downloader/manifest.json) | 13 | 12 | 1 | 0 | 0 | 0 |
 | [Samba 文件管理](samba-manager.md) `samba-manager` | [1.0.3](D:/wjh/project/doujiao/plugins/samba-manager/manifest.json) | 17 | 16 | 1 | 0 | 0 | 0 |
-| **七个插件合计** |  | 342 | 192 | 109 | 38 | 1 | 2 |
+| **七个插件合计** |  | 342 | 209 | 99 | 31 | 1 | 2 |
 
 ### 最影响使用的差异
 
@@ -34,7 +34,7 @@
 | Markdown 编辑器 | 可分栏预览和保存。草稿恢复与直接写回原文件不同。光标行即时渲染、Git 写操作和右键只收录选中文本缺失。 | [MD-013](markdown-editor.md#L33)、[MD-016](markdown-editor.md#L41)、[MD-038](markdown-editor.md#L68)、[MD-039](markdown-editor.md#L69)、[MD-042](markdown-editor.md#L72) |
 | 文件工作区 | 可切换目录、读写、移动和恢复文件。目录定位、个别历史版本操作和 Git 签出缺失。收录时读取已保存内容。 | [FW-002](file-workspace.md#L20)、[FW-010](file-workspace.md#L28)、[FW-017](file-workspace.md#L40)、[FW-021](file-workspace.md#L44)、[FW-023](file-workspace.md#L46) |
 | 开发者工具 | 常用转换和校验已有实现。仍缺上次工具恢复、结果互换及二维码图片复制。实时联动与按命令运行需分开看。 | [DT-002](dev-toys.md#L22)、[DT-010](dev-toys.md#L35)、[DT-019](dev-toys.md#L49)、[DT-034](dev-toys.md#L74)、[DT-035](dev-toys.md#L75) |
-| 应用设置与全局 AI 服务 | 全局模型和用途配置保留。应用更新、配置组恢复与旧版不同。MCP 缺少主动截图、历史查询及写剪贴板等接口。 | [ST-019](settings.md#L42)、[ST-020](settings.md#L48)、[ST-027](settings.md#L55)、[ST-039](settings.md#L72)、[ST-046](settings.md#L79)、[ST-047](settings.md#L80)、[ST-059](settings.md#L97) |
+| 应用设置与全局 AI 服务 | 全局模型与用途分配、相册模型仓管理、抖音 Cookie 授权、低内存预警、OCR 语言切换与全屏截图、`clipboard_write` 及 `Merge/Overwrite` + Samba/对象存储分组备份均已实现。MCP 仍缺剪贴板历史查询，便携版更新需手动替换。 | [ST-019](settings.md#L42)、[ST-039](settings.md#L72)、[ST-046](settings.md#L79)、[ST-058](settings.md#L96) |
 | 视频下载器 | 抖音与 B 站解析、多 P 选集、创作者搜索分页、画质选择与 FFmpeg 混流均已原生实现。抖音授权改用系统浏览器登录 + 本机 DPAPI 保存 Cookie，不内嵌浏览器。 | [DL-002](downloader.md#L22)、[DL-003](downloader.md#L23)、[DL-012](downloader.md#L32) |
 | Samba 文件管理 | 内置 SMB2/NTLMv2 客户端、DPAPI 档案管理、异步缩略图、流式上传下载与文本/图片预览。视频流通过本机 HTTP Range 票据 + FFmpeg 解码播放与外链打开。 | [SM-003](samba-manager.md#L23)、[SM-015](samba-manager.md#L35)、[SM-016](samba-manager.md#L36) |
 

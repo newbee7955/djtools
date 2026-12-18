@@ -19,11 +19,16 @@ struct Bundle {
     capture: Option<(bool, u32, bool)>,
     ai: Option<Value>,
     prefs: Option<Value>,
+    #[serde(default)]
+    samba: Option<Value>,
+    #[serde(default)]
+    object_storage: Option<Value>,
 }
 pub(super) struct Restore {
     nonce: u64,
     time: Instant,
     bundle: Bundle,
+    mode: dj_studio::RestoreMode,
 }
 impl Studio {
     pub(super) fn count(&self) -> Result<usize> {
@@ -80,9 +85,54 @@ impl Studio {
             self.configuration("偏好已保存".into())?,
         ))
     }
+    fn validate_profile_list(v: &Value, label: &str, required: &[&str]) -> Result<usize> {
+        let arr = v
+            .as_array()
+            .with_context(|| format!("{label}备份格式无效"))?;
+        ensure!(arr.len() <= 64, "{label}数量超过 64 条上限");
+        for item in arr {
+            let obj = item
+                .as_object()
+                .with_context(|| format!("{label}条目无效"))?;
+            for key in required {
+                let val = obj
+                    .get(*key)
+                    .and_then(|s| s.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                ensure!(!val.is_empty(), "{label}缺少必要字段：{key}");
+            }
+        }
+        Ok(arr.len())
+    }
+    fn restore_profile_list(
+        path: &Path,
+        incoming: Value,
+        mode: dj_studio::RestoreMode,
+    ) -> Result<()> {
+        let incoming = incoming.as_array().cloned().context("存储配置列表无效")?;
+        let next = match mode {
+            dj_studio::RestoreMode::Overwrite => incoming,
+            dj_studio::RestoreMode::Merge => {
+                let mut existing = vault::load::<Vec<Value>>(path).unwrap_or_default();
+                for item in incoming {
+                    let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if let Some(slot) = existing.iter_mut().find(|cur| {
+                        cur.get("id").and_then(|v| v.as_str()) == Some(id) && !id.is_empty()
+                    }) {
+                        *slot = item;
+                    } else if existing.len() < 64 {
+                        existing.push(item);
+                    }
+                }
+                existing
+            }
+        };
+        vault::save(path, &next)
+    }
     fn bundle(&self, parts: Parts) -> Result<Bundle> {
         ensure!(
-            parts.ai || parts.prefs || parts.general,
+            parts.ai || parts.prefs || parts.general || parts.samba || parts.object_storage,
             "请至少选择一项配置"
         );
         Ok(Bundle {
@@ -99,6 +149,18 @@ impl Studio {
             },
             ai: parts.ai.then(|| self.ai.export()).transpose()?,
             prefs: parts.prefs.then(|| self.prefs.export()).transpose()?,
+            samba: if parts.samba {
+                let list = vault::load::<Vec<Value>>(&self.root.join("samba-profiles.dat"))?;
+                Some(Value::Array(list))
+            } else {
+                None
+            },
+            object_storage: if parts.object_storage {
+                let list = vault::load::<Vec<Value>>(&self.root.join("album-s3-profiles.dat"))?;
+                Some(Value::Array(list))
+            } else {
+                None
+            },
         })
     }
     fn backup_path(path: &str) -> Result<&Path> {
@@ -133,6 +195,7 @@ impl Studio {
         path: &str,
         password: String,
         parts: Parts,
+        mode: dj_studio::RestoreMode,
     ) -> Result<Update> {
         let password = Zeroizing::new(password);
         let mut pins = session::pinned_local(Self::backup_path(path)?, true)?;
@@ -155,7 +218,14 @@ impl Studio {
         if !parts.prefs {
             b.prefs = None
         }
+        if !parts.samba {
+            b.samba = None
+        }
+        if !parts.object_storage {
+            b.object_storage = None
+        }
         let mut items = Vec::new();
+        let mut skipped_notes = Vec::new();
         if let Some(ref v) = b.sources {
             self.validate_sources(v)?;
             items.push("来源配置（不包含访问凭据）".into());
@@ -175,19 +245,43 @@ impl Studio {
             items.push("AI 服务、场景分配及密钥".into())
         }
         if let Some(ref p) = b.prefs {
-            self.prefs.validate_import(p)?;
+            let skipped = self.prefs.validate_import(p)?;
+            if !skipped.is_empty() {
+                skipped_notes.push(format!(
+                    "注：以下本机目录无效或不存在，已保留当前设置（{}）",
+                    skipped.join("；")
+                ));
+            }
             items.push("目录、代理凭据、组件和更新偏好".into())
         }
+        if let Some(ref s) = b.samba {
+            let count = Self::validate_profile_list(s, "Samba 连接", &["id", "host", "share"])?;
+            items.push(format!("Samba 文件服务器连接配置（{count} 条）"));
+        }
+        if let Some(ref o) = b.object_storage {
+            let count = Self::validate_profile_list(o, "对象存储", &["id", "endpoint", "bucket"])?;
+            items.push(format!("时光相册对象存储连接（{count} 条）"));
+        }
         ensure!(!items.is_empty(), "备份中没有选中的配置项");
+        let mode_label = match mode {
+            dj_studio::RestoreMode::Overwrite => "覆盖模式（替换选中模块）",
+            dj_studio::RestoreMode::Merge => "合并模式（按 ID 保留既有条目并补充/更新）",
+        };
+        let extra = if skipped_notes.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{}", skipped_notes.join("\n"))
+        };
         let nonce = rand::random();
         self.restore = Some(Restore {
             nonce,
             time: Instant::now(),
             bundle: b,
+            mode,
         });
-        Ok(Update::Restore{nonce,summary:format!("验证通过，即将替换以下设置\n\n{}\n\n仅恢复可信备份。之后的请求可能会使用新的模型和代理地址，自定义工作目录会在重新打开窗口后启用。文档和知识库内容不变。",items.join("\n"))})
+        Ok(Update::Restore{nonce,summary:format!("验证通过，即将按{mode_label}恢复以下设置\n\n{}{extra}\n\n仅恢复可信备份。之后的请求可能会使用新的模型和代理地址，自定义工作目录会在重新打开窗口后启用。文档和知识库内容不变。",items.join("\n"))})
     }
-    fn apply_bundle(&mut self, b: Bundle) -> Result<()> {
+    fn apply_bundle(&mut self, b: Bundle, mode: dj_studio::RestoreMode) -> Result<()> {
         if let Some((archive, limit_mb, ai)) = b.capture {
             let mut p = vault::load::<dj_studio::capture::Prefs>(&self.root.join("capture.dat"))?;
             p.archive = archive;
@@ -199,14 +293,24 @@ impl Studio {
             self.change_options(o)?
         }
         if let Some(p) = b.prefs {
-            self.prefs.import(p)?;
+            let _ = self.prefs.import(p)?;
             self.ai.set_proxy(self.prefs.proxy()?);
         }
         if let Some(ai) = b.ai {
-            self.ai.import(ai)?;
+            self.ai.import_with_mode(ai, mode)?;
         }
         if let Some(sources) = b.sources {
             self.import_sources(sources)?;
+        }
+        if let Some(samba) = b.samba {
+            Self::restore_profile_list(&self.root.join("samba-profiles.dat"), samba, mode)?;
+        }
+        if let Some(object_storage) = b.object_storage {
+            Self::restore_profile_list(
+                &self.root.join("album-s3-profiles.dat"),
+                object_storage,
+                mode,
+            )?;
         }
         Ok(())
     }
@@ -222,9 +326,11 @@ impl Studio {
             general: p.bundle.general.is_some()
                 || p.bundle.capture.is_some()
                 || p.bundle.sources.is_some(),
+            samba: p.bundle.samba.is_some(),
+            object_storage: p.bundle.object_storage.is_some(),
         })?;
-        if let Err(error) = self.apply_bundle(p.bundle) {
-            self.apply_bundle(previous)
+        if let Err(error) = self.apply_bundle(p.bundle, p.mode) {
+            self.apply_bundle(previous, dj_studio::RestoreMode::Overwrite)
                 .context("恢复未完成，配置回退失败，请检查保存目录及权限")?;
             return Err(error);
         }
@@ -235,69 +341,108 @@ impl Studio {
     pub(super) fn download_model(&mut self, id: &str) -> Result<Update> {
         ensure!(ai::LOCAL_MODELS.contains(&id), "不支持该本地模型");
         let entries = dj_embeddings::files(id)?;
+        let total_all: u64 = entries.iter().map(|(_, _, len)| *len).sum();
+        let mut done_all: u64 = 0;
         let tmp = tempfile::tempdir_in(&self.root)?;
         let proxy = self.prefs.proxy()?;
         let agent = crate::net::agent(proxy.as_deref(), 1800)?;
-        for (relative, url, len) in entries {
-            let file = tmp.path().join(relative);
+        crate::progress::report(&format!("开始下载本地向量模型 {id}…"));
+        for (relative, _, len) in entries {
+            let file = tmp.path().join(&relative);
             std::fs::create_dir_all(file.parent().context("缺少模型目录")?)?;
-            let mut url = url::Url::parse(&url)?;
-            for step in 0..=6 {
-                crate::progress::check()?;
-                ensure!(
-                    url.scheme() == "https"
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && match url.host_str() {
-                            Some(h) => [
-                                "huggingface.co",
-                                "hf.co",
-                                "hf-mirror.com",
-                                "modelscope.cn",
-                                "modelscope.com",
-                                "aliyuncs.com",
-                                "amazonaws.com",
-                                "cloudfront.net",
-                                "github.com",
-                                "githubusercontent.com"
-                            ]
-                            .iter()
-                            .any(|v| h == *v || h.ends_with(&format!(".{v}"))),
-                            None => false,
-                        },
-                    "模型来源地址不在受信任列表内，请使用本地导入"
-                );
-                let mut rsp = agent
-                    .get(url.as_str())
-                    .call()
-                    .map_err(|_| anyhow::anyhow!("模型下载失败，请检查网络或手动导入"))?;
-                if rsp.status().is_redirection() {
-                    ensure!(step < 6, "重定向次数过多");
-                    let location = rsp
-                        .headers()
-                        .get("location")
-                        .context("重定向缺少地址")?
-                        .to_str()?;
-                    url = url.join(location)?;
-                    continue;
+            let mirrors = dj_embeddings::mirror_urls(id, &relative)?;
+            let mut installed = false;
+            for candidate in mirrors {
+                if file.exists() {
+                    let _ = std::fs::remove_file(&file);
                 }
-                ensure!(rsp.status().is_success(), "模型服务未返回文件");
-                let mut output = std::fs::File::create_new(&file)?;
-                let mut input = rsp.body_mut().as_reader().take(len + 1);
-                let mut bytes = 0;
-                let mut chunk = [0u8; 65536];
-                loop {
+                let mut url = url::Url::parse(&candidate)?;
+                let mut redirected = true;
+                for step in 0..=6 {
                     crate::progress::check()?;
-                    let n = input.read(&mut chunk)?;
-                    if n == 0 {
+                    ensure!(
+                        url.scheme() == "https"
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && match url.host_str() {
+                                Some(h) => [
+                                    "huggingface.co",
+                                    "hf.co",
+                                    "hf-mirror.com",
+                                    "modelscope.cn",
+                                    "modelscope.com",
+                                    "aliyuncs.com",
+                                    "amazonaws.com",
+                                    "cloudfront.net",
+                                    "github.com",
+                                    "githubusercontent.com"
+                                ]
+                                .iter()
+                                .any(|v| h == *v || h.ends_with(&format!(".{v}"))),
+                                None => false,
+                            },
+                        "模型来源地址不在受信任列表内，请使用本地导入"
+                    );
+                    let Ok(mut rsp) = agent.get(url.as_str()).call() else {
+                        redirected = false;
+                        break;
+                    };
+                    if rsp.status().is_redirection() {
+                        ensure!(step < 6, "重定向次数过多");
+                        let Some(location) =
+                            rsp.headers().get("location").and_then(|v| v.to_str().ok())
+                        else {
+                            redirected = false;
+                            break;
+                        };
+                        url = url.join(location)?;
+                        continue;
+                    }
+                    if !rsp.status().is_success() {
+                        redirected = false;
                         break;
                     }
-                    output.write_all(&chunk[..n])?;
-                    bytes += n as u64;
+                    let mut output = std::fs::File::create_new(&file)?;
+                    let mut input = rsp.body_mut().as_reader().take(len + 1);
+                    let mut bytes = 0;
+                    let mut chunk = [0u8; 65536];
+                    let mut last_report = 0u64;
+                    loop {
+                        crate::progress::check()?;
+                        let n = input.read(&mut chunk)?;
+                        if n == 0 {
+                            break;
+                        }
+                        output.write_all(&chunk[..n])?;
+                        bytes += n as u64;
+                        if (done_all + bytes) - last_report >= 4 * 1024 * 1024 {
+                            last_report = done_all + bytes;
+                            let pct = if total_all > 0 {
+                                ((last_report * 100) / total_all).min(99)
+                            } else {
+                                0
+                            };
+                            crate::progress::report(&format!(
+                                "正在下载 {id}（{relative} · {pct}%）"
+                            ));
+                        }
+                    }
+                    if bytes == len {
+                        installed = true;
+                        done_all += len;
+                    }
+                    redirected = false;
+                    break;
                 }
-                ensure!(bytes == len, "模型文件长度不符，未安装");
-                break;
+                let _ = redirected;
+                if installed {
+                    break;
+                }
             }
+            ensure!(
+                installed,
+                "模型下载失败或文件长度不符，请检查网络、代理或手动导入"
+            );
         }
         crate::progress::check()?;
         dj_embeddings::import_model(&self.root, id, tmp.path())?;

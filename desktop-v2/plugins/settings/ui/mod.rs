@@ -24,6 +24,7 @@ impl Section {
             Other(Part::Network) => "网络与代理",
             Other(Part::Directories) => "文件与工作目录",
             Other(Part::Media) => "FFmpeg 组件",
+            Other(Part::AlbumModels) => "相册本地模型",
             Other(Part::Updates) => "版本与更新",
             Other(Part::Security) => "运行与安全",
             Backup => "数据与备份",
@@ -257,7 +258,8 @@ impl Desktop {
     }
     fn backup(&mut self, export: bool, w: &mut Window, cx: &mut Ctx) {
         let parts = self.desk.parts;
-        if !(parts.general || parts.ai || parts.prefs) {
+        let mode = self.desk.restore_mode;
+        if !(parts.general || parts.ai || parts.prefs || parts.samba || parts.object_storage) {
             self.alert("请先选择要处理的设置", cx);
             return;
         }
@@ -290,6 +292,7 @@ impl Desktop {
                         path,
                         password,
                         parts,
+                        mode,
                     }
                 };
                 s.request(op, None, cx)
@@ -298,11 +301,14 @@ impl Desktop {
     }
     fn backup_page(&self, cx: &mut Ctx) -> Div {
         let parts = self.desk.parts;
+        let mode = self.desk.restore_mode;
         let mut select = card().flex_none().child(title("选择配置范围"));
         for (i, (name, enabled)) in [
             ("通用、快捷键和知识库偏好", parts.general),
             ("AI 模型、密钥和用途分配", parts.ai),
             ("代理、目录、组件与更新设置", parts.prefs),
+            ("Samba 文件服务器连接配置", parts.samba),
+            ("时光相册对象存储连接配置", parts.object_storage),
         ]
         .into_iter()
         .enumerate()
@@ -317,15 +323,41 @@ impl Desktop {
                     match i {
                         0 => parts.general = !enabled,
                         1 => parts.ai = !enabled,
-                        _ => parts.prefs = !enabled,
+                        2 => parts.prefs = !enabled,
+                        3 => parts.samba = !enabled,
+                        _ => parts.object_storage = !enabled,
                     }
                     cx.notify()
                 },
             )))
         }
+        let restore_modes = row()
+            .flex_wrap()
+            .child(label("导入恢复模式").flex_1())
+            .child(btn(
+                cx,
+                "restore-mode-overwrite",
+                "覆盖模式（替换选中模块）",
+                mode == dj_studio::RestoreMode::Overwrite,
+                |s, _, cx| {
+                    s.desk.restore_mode = dj_studio::RestoreMode::Overwrite;
+                    cx.notify()
+                },
+            ))
+            .child(btn(
+                cx,
+                "restore-mode-merge",
+                "合并模式（保留既有条目）",
+                mode == dj_studio::RestoreMode::Merge,
+                |s, _, cx| {
+                    s.desk.restore_mode = dj_studio::RestoreMode::Merge;
+                    cx.notify()
+                },
+            ));
         col().flex_none().gap_4().child(select).child(
             card().flex_none().child(title("加密备份与恢复"))
-                .child(label("仅处理豆角 2.0 的 .dj2backup。文件包含所选凭据，请另行保存密码。恢复时只需输入一次密码，检查预览并确认后才会替换设置。"))
+                .child(label("仅处理豆角 2.0 的 .dj2backup。文件包含所选凭据，请另行保存密码。恢复时只需输入一次密码，检查预览并确认后才会执行。"))
+                .child(restore_modes)
                 .child(self.field("backup-pass"))
                 .child(self.field("backup-confirm"))
                 .child(row().child(btn(cx,"export-config","导出加密备份",true,|s,w,cx|s.backup(true,w,cx)))
@@ -346,6 +378,7 @@ impl Desktop {
             Other(Part::Network),
             Other(Part::Directories),
             Other(Part::Media),
+            Other(Part::AlbumModels),
             Other(Part::Updates),
             Backup,
             Other(Part::Security),

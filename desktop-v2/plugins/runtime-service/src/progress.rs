@@ -55,3 +55,13 @@ pub fn chunk(part: &str) -> Result<()> {
         Ok(())
     })
 }
+pub fn report(part: &str) {
+    ACTIVE.with_borrow(|active| {
+        if let Some(a) = active.as_ref() {
+            let _ = dj_studio::write(
+                &mut *a.sink.lock().unwrap(),
+                &Server::Progress(part.to_owned()),
+            );
+        }
+    });
+}

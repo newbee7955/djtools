@@ -401,3 +401,27 @@ fn global_service_uses_assigned_model_and_only_approved_evidence() -> Result<()>
     assert_eq!(svc.view().usage.len(), 3);
     Ok(())
 }
+
+#[test]
+fn merge_mode_preserves_existing_providers_and_delete_local_model() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut svc = Service::open(root.path())?;
+    let mut backup_src = Service::open(tempfile::tempdir()?.path())?;
+    let first = svc.handle(Op::Save(draft("https://first.invalid/v1")))?;
+    let keep_id = first.providers[0].id.clone();
+
+    let mut second_draft = draft("https://second.invalid/v1");
+    second_draft.provider.name = "导入模型".into();
+    let second = backup_src.handle(Op::Save(second_draft))?;
+    let imported_id = second.providers[0].id.clone();
+    let backup = backup_src.export()?;
+
+    svc.import_with_mode(backup, dj_studio::RestoreMode::Merge)?;
+    let merged = svc.view();
+    assert!(merged.provider(&keep_id).is_some());
+    assert!(merged.provider(&imported_id).is_some());
+    assert_eq!(merged.roles.chat, keep_id);
+    assert!(merged.system_total_memory_bytes > 0);
+    assert!(svc.handle(Op::DeleteLocalModel("unknown".into())).is_err());
+    Ok(())
+}

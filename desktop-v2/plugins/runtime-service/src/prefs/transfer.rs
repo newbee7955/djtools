@@ -119,8 +119,10 @@ pub(super) fn save(
     let mut temp = tempfile::NamedTempFile::new_in(file.parent().context("缺少保存目录")?)?;
     let mut bytes = [0u8; 65536];
     let mut digest = Sha256::new();
-    let mut size = 0;
+    let mut size = 0u64;
+    let mut last_report = 0u64;
     loop {
+        crate::progress::check()?;
         let n = source
             .read(&mut bytes)
             .context("下载中断，请重新检查清单")?;
@@ -131,6 +133,14 @@ pub(super) fn save(
         ensure!(size <= MAX, "下载超过 512 MiB，已取消");
         digest.update(&bytes[..n]);
         temp.write_all(&bytes[..n])?;
+        if size.saturating_sub(last_report) >= (1 << 20) {
+            last_report = size;
+            crate::progress::report(&format!(
+                "正在下载便携包 v{} · {:.1} MiB…",
+                candidate.version,
+                size as f64 / (1024.0 * 1024.0)
+            ));
+        }
     }
     ensure!(
         hex::encode(digest.finalize()).eq_ignore_ascii_case(&candidate.sha256),

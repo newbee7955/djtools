@@ -11,6 +11,7 @@ pub enum Op {
         enabled: bool,
     },
     CopyConnection,
+    ShowConnection,
     Rotate,
     Run {
         name: String,
@@ -18,7 +19,13 @@ pub enum Op {
     },
     ClearCalls,
     Directory(Option<String>),
+    SetOcrLanguage(String),
+    CaptureScreen,
     RecognizeFile(String),
+    RecognizeFileWithLang {
+        path: String,
+        language: Option<String>,
+    },
     Document {
         name: String,
         path: String,
@@ -37,8 +44,15 @@ pub struct View {
     pub notice: String,
     /// Only populated in the response to a deliberate copy operation.
     pub connection: Option<String>,
+    /// Populated only for inline display without triggering clipboard copy.
+    #[serde(default)]
+    pub preview_connection: Option<String>,
     /// Local trial results are never part of the status snapshot.
     pub output: Option<String>,
+    #[serde(default)]
+    pub ocr_languages: Vec<String>,
+    #[serde(default)]
+    pub ocr_language: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

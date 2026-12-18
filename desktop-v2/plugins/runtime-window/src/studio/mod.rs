@@ -95,6 +95,7 @@ pub(crate) struct Book {
     #[cfg(feature = "settings")]
     section: settings::Section,
     parts: Parts,
+    restore_mode: dj_studio::RestoreMode,
     count: usize,
     shelf: Shelf,
     files: fs::View,
@@ -223,6 +224,7 @@ impl Book {
             #[cfg(feature = "settings")]
             section: settings::Section::General,
             parts: Parts::default(),
+            restore_mode: dj_studio::RestoreMode::Overwrite,
             count: 0,
             shelf: Shelf::default(),
             files: fs::View::default(),

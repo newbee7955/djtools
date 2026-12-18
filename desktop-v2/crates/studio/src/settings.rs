@@ -45,11 +45,20 @@ pub struct Options {
     pub semantic: bool,
     pub private_first: bool,
 }
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum RestoreMode {
+    #[default]
+    Overwrite,
+    Merge,
+}
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Parts {
     pub general: bool,
     pub ai: bool,
     pub prefs: bool,
+    pub samba: bool,
+    pub object_storage: bool,
 }
 impl Default for Parts {
     fn default() -> Self {
@@ -57,6 +66,8 @@ impl Default for Parts {
             general: true,
             ai: true,
             prefs: true,
+            samba: true,
+            object_storage: true,
         }
     }
 }

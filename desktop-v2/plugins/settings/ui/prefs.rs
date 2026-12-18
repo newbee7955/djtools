@@ -9,6 +9,7 @@ pub(crate) struct Panel {
     feed: Entity<InputState>,
     media_url: Entity<InputState>,
     media_hash: Entity<InputState>,
+    douyin_cookie: Entity<InputState>,
 }
 
 impl Panel {
@@ -26,15 +27,16 @@ impl Panel {
             feed: entry("豆角 2.x 专用清单 HTTPS 地址（.json）", false),
             media_url: entry("Windows x64 独立版 HTTPS 直链（.exe）", false),
             media_hash: entry("从可信来源取得的 64 位 SHA-256", false),
+            douyin_cookie: entry("粘贴抖音网页 Cookie（仅保存在本地加密配置中）", true),
         }
     }
 }
 
-fn heading(name: &'static str) -> Div {
+fn heading(name: impl Into<SharedString>) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(16.))
-        .child(name)
+        .child(name.into())
 }
 
 fn block(name: &'static str, info: &'static str) -> Div {
@@ -122,6 +124,7 @@ impl Desktop {
                     .child(hint("检测 PATH 会保存首个匹配项。清除设置会保留导入的文件。静态检查无法确认来源或可运行性。")))
                     .child(self.media_source(cx))
             }
+            Section::AlbumModels => self.album_models_prefs(page, cx),
             Section::Updates => self.update_prefs(page, cx),
             Section::Security => page
                 .child(block("安全诊断", "检查当前配置、Windows 加密存储及随应用发布的离线插件。检查在本机完成。")
@@ -202,14 +205,26 @@ impl Desktop {
             (
                 Folder::Downloads,
                 "下载与导出",
-                "保存副本或导出文件时优先打开此位置。最终文件名与保存位置由你确认。",
+                "保存视频、Samba 传输或导出文件时优先使用此目录。",
                 v.downloads.as_str(),
-                true,
+                !v.downloads.is_empty(),
             ),
         ] {
             let workspace = folder == Folder::Workspace;
+            let display = if current.is_empty()
+                && folder == Folder::Downloads
+                && !v.default_downloads.is_empty()
+            {
+                format!("默认下载目录 · {}", v.default_downloads)
+            } else if current.is_empty() {
+                "使用 Windows 保存对话框默认位置".to_owned()
+            } else {
+                current.to_owned()
+            };
+            let can_open = !current.is_empty()
+                || (folder == Folder::Downloads && !v.default_downloads.is_empty());
             page = page.child(block(title, info)
-                .child(path(if current.is_empty() { "使用 Windows 保存对话框默认位置" } else { current }))
+                .child(path(&display))
                 .child(row().flex_wrap()
                     .child(btn(cx, format!("dir-set-{folder:?}"), "选择目录", true, move |s, _, cx| {
                         s.pick(Pick::Directory, cx, move |s, path, _, cx| {
@@ -221,14 +236,165 @@ impl Desktop {
                             }
                         })
                     }))
-                    .when(!current.is_empty(), |d| d.child(btn(cx, format!("dir-open-{folder:?}"), "打开目录", false, move |s, _, cx| submit(s, P::Open(folder), cx))))
+                    .when(can_open, |d| d.child(btn(cx, format!("dir-open-{folder:?}"), "打开目录", false, move |s, _, cx| submit(s, P::Open(folder), cx))))
                     .when(custom, |d| d.child(btn(cx, format!("dir-reset-{folder:?}"), "恢复默认", false, move |s, _, cx| {
                         submit(s, if workspace { P::Workspace(None) } else { P::Downloads(None) }, cx)
                     })))));
         }
+        page = page.child(
+            block("抖音登录授权（视频下载器）", "可选配置抖音网页 Cookie，用于解析需要登录或受限的视频分享链接。Cookie 使用 Windows 加密存储，不会回传界面。")
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(badge(if v.douyin_auth_ok { "已配置 Cookie" } else { "未登录" }))
+                        .when(!v.douyin_auth_hint.is_empty(), |d| d.child(hint(v.douyin_auth_hint.clone()))),
+                )
+                .child(Input::new(&self.desk.prefs_panel.douyin_cookie))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(btn(cx, "dy-login", "打开抖音网页登录", false, |s, _, cx| {
+                            submit(s, P::DouyinOpenLogin, cx)
+                        }))
+                        .child(btn(cx, "dy-save", "保存 Cookie", true, |s, _, cx| {
+                            let cookie = s.desk.prefs_panel.douyin_cookie.read(cx).value().trim().to_owned();
+                            if cookie.is_empty() {
+                                return s.alert("请先粘贴抖音 Cookie", cx);
+                            }
+                            submit(s, P::DouyinSaveCookie(cookie), cx)
+                        }))
+                        .when(v.douyin_auth_ok, |d| {
+                            d.child(btn(cx, "dy-clear", "清除授权", false, |s, _, cx| {
+                                s.confirm("清除已保存的抖音 Cookie？", cx, |s, _, cx| submit(s, P::DouyinClearAuth, cx))
+                            }))
+                        }),
+                ),
+        );
         page.child(hint(
             "仅支持本地独立文件夹。系统目录、豆角配置、网络路径和目录链接不可用。",
         ))
+    }
+
+    fn album_models_prefs(&self, mut page: Div, cx: &mut Ctx) -> Div {
+        let v = &self.desk.prefs;
+        page = page.child(
+            block("相册离线 AI 模型仓", "管理时光相册与图像工具所需的本地模型文件（支持断点续传、SHA-256 校验与离线 ZIP / 目录导入）。模型存放在当前配置私有目录。")
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(badge(if v.windows_ocr_ready {
+                            "系统 Windows OCR 可用"
+                        } else {
+                            "未检测到 Windows OCR 语言包"
+                        }))
+                        .child(div().flex_1())
+                        .child(btn(cx, "album-models-open", "打开模型目录", false, |s, _, cx| {
+                            submit(s, P::Open(Folder::AlbumModels), cx)
+                        })),
+                ),
+        );
+        for (i, m) in v.album_models.iter().enumerate() {
+            let id = m.id.clone();
+            let id_dl = id.clone();
+            let id_verify = id.clone();
+            let id_rm = id.clone();
+            let name = m.name.clone();
+            let mb = m.total_bytes as f64 / (1024.0 * 1024.0);
+            let done_mb = m.downloaded_bytes as f64 / (1024.0 * 1024.0);
+            let status_text = if m.ready {
+                "已就绪".to_owned()
+            } else if m.partial {
+                format!("部分完成 ({done_mb:.1} / {mb:.1} MiB)")
+            } else {
+                format!("未下载 ({mb:.1} MiB)")
+            };
+            let mut card_box = card()
+                .flex_none()
+                .gap_2()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(heading(name))
+                        .child(badge(status_text))
+                        .child(div().flex_1())
+                        .child(hint(format!("ID: {}", m.id))),
+                )
+                .child(label(m.description.clone()));
+            if !m.error.is_empty() {
+                card_box = card_box.child(hint(format!("状态提示：{}", m.error)));
+            }
+            card_box = card_box.child(
+                row()
+                    .flex_wrap()
+                    .when(!m.ready, |r| {
+                        r.child(btn(
+                            cx,
+                            format!("am-dl-{i}"),
+                            if m.partial {
+                                "断点续传"
+                            } else {
+                                "在线下载"
+                            },
+                            true,
+                            move |s, _, cx| {
+                                let id = id_dl.clone();
+                                s.confirm(
+                                    format!("开始下载并校验相册模型（{id} · 约 {mb:.1} MiB）？"),
+                                    cx,
+                                    move |s, _, cx| submit(s, P::AlbumModelDownload(id), cx),
+                                )
+                            },
+                        ))
+                    })
+                    .child(btn(
+                        cx,
+                        format!("am-zip-{i}"),
+                        "导入 ZIP",
+                        false,
+                        |s, _, cx| {
+                            s.pick(Pick::Open, cx, |s, path, _, cx| {
+                                submit(s, P::AlbumModelImportZip(path), cx)
+                            })
+                        },
+                    ))
+                    .child(btn(
+                        cx,
+                        format!("am-dir-{i}"),
+                        "导入目录",
+                        false,
+                        |s, _, cx| {
+                            s.pick(Pick::Directory, cx, |s, path, _, cx| {
+                                submit(s, P::AlbumModelImportDir(path), cx)
+                            })
+                        },
+                    ))
+                    .when(m.ready || m.partial, |r| {
+                        r.child(btn(
+                            cx,
+                            format!("am-verify-{i}"),
+                            "校验完整性",
+                            false,
+                            move |s, _, cx| submit(s, P::AlbumModelVerify(id_verify.clone()), cx),
+                        ))
+                        .child(btn(
+                            cx,
+                            format!("am-rm-{i}"),
+                            "删除模型",
+                            false,
+                            move |s, _, cx| {
+                                let id = id_rm.clone();
+                                s.confirm(
+                                    format!("删除已下载的模型文件（{id}）？可随时重新下载或导入。"),
+                                    cx,
+                                    move |s, _, cx| submit(s, P::AlbumModelRemove(id), cx),
+                                )
+                            },
+                        ))
+                    }),
+            );
+            page = page.child(card_box);
+        }
+        page
     }
 
     fn update_prefs(&self, page: Div, cx: &mut Ctx) -> Div {

@@ -411,8 +411,8 @@ impl Desktop {
             )
     }
     fn summarize_results(&mut self, cx: &mut Ctx) {
-        let Some(model) = self.desk.ai.chat("ask") else {
-            return self.alert("请先在应用设置的 AI 服务中配置问答模型", cx);
+        let Some(model) = self.desk.ai.chat("chat-summary") else {
+            return self.alert("请先在应用设置的 AI 服务中配置问答或摘要模型", cx);
         };
         let items: Vec<_> = self
             .desk

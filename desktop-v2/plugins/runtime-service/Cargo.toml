@@ -16,6 +16,7 @@ httparse="1"
 subtle="2"
 windows={version="0.62",features=["Foundation","Media_Ocr","Graphics_Imaging","Storage_Streams","Globalization"]}
 dj-embeddings={path="../../crates/embeddings"}
+dj-album-models={path="../../crates/album-models"}
 html5gum={optional=true,version="0.9"}
 dj-workspace={path="../../crates/workspace"}
 dj-knowledge={optional=true,path="../../crates/knowledge"}
@@ -52,7 +53,7 @@ knowledge=["dep:chrono","dep:html5gum","dep:dj-knowledge","dep:image","dep:notif
 files=[]
 markdown=[]
 tools=["dep:dj-devtools-engine"]
-settings=[]
+settings=["dep:image"]
 downloader=["dep:dj-video-downloader"]
 samba=["dep:dj-smb2","dj-smb2/test-server","dep:image","dep:encoding_rs"]
 sample=[]

@@ -359,3 +359,26 @@ fn scoped_tools_need_individual_grants_and_live_plugins() -> Result<()> {
     assert!(!Service::open(&root)?.view().tools.iter().any(|t| t.allowed));
     Ok(())
 }
+
+#[test]
+fn show_connection_and_new_tools_require_explicit_grants() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = Service::open(dir.path())?;
+    assert!(s.handle(Op::ShowConnection).is_err());
+    s.handle(Op::Enable(true))?;
+    let shown = s.handle(Op::ShowConnection)?;
+    assert!(shown.connection.is_none());
+    assert!(shown
+        .preview_connection
+        .as_deref()
+        .is_some_and(|c| c.contains("Authorization")));
+    assert!(s
+        .handle(Op::SetOcrLanguage("invalid-lang-999".into()))
+        .is_err());
+    let v = s.handle(Op::SetOcrLanguage(String::new()))?;
+    assert!(v.ocr_language.is_empty());
+    for tool in ["screen_capture_fullscreen", "clipboard_write"] {
+        assert!(run(&s.state, tool, "", false).is_err());
+    }
+    Ok(())
+}

@@ -8,6 +8,7 @@ pub enum Section {
     Network,
     Directories,
     Media,
+    AlbumModels,
     Updates,
     Security,
 }
@@ -25,6 +26,7 @@ pub enum Folder {
     Workspace,
     Downloads,
     Media,
+    AlbumModels,
     Updates,
 }
 
@@ -57,6 +59,26 @@ pub enum Op {
     AutoCheck(bool),
     AutoStart(bool),
     Diagnose,
+    DouyinOpenLogin,
+    DouyinSaveCookie(String),
+    DouyinClearAuth,
+    AlbumModelDownload(String),
+    AlbumModelVerify(String),
+    AlbumModelRemove(String),
+    AlbumModelImportZip(String),
+    AlbumModelImportDir(String),
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AlbumModelView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub ready: bool,
+    pub partial: bool,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -84,6 +106,16 @@ pub struct View {
     pub custom_workspace: bool,
     /// Empty delegates to the Windows save dialog's default location.
     pub downloads: String,
+    #[serde(default)]
+    pub default_downloads: String,
+    #[serde(default)]
+    pub douyin_auth_ok: bool,
+    #[serde(default)]
+    pub douyin_auth_hint: String,
+    #[serde(default)]
+    pub album_models: Vec<AlbumModelView>,
+    #[serde(default)]
+    pub windows_ocr_ready: bool,
     pub media_path: String,
     pub media: Option<Report>,
     pub package: String,

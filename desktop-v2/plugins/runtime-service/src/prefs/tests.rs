@@ -318,3 +318,23 @@ fn diagnostics_checks_offline_signatures_and_detects_changed_payloads() -> Resul
     assert!(platform::verify_bundles(dir, &verify).is_err());
     Ok(())
 }
+
+#[test]
+fn cross_machine_import_skips_missing_local_paths_and_douyin_auth_roundtrips() -> Result<()> {
+    let temp = tempdir()?;
+    let root = temp.path().join("profile");
+    fs::create_dir(&root)?;
+    let mut prefs = Service::open(&root)?;
+    let export = prefs.export()?;
+    let mut foreign = export.clone();
+    foreign["workspace"] = serde_json::json!(r"Z:\nonexistent-doujiao-ws-987654");
+    foreign["downloads"] = serde_json::json!(r"Z:\nonexistent-doujiao-dl-987654");
+    let skipped = prefs.import(foreign)?;
+    assert!(!skipped.is_empty());
+    let view = prefs.handle(Op::DouyinSaveCookie("sessionid=abc123; odin_tt=xyz".into()))?;
+    assert!(view.douyin_auth_ok);
+    let view = prefs.handle(Op::DouyinClearAuth)?;
+    assert!(!view.douyin_auth_ok);
+    assert_eq!(view.album_models.len(), 3);
+    Ok(())
+}

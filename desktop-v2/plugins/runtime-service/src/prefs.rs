@@ -1,6 +1,6 @@
 //! Profile-scoped native settings. Only the core ever handles decrypted proxy credentials.
 use anyhow::{ensure, Context, Result};
-use dj_studio::prefs::{Folder, Mode, Op, Report, View, VERSION};
+use dj_studio::prefs::{AlbumModelView, Folder, Mode, Op, Report, View, VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -15,6 +15,14 @@ mod tests;
 mod transfer;
 
 const FILE: &str = "preferences.dat";
+const DOUYIN_AUTH_FILE: &str = "douyin-auth.dat";
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DouyinAuthRecord {
+    cookie: String,
+    updated_at: i64,
+}
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +142,20 @@ impl Service {
             .workspace
             .clone()
             .unwrap_or_else(|| self.root.join("documents").display().to_string());
+        let (douyin_auth_ok, douyin_auth_hint) = self.douyin_auth_status();
+        let album_models = dj_album_models::status(&self.root)
+            .into_iter()
+            .map(|g| AlbumModelView {
+                id: g.id,
+                name: g.name,
+                description: g.description,
+                total_bytes: g.total_bytes,
+                downloaded_bytes: g.downloaded_bytes,
+                ready: g.ready,
+                partial: g.partial,
+                error: g.error,
+            })
+            .collect();
         View {
             mode: cfg.mode,
             address: cfg.address.clone(),
@@ -147,6 +169,11 @@ impl Service {
                 .filter(|path| custom_dir(&self.root, path).is_ok())
                 .unwrap_or_default()
                 .to_owned(),
+            default_downloads: self.downloads_dir().display().to_string(),
+            douyin_auth_ok,
+            douyin_auth_hint,
+            album_models,
+            windows_ocr_ready: crate::ai_tools::ocr::available(),
             media_path: cfg.media_path.clone(),
             package: cfg.package.clone(),
             feed: cfg.feed.clone(),
@@ -155,45 +182,96 @@ impl Service {
         }
     }
 
+    fn douyin_auth_status(&self) -> (bool, String) {
+        let rec: DouyinAuthRecord =
+            crate::vault::load(&self.root.join(DOUYIN_AUTH_FILE)).unwrap_or_default();
+        if rec.cookie.trim().is_empty() {
+            (false, "未配置抖音账号 Cookie".into())
+        } else if let Ok((_, has_session)) =
+            dj_studio::downloader::validate_cookie_header(&rec.cookie)
+        {
+            if has_session {
+                (true, "已保存抖音登录 Cookie（DPAPI 本机保护）".into())
+            } else {
+                (
+                    false,
+                    "Cookie 缺少会话标识，请重新登录并粘贴完整 Cookie".into(),
+                )
+            }
+        } else {
+            (false, "Cookie 格式异常，请重新保存".into())
+        }
+    }
+
     /// Only used inside the parent service's authenticated, password-encrypted backup.
     pub fn export(&self) -> Result<Value> {
         Ok(serde_json::to_value(&self.settings)?)
     }
 
-    fn decoded(&self, json: &Value) -> Result<Settings> {
-        let cfg: Settings = serde_json::from_value(json.clone())
+    fn decoded(&self, json: &Value, strict_paths: bool) -> Result<(Settings, Vec<String>)> {
+        let mut cfg: Settings = serde_json::from_value(json.clone())
             .map_err(|_| anyhow::anyhow!("应用设置备份格式无效"))?;
         cfg.validate_network()?;
         if !cfg.feed.is_empty() {
             transfer::feed(&cfg.feed)?;
         }
-        for dir in [&cfg.workspace, &cfg.downloads].into_iter().flatten() {
-            custom_dir(&self.root, dir).context("备份中的工作目录或导出目录在本机不可用")?;
-        }
-        if !cfg.media_path.is_empty() {
-            media::check(&self.root, &cfg).context("备份中的 FFmpeg 不可用或已被替换")?;
+        let mut skipped = Vec::new();
+        if strict_paths {
+            for dir in [&cfg.workspace, &cfg.downloads].into_iter().flatten() {
+                custom_dir(&self.root, dir).context("备份中的工作目录或导出目录在本机不可用")?;
+            }
+            if !cfg.media_path.is_empty() {
+                media::check(&self.root, &cfg).context("备份中的 FFmpeg 不可用或已被替换")?;
+            } else {
+                ensure!(cfg.media_hash.is_empty(), "FFmpeg 配置缺少路径");
+            }
+            if !cfg.package.is_empty() {
+                package::check(&self.root, &cfg.package).context("备份中的离线包不可用")?;
+            }
         } else {
-            ensure!(cfg.media_hash.is_empty(), "FFmpeg 配置缺少路径");
+            if let Some(dir) = &cfg.workspace {
+                if custom_dir(&self.root, dir).is_err() {
+                    skipped.push(format!("工作目录({dir})"));
+                    cfg.workspace = None;
+                }
+            }
+            if let Some(dir) = &cfg.downloads {
+                if custom_dir(&self.root, dir).is_err() {
+                    skipped.push(format!("下载目录({dir})"));
+                    cfg.downloads = None;
+                }
+            }
+            if !cfg.media_path.is_empty() {
+                if media::check(&self.root, &cfg).is_err() {
+                    skipped.push(format!("FFmpeg({})", cfg.media_path));
+                    cfg.media_path.clear();
+                    cfg.media_hash.clear();
+                }
+            } else {
+                cfg.media_hash.clear();
+            }
+            if !cfg.package.is_empty() && package::check(&self.root, &cfg.package).is_err() {
+                skipped.push(format!("离线包({})", cfg.package));
+                cfg.package.clear();
+                cfg.auto_check = false;
+            }
         }
-        if !cfg.package.is_empty() {
-            package::check(&self.root, &cfg.package).context("备份中的离线包不可用")?;
-        }
-        Ok(cfg)
+        Ok((cfg, skipped))
     }
 
-    pub fn validate_import(&self, json: &Value) -> Result<()> {
-        self.decoded(json).map(|_| ())
+    pub fn validate_import(&self, json: &Value) -> Result<Vec<String>> {
+        self.decoded(json, false).map(|(_, skipped)| skipped)
     }
 
-    pub fn import(&mut self, json: Value) -> Result<()> {
-        let next = self.decoded(&json)?;
+    pub fn import(&mut self, json: Value) -> Result<Vec<String>> {
+        let (next, skipped) = self.decoded(&json, false)?;
         self.save(next)?;
         self.checked_feed = None;
         self.status = View {
             auto_start: self.status.auto_start,
             ..Default::default()
         };
-        Ok(())
+        Ok(skipped)
     }
 
     fn save(&mut self, next: Settings) -> Result<()> {
@@ -211,10 +289,18 @@ impl Service {
                 Some(path) => custom_dir(&self.root, path)?,
                 None => self.root.join("documents"),
             },
-            Folder::Downloads => custom_dir(
-                &self.root,
-                cfg.downloads.as_deref().context("请先选择导出目录")?,
-            )?,
+            Folder::Downloads => {
+                if let Some(path) = cfg.downloads.as_deref() {
+                    custom_dir(&self.root, path)?
+                } else {
+                    return self.open_downloads_dir();
+                }
+            }
+            Folder::AlbumModels => {
+                let dir = dj_album_models::models_dir(&self.root);
+                std::fs::create_dir_all(&dir)?;
+                dir
+            }
             Folder::Media | Folder::Updates => {
                 let file = if folder == Folder::Media {
                     &cfg.media_path
@@ -405,6 +491,73 @@ impl Service {
             Op::Diagnose => {
                 self.status.diagnostics = self.diagnostics();
                 self.status.auto_start = platform::startup(&self.root).ok();
+            }
+            Op::DouyinOpenLogin => {
+                platform::open_validated_url("https://www.douyin.com/")?;
+                self.status.notice =
+                    "已在系统浏览器打开抖音，登录后请复制 Cookie 粘贴到下方保存".into();
+            }
+            Op::DouyinSaveCookie(raw) => {
+                let (clean, has_session) = dj_studio::downloader::validate_cookie_header(&raw)?;
+                ensure!(
+                    has_session,
+                    "未检测到会话 Cookie（如 sessionid），请确认已登录并复制完整请求 Cookie"
+                );
+                let rec = DouyinAuthRecord {
+                    cookie: clean,
+                    updated_at: dj_catalog::now() as i64,
+                };
+                crate::vault::save(&self.root.join(DOUYIN_AUTH_FILE), &rec)?;
+                self.status.notice = "抖音授权已保存，视频下载器与设置共用当前配置".into();
+            }
+            Op::DouyinClearAuth => {
+                let p = self.root.join(DOUYIN_AUTH_FILE);
+                if p.exists() {
+                    std::fs::remove_file(&p)?;
+                }
+                self.status.notice = "已清除抖音登录 Cookie".into();
+            }
+            Op::AlbumModelDownload(id) => {
+                let proxy = self.proxy()?;
+                let st = dj_album_models::download(
+                    &self.root,
+                    &id,
+                    proxy.as_deref(),
+                    crate::progress::check,
+                    |done, total| {
+                        let pct = if total > 0 { done * 100 / total } else { 0 };
+                        crate::progress::report(&format!(
+                            "正在下载相册模型「{id}」 {pct}%（{:.1} / {:.1} MiB）",
+                            done as f64 / (1024.0 * 1024.0),
+                            total as f64 / (1024.0 * 1024.0)
+                        ));
+                    },
+                )?;
+                self.status.notice = format!("相册模型「{}」下载并校验完成", st.name);
+            }
+            Op::AlbumModelVerify(id) => {
+                let st = dj_album_models::verify(&self.root, &id)?;
+                self.status.notice = if st.ready {
+                    format!("相册模型「{}」SHA-256 校验通过", st.name)
+                } else {
+                    st.error
+                };
+            }
+            Op::AlbumModelRemove(id) => {
+                dj_album_models::remove(&self.root, &id)?;
+                self.status.notice = "已删除所选相册模型文件（照片、人物与检索索引已保留）".into();
+            }
+            Op::AlbumModelImportZip(path) => {
+                let file = Path::new(&path);
+                let _pins = crate::session::pinned_local(file, true)?;
+                let imported = dj_album_models::import_zip(&self.root, file)?;
+                self.status.notice = format!("已从压缩包导入并校验 {} 个模型文件", imported.len());
+            }
+            Op::AlbumModelImportDir(dir_path) => {
+                let dir = Path::new(&dir_path);
+                let _pins = platform::pin_dir(dir)?;
+                let imported = dj_album_models::import_dir(&self.root, dir)?;
+                self.status.notice = format!("已从目录导入并校验 {} 个模型文件", imported.len());
             }
         }
         Ok(self.view())

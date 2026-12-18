@@ -114,7 +114,7 @@ impl Desktop {
             .gap_2()
             .child(heading("按场景指定"))
             .child(hint(
-                "未单独分配的场景使用默认模型。只有相应功能发起请求时，才会调用此处的模型。",
+                "未单独分配的场景使用默认模型。只有相应功能发起请求时，才会调用此处的模型。「视频分析」「助手」为预留场景。",
             ));
         for (id, name) in api::SCENES {
             scenes = scenes.child(self.ai_choice(id, name, cx))
@@ -183,6 +183,21 @@ impl Desktop {
             .child(bar);
         match mode {
             ModeAI::Local => {
+                let low_ram = ai.system_total_memory_bytes > 0
+                    && ai.system_total_memory_bytes < 8 * 1024 * 1024 * 1024;
+                if low_ram {
+                    let gb = ai.system_total_memory_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                    page = page.child(
+                        label(format!(
+                            "当前系统物理内存约 {gb:.1} GiB（低于 8 GiB），建议优先选用 bge-base-zh-v1.5，避免超大模型导致内存吃紧。"
+                        ))
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(0xfff1e9))
+                        .text_color(rgb(0xb6402a)),
+                    );
+                }
                 for (i, (id, detail)) in api::LOCAL_MODELS
                     .into_iter()
                     .zip([
@@ -214,8 +229,17 @@ impl Desktop {
                                 hint("待导入")
                             })
                             .when(!ai.local_ready[i],|v|v.child(small(cx,format!("download-{i}"),"下载",false,move |s,_,cx|{
-                                s.confirm(format!("从 Hugging Face 下载 {id} 到当前 2.0 配置？\n\n{detail}\n\n下载后会校验文件完整性。下载期间请保持窗口打开。"),cx,move|s,_,cx|s.request(dj_studio::Op::DownloadModel(id.into()),None,cx))
+                                s.confirm(format!("从镜像或 Hugging Face 下载 {id} 到当前 2.0 配置？\n\n{detail}\n\n下载后会校验文件完整性。下载期间请保持窗口打开。"),cx,move|s,_,cx|s.request(dj_studio::Op::DownloadModel(id.into()),None,cx))
                             })))
+                            .when(ai.local_ready[i], |v| {
+                                v.child(small(cx, format!("local-delete-{i}"), "删除", false, move |s, _, cx| {
+                                    s.confirm(
+                                        format!("删除本机向量模型 {id}？删除后若需使用可重新下载或导入。"),
+                                        cx,
+                                        move |s, _, cx| s.send_ai(Action::DeleteLocalModel(id.into()), cx),
+                                    )
+                                }))
+                            })
                             .child(small(cx,format!("zip-import-{i}"),"导入 ZIP",false,move|s,_,cx|{
                                 s.pick(Pick::Open,cx,move|s,directory,_,cx|s.send_ai(Action::ImportLocal{model:id.into(),directory},cx))
                             }))

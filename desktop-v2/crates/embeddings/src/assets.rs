@@ -229,6 +229,29 @@ pub fn import_model(root: &Path, model: &str, source: &Path) -> Result<()> {
     install(&root.join("models").join(model), &source, &spec.assets)
 }
 
+pub fn mirror_urls(model: &str, relative: &str) -> Result<Vec<String>> {
+    let spec = spec(model)?;
+    Ok(vec![
+        format!(
+            "https://hf-mirror.com/{}/resolve/main/{}",
+            spec.repo, relative
+        ),
+        format!(
+            "https://huggingface.co/{}/resolve/main/{}",
+            spec.repo, relative
+        ),
+    ])
+}
+
+pub fn remove_model(root: &Path, model: &str) -> Result<()> {
+    let _ = spec(model)?;
+    let dir = root.join("models").join(model);
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
 #[derive(PartialEq)]
 pub(super) struct Stamp {
     pub dir: PathBuf,

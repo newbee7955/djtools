@@ -4,6 +4,7 @@ pub use dj_video_downloader::{
         format_duration, format_fans_count, DouyinParseResult, DouyinResultKind, DouyinUserItem,
         DouyinVideoItem,
     },
+    policy::validate_cookie_header,
 };
 use serde::{Deserialize, Serialize};
 

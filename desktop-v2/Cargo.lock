@@ -1668,6 +1668,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dj-album-models"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "serde",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "dj-catalog"
 version = "2.0.0"
 dependencies = [
@@ -1857,6 +1871,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "dj-album-models",
  "dj-catalog",
  "dj-contract",
  "dj-devtools-engine",
