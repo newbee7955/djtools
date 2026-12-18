@@ -101,6 +101,33 @@ impl Service {
         custom_dir(&self.root, self.settings.workspace.as_deref()?).ok()
     }
 
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.settings
+            .downloads
+            .as_deref()
+            .and_then(|path| custom_dir(&self.root, path).ok())
+            .unwrap_or_else(|| self.root.join("downloads"))
+    }
+
+    pub fn open_downloads_dir(&self) -> Result<()> {
+        let dir = self.downloads_dir();
+        if self.settings.downloads.is_none() {
+            std::fs::create_dir_all(&dir)?;
+        }
+        platform::show(&dir)
+    }
+
+    pub fn verified_ffmpeg(&self) -> Option<(PathBuf, String)> {
+        if !self.settings.media_path.is_empty() {
+            if let Ok(summary) = media::check(&self.root, &self.settings) {
+                return Some((PathBuf::from(&self.settings.media_path), summary));
+            }
+        }
+        media::detect(&self.root)
+            .ok()
+            .map(|(path, hash)| (PathBuf::from(path), media::summary(&hash)))
+    }
+
     pub fn view(&self) -> View {
         let cfg = &self.settings;
         let workspace = cfg

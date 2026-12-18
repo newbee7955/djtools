@@ -203,6 +203,10 @@ impl Desktop {
         let content = self.settings_view(cx).into_any_element();
         #[cfg(feature = "tools")]
         let content = div().into_any_element();
+        #[cfg(feature = "downloader")]
+        let content = self.downloader_view(cx).into_any_element();
+        #[cfg(feature = "samba")]
+        let content = self.samba_view(cx).into_any_element();
         let notice = if self.notice.is_empty() {
             if p == Page::Editor {
                 "Ctrl + S   保存      Ctrl + F   查找      Ctrl + B   加粗"
@@ -223,6 +227,18 @@ impl Desktop {
                 if crate::dock::shortcut(w, e) {
                     w.prevent_default();
                     return;
+                }
+                #[cfg(feature = "samba")]
+                if !s.busy {
+                    if e.keystroke.modifiers.alt && e.keystroke.key == "up" {
+                        s.smb_navigate_up(cx);
+                        w.prevent_default();
+                        return;
+                    }
+                    if e.keystroke.key == "escape" && s.smb_handle_escape(cx) {
+                        w.prevent_default();
+                        return;
+                    }
                 }
                 if !e.keystroke.modifiers.control || s.busy {
                     return;

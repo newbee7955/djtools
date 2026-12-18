@@ -28,7 +28,12 @@ pub fn respond(root: &Path, key: VerifyingKey) -> Result<()> {
         return ai_tools::extension(root, &name, &input);
         #[cfg(feature = "tools")]
         return dj_devtools_engine::run(&name, &input, "", None).map_err(anyhow::Error::msg);
-        #[cfg(any(feature = "settings", feature = "files"))]
+        #[cfg(any(
+            feature = "settings",
+            feature = "files",
+            feature = "downloader",
+            feature = "samba"
+        ))]
         anyhow::bail!("插件未提供此服务")
     };
     write(

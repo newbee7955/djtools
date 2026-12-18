@@ -8,9 +8,15 @@ pub(crate) mod agents;
 #[cfg(feature = "knowledge")]
 #[path = "../../knowledge-base/service/capture/mod.rs"]
 mod capture;
+#[cfg(feature = "downloader")]
+#[path = "../../video-downloader/service/mod.rs"]
+pub(crate) mod downloader_svc;
 #[cfg(feature = "knowledge")]
 #[path = "../../knowledge-base/service/records/mod.rs"]
 pub(crate) mod records;
+#[cfg(feature = "samba")]
+#[path = "../../samba-manager/service/mod.rs"]
+pub(crate) mod samba_svc;
 #[path = "../../settings/service/config.rs"]
 mod settings;
 #[cfg(feature = "knowledge")]
@@ -213,6 +219,10 @@ pub struct Studio {
     files: Workspace,
     #[cfg(feature = "knowledge")]
     kb: Knowledge,
+    #[cfg(feature = "downloader")]
+    downloader: downloader_svc::Service,
+    #[cfg(feature = "samba")]
+    samba: samba_svc::Service,
     pending: Option<Pending>,
     summary: Option<kb::Turn>,
 }
@@ -281,9 +291,21 @@ impl Studio {
             kb: Knowledge::open(&home)?,
             #[cfg(feature = "knowledge")]
             home,
+            #[cfg(feature = "downloader")]
+            downloader: downloader_svc::Service::new(root),
+            #[cfg(feature = "samba")]
+            samba: samba_svc::Service::new(root),
             pending: None,
             summary: None,
         })
+    }
+    pub(crate) fn attach_pipe(&mut self, pipe: crate::progress::Pipe) {
+        #[cfg(feature = "downloader")]
+        self.downloader.attach_pipe(pipe.clone());
+        #[cfg(feature = "samba")]
+        self.samba.attach_pipe(pipe);
+        #[cfg(not(any(feature = "downloader", feature = "samba")))]
+        let _ = pipe;
     }
     // Free only stateless helpers. Proposals, import previews, drafts, streams,
     // audit state and authorisations live in the controller.
@@ -311,6 +333,10 @@ impl Studio {
         self.md.stop();
         #[cfg(feature = "knowledge")]
         self.library.stop();
+        #[cfg(feature = "downloader")]
+        self.downloader.shutdown();
+        #[cfg(feature = "samba")]
+        self.samba.shutdown();
         self.pending = None;
     }
     fn shelf(&self) -> Result<Box<Shelf>> {
@@ -478,6 +504,18 @@ impl Studio {
             #[cfg(feature = "knowledge")]
             Capture(action) => self.capture_action(*action),
             Settings => Ok(Update::Configuration(self.configuration(String::new())?)),
+            #[cfg(feature = "downloader")]
+            Downloader(action) => {
+                self.prefs = crate::prefs::Service::open(&self.root)?;
+                let view = self.downloader.handle(*action, &self.prefs)?;
+                Ok(Update::Downloader(Box::new(view)))
+            }
+            #[cfg(feature = "samba")]
+            Samba(action) => {
+                self.prefs = crate::prefs::Service::open(&self.root)?;
+                let view = self.samba.handle(*action, &self.prefs)?;
+                Ok(Update::Samba(Box::new(view)))
+            }
             Tools(_) => bail!("工具请求由托盘宿主管理"),
             Configure(options) => self.configure(options),
             Ai(cmd) => Ok(Update::Ai(Box::new(self.ai.handle(*cmd)?))),
@@ -591,6 +629,16 @@ pub use markdown_smoke::check;
 mod settings_smoke;
 #[cfg(feature = "settings")]
 pub use settings_smoke::check;
+#[cfg(feature = "downloader")]
+#[path = "../../video-downloader/service/smoke.rs"]
+mod downloader_smoke;
+#[cfg(feature = "downloader")]
+pub use downloader_smoke::check;
+#[cfg(feature = "samba")]
+#[path = "../../samba-manager/service/smoke.rs"]
+mod samba_smoke;
+#[cfg(feature = "samba")]
+pub use samba_smoke::check;
 
 #[cfg(all(test, any(feature = "knowledge", feature = "markdown")))]
 mod demand_tests {

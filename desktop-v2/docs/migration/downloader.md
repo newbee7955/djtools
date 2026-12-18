@@ -6,31 +6,31 @@
 
 1.x 源码取自 [video-downloader 1.0.1](D:/wjh/project/doujiao/plugins/downloader/manifest.json)。随宿主内置 1.0.1。声明的能力包括 `network.request`、`download.enqueue`、`media.merge`、`browser.login`。
 
-2.0 未找到对应的独立插件。核对依据为 [发行目标](../../build.ps1) 和 [随包清单](README.md#发行范围)。表内“未迁移”指从该插件入口无法完成此流程。
+2.0 已完成独立迁移，对应独立原生插件 [video-downloader 2.4.0](../../plugins/video-downloader/app.json)（API 3，`dj-plugin-service` `--features downloader` + `view.dll` `--features downloader`），核心解析与策略位于 [dj-video-downloader](../../crates/video-downloader/src/lib.rs)，IPC 契约位于 [studio/downloader](../../crates/studio/src/downloader.rs)。遵循 2.0 架构规范，不含 Electron/WebView2 内嵌浏览器。
 
 目录名 downloader 对应清单 ID video-downloader。相同链接在视频分析器中属于不同操作。
 
-**共 13 项**　未迁移 13
+**共 13 项**　有对应实现 12　·　部分对应 1
 
-复验要点是待执行的检查。源码行中“旧”指 1.x，“新”指 2.0，末尾数字为行号。缺少功能时，2.0 链接指向目前最接近的实现。
+源码行中“旧”指 1.x，“新”指 2.0，末尾数字为行号。
 
 ## 功能明细
 
 | ID | 1.x 用户操作 | 2.0 状态 | 当前差异或可用范围 | 复验要点 | 源码行 |
 | --- | --- | --- | --- | --- | --- |
-| DL-001 | 平台切换与下载任务进度面板 | 未迁移 | 无本插件入口 | 切换页面后仍能看到正确任务进度及失败信息 | [旧A·21](D:/wjh/project/doujiao/plugins/downloader/src/App.tsx#L21) [旧P·25](D:/wjh/project/doujiao/plugins/downloader/src/shared/DownloadProgressPanel.tsx#L25) |
-| DL-002 | 抖音授权与状态检查 | 未迁移 | 无本插件入口 | 验证登录、失效及取消后的状态 | [旧D·45](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L45) [旧D·62](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L62) |
-| DL-003 | 抖音单作品、合集和专题解析 | 未迁移 | 无本插件入口 | 使用获授权的样例，核对标题、作者、时长与分辨率 | [旧D·82](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L82) [旧D·337](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L337) |
-| DL-004 | 解析作品逐项选择与全选 | 未迁移 | 无本插件入口 | 反选后任务仅含勾选作品 | [旧D·106](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L106) [旧D·113](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L113) |
-| DL-005 | 每项清晰度选择与加入下载 | 未迁移 | 无本插件入口 | 确认所选清晰度及任务数量 | [旧D·120](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L120) [旧D·136](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L136) |
-| DL-006 | 按创作者查找与结果预览 | 未迁移 | 无本插件入口 | 同名作者可按账号与作品数区分 | [旧D·173](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L173) [旧D·479](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L479) |
-| DL-007 | 作者主页分页加载 | 未迁移 | 无本插件入口 | 连续加载核对顺序、去重与末页 | [旧D·200](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L200) [旧D·220](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L220) |
-| DL-008 | 主页作品批选、清晰度与下载 | 未迁移 | 无本插件入口 | 混合清晰度选择后核对输出 | [旧D·128](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L128) [旧D·237](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L237) |
-| DL-009 | B 站视频地址解析与回车触发 | 未迁移 | 无本插件入口 | 正常及失效地址分别给出选集和错误 | [旧B·35](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L35) [旧B·177](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L177) |
-| DL-010 | 多 P 选集、全选与取消 | 未迁移 | 无本插件入口 | 任务仅含指定分集 | [旧B·77](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L77) [旧B·259](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L259) |
-| DL-011 | 分辨率选择与批量下载 | 未迁移 | 无本插件入口 | 检查实际可用档位与输出顺序 | [旧B·89](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L89) [旧B·241](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L241) |
-| DL-012 | FFmpeg 可用时混流及不可用时单流降级 | 未迁移 | 无本插件入口 | 分别检查带音轨文件和降级提示 | [旧B·22](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L22) [旧B·162](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L162) |
-| DL-013 | 进度百分比、状态与失败原因 | 未迁移 | 无本插件入口 | 并发任务的错误与进度互不串用 | [旧P·31](D:/wjh/project/doujiao/plugins/downloader/src/shared/DownloadProgressPanel.tsx#L31) [旧P·64](D:/wjh/project/doujiao/plugins/downloader/src/shared/DownloadProgressPanel.tsx#L64) |
+| DL-001 | 平台切换与下载任务进度面板 | 有对应实现 | 原生 GPUI 平台切换、队列状态条、重试/取消/清理、打开下载目录 | 切换平台并核对任务进度、关闭确认与失败提示 | [旧A·21](D:/wjh/project/doujiao/plugins/downloader/src/App.tsx#L21) [新U·190](../../plugins/video-downloader/ui/mod.rs#L190) |
+| DL-002 | 抖音授权与状态检查 | 部分对应 | 2.0 采用系统浏览器打开登录页 + 本机 Windows DPAPI 加密保存/校验 Cookie，不内嵌浏览器窗口 | 保存 Cookie、验证过期与清除授权状态，确认离线探针无网络请求 | [旧D·45](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L45) [新S·81](../../plugins/video-downloader/service/mod.rs#L81) |
+| DL-003 | 抖音单作品、合集和专题解析 | 有对应实现 | 桌面/移动端接口、HTML 备选提取与 30 分钟缓存 `ttwid` 完整迁至 Rust | 使用获授权样例核对作品、合集、专题标题、作者、时长与清晰度 | [旧D·82](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L82) [新C·1](../../crates/video-downloader/src/douyin.rs#L1) |
+| DL-004 | 解析作品逐项选择与全选 | 有对应实现 | 逐项勾选、全选/反选与队列按勾选集合入队 | 反选后入队，确认任务仅含勾选作品 | [旧D·106](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L106) [新UD·124](../../plugins/video-downloader/ui/douyin.rs#L124) |
+| DL-005 | 每项清晰度选择与加入下载 | 有对应实现 | 每条作品独立切换可用清晰度档位后入队 | 核对所选清晰度链接、输出文件名防冲突与任务数 | [旧D·120](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L120) [新UD·157](../../plugins/video-downloader/ui/douyin.rs#L157) |
+| DL-006 | 按创作者查找与结果预览 | 有对应实现 | 搜索抖音创作者列表并展示账号、抖音号、粉丝数与作品数 | 同名作者按账号与作品数区分后载入主页 | [旧D·173](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L173) [新UD·23](../../plugins/video-downloader/ui/douyin.rs#L23) |
+| DL-007 | 作者主页分页加载 | 有对应实现 | 按游标分页加载并去重累计作者作品列表 | 连续点击加载更多，核对顺序、去重与末页提示 | [旧D·200](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L200) [新S·190](../../plugins/video-downloader/service/mod.rs#L190) |
+| DL-008 | 主页作品批选、清晰度与下载 | 有对应实现 | 主页作品批选、逐项清晰度选择与批量加入并发下载队列 | 混合清晰度选择后入队，核对输出文件 | [旧D·128](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx#L128) [新UD·38](../../plugins/video-downloader/ui/douyin.rs#L38) |
+| DL-009 | B 站视频地址解析与回车触发 | 有对应实现 | 支持链接、`b23.tv` 短链、BV/av 号解析及输入框回车触发 | 正常及失效地址分别给出选集结果和错误提示 | [旧B·35](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L35) [新CB·1](../../crates/video-downloader/src/bilibili.rs#L1) |
+| DL-010 | 多 P 选集、全选与取消 | 有对应实现 | 多分集勾选、全选、取消全选并保留分集编号命名 | 选中指定分集下载，确认输出文件一致 | [旧B·77](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L77) [新UB·1](../../plugins/video-downloader/ui/bilibili.rs#L1) |
+| DL-011 | 分辨率选择与批量下载 | 有对应实现 | 画质档位选择、可用流回退与 3 并发工作池批量下载 | 检查可用清晰度档位与批量任务输出 | [旧B·89](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L89) [新Q·1](../../plugins/video-downloader/service/queue.rs#L1) |
+| DL-012 | FFmpeg 可用时混流及不可用时单流降级 | 有对应实现 | 复用共享 `verified_ffmpeg` 校验执行 DASH 音视频 `-c copy` 混流，无 FFmpeg 时降级 DURL 单流 | 分别验证带音轨混流输出和缺失 FFmpeg 提示/降级路径 | [旧B·22](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx#L22) [新Q·150](../../plugins/video-downloader/service/queue.rs#L150) |
+| DL-013 | 进度百分比、状态与失败原因 | 有对应实现 | 独立 task_id 流式进度推送、速度、字节数、错误原因、取消与重试 | 并发任务互相独立，失败原因可读且可单独重试 | [旧P·31](D:/wjh/project/doujiao/plugins/downloader/src/shared/DownloadProgressPanel.tsx#L31) [新UP·1](../../plugins/video-downloader/ui/progress.rs#L1) |
 
 ## 源文件索引
 
@@ -40,3 +40,11 @@
 | 旧B | [plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx](D:/wjh/project/doujiao/plugins/downloader/src/platforms/bilibili/BilibiliTab.tsx) |
 | 旧D | [plugins/downloader/src/platforms/douyin/DouyinTab.tsx](D:/wjh/project/doujiao/plugins/downloader/src/platforms/douyin/DouyinTab.tsx) |
 | 旧P | [plugins/downloader/src/shared/DownloadProgressPanel.tsx](D:/wjh/project/doujiao/plugins/downloader/src/shared/DownloadProgressPanel.tsx) |
+| 新C | [crates/video-downloader/src/douyin.rs](../../crates/video-downloader/src/douyin.rs) |
+| 新CB | [crates/video-downloader/src/bilibili.rs](../../crates/video-downloader/src/bilibili.rs) |
+| 新S | [plugins/video-downloader/service/mod.rs](../../plugins/video-downloader/service/mod.rs) |
+| 新Q | [plugins/video-downloader/service/queue.rs](../../plugins/video-downloader/service/queue.rs) |
+| 新U | [plugins/video-downloader/ui/mod.rs](../../plugins/video-downloader/ui/mod.rs) |
+| 新UD | [plugins/video-downloader/ui/douyin.rs](../../plugins/video-downloader/ui/douyin.rs) |
+| 新UB | [plugins/video-downloader/ui/bilibili.rs](../../plugins/video-downloader/ui/bilibili.rs) |
+| 新UP | [plugins/video-downloader/ui/progress.rs](../../plugins/video-downloader/ui/progress.rs) |

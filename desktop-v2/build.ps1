@@ -1,7 +1,7 @@
-#requires -Version 7.2
+﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('all','host','runtime','knowledge-base','file-workspace','markdown-editor','dev-toys','settings')]
+    [ValidateSet('all','host','runtime','knowledge-base','file-workspace','markdown-editor','dev-toys','settings','video-downloader','samba-manager')]
     [string]$Plugin = 'all',
     [switch]$SkipTests,
     [switch]$UpgradeSample
@@ -16,9 +16,15 @@ function Invoke-DoujiaoCargo {
 }
 function Invoke-DoujiaoTool {
     param([string]$Exe, [string[]]$Parameters)
-    $result = & $Exe @Parameters 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $Parameters returned $LASTEXITCODE. $result" }
-    return $result
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $result = & $Exe @Parameters 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "$Exe $Parameters returned $LASTEXITCODE. $result" }
+        return $result
+    } finally {
+        $ErrorActionPreference = $prev
+    }
 }
 # Only the UI SDK, renderer and native view use dynamic Rust linkage. Keep
 # controllers, the management host and the sandbox workers self-contained.
@@ -40,7 +46,7 @@ try {
         if (!$sdk) { throw 'Windows SDK fxc.exe is required' }
         $env:Path = "$($sdk.DirectoryName);$env:Path"
     }
-    $modes = [ordered]@{'knowledge-base'='knowledge'; 'file-workspace'='files'; 'markdown-editor'='markdown'; 'dev-toys'='tools'; 'settings'='settings'}
+    $modes = [ordered]@{'knowledge-base'='knowledge'; 'file-workspace'='files'; 'markdown-editor'='markdown'; 'dev-toys'='tools'; 'settings'='settings'; 'video-downloader'='downloader'; 'samba-manager'='samba'}
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $PSScriptRoot 'target' }
     $nativeTarget = if ($env:DJ_HOST_TARGET) { $env:DJ_HOST_TARGET } else { Join-Path $target 'host' }
     $env:DJ_VERIFY_KEY = (Invoke-DoujiaoCargo run --release --locked -q -p xtask '--' public-key).Trim()
@@ -101,7 +107,7 @@ try {
         foreach ($v in $versions) {
             $parts += "$PSScriptRoot/build/bundled/$id-$v.djp", "$PSScriptRoot/build/bundled/$id-$v.djp.sig"
         }
-        $rich = $mode -in 'knowledge','markdown','settings'
+        $rich = $mode -in 'knowledge','markdown','settings','downloader','samba'
         $binary=if($rich){'dj-plugin-service'}else{'dj-panel'}
         if ($rich) { $parts += "$target/release/view.dll" }
         $editions = @($false)
@@ -123,7 +129,7 @@ try {
                 $data.runtime | Add-Member -NotePropertyName abi -NotePropertyValue $abi
             }
             $manifest="$PSScriptRoot/build/app-$id-$($data.version).json"
-            $data | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+            [IO.File]::WriteAllText($manifest, ($data | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
             Invoke-DoujiaoCargo build --release --locked -p $binary --no-default-features --features $features
             $output="$signed/$id-$($data.version).djn"
             $params=@("$PSScriptRoot/build/local.key",$manifest,"$target/release/$binary.exe",$output)+$parts
@@ -138,7 +144,7 @@ try {
     if ($Plugin -ne 'all') { return }
     if (!$SkipTests) {
         Invoke-DoujiaoCargo test --locked --release --workspace --exclude dj-gpui --exclude dj-ui --exclude dj-plugin-window
-        foreach ($mode in 'knowledge','markdown','settings') {
+        foreach ($mode in 'knowledge','markdown','settings','downloader','samba') {
             Invoke-DoujiaoUi $mode 'test'
             if ($mode -ne 'knowledge') {
                 Invoke-DoujiaoCargo test --release --locked -p dj-plugin-service --no-default-features --features $mode
@@ -148,8 +154,8 @@ try {
     }
     Copy-Item -LiteralPath README.md -Destination $base -Force
     $deps = Invoke-DoujiaoCargo tree --locked -e normal --prefix none --workspace -f '{p} {l}'
-    $deps | Where-Object { $_ -notmatch '^dj-|xtask' } | ForEach-Object { $_ -replace ' \(\*\)$','' } | Sort-Object -Unique |
-        Set-Content "$base/dependencies.txt" -Encoding utf8
+    $depsLines = ($deps | Where-Object { $_ -notmatch '^dj-|xtask' } | ForEach-Object { $_ -replace ' \(\*\)$','' } | Sort-Object -Unique) -join "`r`n"
+    [IO.File]::WriteAllText("$base/dependencies.txt", "$depsLines`r`n", [Text.UTF8Encoding]::new($false))
     Set-Content -LiteralPath "$base/version.txt" -Value '2.0.0-preview.9' -Encoding ascii -NoNewline
     $files += "$runtime/dj-ui.exe","$runtime/dj_gpui_v1.dll","$runtime/$stdlib","$runtime/ui.sig",'dj-core.exe' ,'README.md','dependencies.txt','version.txt'
     $sums = foreach ($file in $files) {
@@ -168,6 +174,7 @@ try {
             $env:DJ_PORTABLE_FIXTURE = $oldFixture
         }
     }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $tmp = "$export-$([guid]::NewGuid().ToString('N')).tmp"
     $zip = [IO.Compression.ZipFile]::Open($tmp,'Create')
     try {

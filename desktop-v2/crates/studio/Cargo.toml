@@ -9,5 +9,6 @@ anyhow.workspace=true
 serde.workspace=true
 serde_json.workspace=true
 dj-contract.workspace=true
-dj-workspace-model={path="../workspace/model"}
-dj-knowledge-model={path="../knowledge/model"}
+dj-workspace-model = {path="../workspace/model"}
+dj-knowledge-model = {path="../knowledge/model"}
+dj-video-downloader = {path="../video-downloader"}

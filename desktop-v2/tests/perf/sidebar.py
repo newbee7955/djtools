@@ -14,14 +14,14 @@ from tabs import box, children, control, ping, send, showing, title
 def measure(start, job, root, profile, win, core, data):
     main = win()
     bar = control(main, 100)
-    wait(lambda: showing(main) and bar and send(bar, 0x18B, 0, 0) == 5, "sidebar", 45)
+    wait(lambda: showing(main) and bar and send(bar, 0x18B, 0, 0) == 7, "sidebar", 45)
     for name in ("knowledge-base", "settings"):
         key = "Doujiao2.Native." + profile + "." + name
         wait(lambda: find(key, None), "background controller", 60)
         ping(find(key, None))
     index = json.loads((root / "native-v1/apps.json").read_bytes())
     rows = sorted((r["current"] for r in index.values()), key=lambda row: row["order"])
-    assert {r["id"] for r in rows} == {*APPS, "dev-toys", "file-workspace"}
+    assert {r["id"] for r in rows} == {*APPS, "dev-toys", "file-workspace", "video-downloader", "samba-manager"}
     assert not children(main)
     time.sleep(0.45)
     data["opened"] = []
@@ -74,7 +74,7 @@ def measure(start, job, root, profile, win, core, data):
         data["opened"].append(item)
         print(name, item["handler_ms"], item["visible_ms"], flush=True)
         time.sleep(0.4)
-    assert len(children(main)) == 5
+    assert len(children(main)) == 7
     data["all"] = sample(job)
 
 

@@ -5,8 +5,10 @@ pub use dj_workspace_model as fs;
 pub mod agents;
 pub mod ai;
 pub mod capture;
+pub mod downloader;
 pub mod prefs;
 pub mod records;
+pub mod samba;
 mod settings;
 pub mod sources;
 pub mod tools;
@@ -91,6 +93,8 @@ pub enum Op {
     Agents(Box<agents::Op>),
     Start,
     Settings,
+    Downloader(Box<downloader::Op>),
+    Samba(Box<samba::Op>),
     Tools(Box<tools::Op>),
     Ai(Box<ai::Op>),
     Prefs(Box<prefs::Op>),
@@ -180,6 +184,8 @@ pub enum Update {
         configuration: Box<Configuration>,
     },
     Configuration(Box<Configuration>),
+    Downloader(Box<downloader::View>),
+    Samba(Box<samba::View>),
     Tools(Box<tools::View>),
     Restore {
         nonce: u64,
@@ -212,6 +218,8 @@ pub enum Client {
 #[derive(Serialize, Deserialize)]
 pub enum Server {
     Progress(String),
+    DownloaderEvent(Box<downloader::Event>),
+    SambaEvent(Box<samba::Event>),
     Capture(u8),
     RequestQuit,
     Tools(Box<dj_contract::Reply>),

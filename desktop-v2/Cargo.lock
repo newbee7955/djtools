@@ -1863,11 +1863,14 @@ dependencies = [
  "dj-embeddings",
  "dj-knowledge",
  "dj-native",
+ "dj-smb2",
  "dj-studio",
  "dj-supervisor",
+ "dj-video-downloader",
  "dj-workspace",
  "ed25519-dalek",
  "embed-resource",
+ "encoding_rs",
  "hex",
  "html5gum",
  "httparse",
@@ -1922,12 +1925,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "dj-smb2"
+version = "2.0.0"
+dependencies = [
+ "aes 0.8.4",
+ "anyhow",
+ "hmac 0.12.1",
+ "md-5 0.10.6",
+ "rand 0.8.8",
+ "sha2 0.10.9",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "dj-studio"
 version = "2.0.0"
 dependencies = [
  "anyhow",
  "dj-contract",
  "dj-knowledge-model",
+ "dj-video-downloader",
  "dj-workspace-model",
  "serde",
  "serde_json",
@@ -1967,6 +1985,19 @@ dependencies = [
  "embed-resource",
  "raw-window-handle",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dj-video-downloader"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "percent-encoding",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

@@ -71,6 +71,8 @@ def main():
             "knowledge-base",
             "settings",
             "markdown-editor",
+            "video-downloader",
+            "samba-manager",
         }
         for app in json.loads(index.read_bytes()):
             check("--check-app", app)
@@ -85,7 +87,7 @@ def main():
             "shared8",
         }
         print(
-            "Default stable9, five packages, five UI checks, blocked old profiles, unchanged fixtures PASS"
+            "Default stable9, seven packages, seven UI checks, blocked old profiles, unchanged fixtures PASS"
         )
 
 

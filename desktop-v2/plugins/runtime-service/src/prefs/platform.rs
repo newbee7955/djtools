@@ -92,6 +92,36 @@ pub(crate) fn show(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn open_validated_url(url: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let trimmed = url.trim();
+    let allowed = trimmed == "https://www.douyin.com/"
+        || trimmed.starts_with("https://www.douyin.com/")
+        || (trimmed.starts_with("http://127.0.0.1:") && trimmed.contains("/samba/stream?ticket="));
+    ensure!(
+        allowed
+            && trimmed.len() <= 2048
+            && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "不支持打开该外部链接"
+    );
+    let op = wide("open");
+    let target = wide(trimmed);
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as usize
+    };
+    ensure!(res > 32, "无法调用系统默认程序打开链接");
+    Ok(())
+}
+
 pub(super) fn vault_probe(root: &Path) -> Result<String> {
     let _pin = pin_dir(root)?;
     let dir = tempfile::tempdir_in(root)?;

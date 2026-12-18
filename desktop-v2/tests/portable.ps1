@@ -1,4 +1,4 @@
-#requires -Version 7.2
+#requires -Version 5.1
 param([Parameter(Mandatory)][string]$Base,[Parameter(Mandatory)][string]$Packages)
 $ErrorActionPreference = 'Stop'
 $Base = (Resolve-Path -LiteralPath $Base).Path
@@ -12,17 +12,47 @@ $env:LOCALAPPDATA = $sandbox
 $env:APPDATA = "$sandbox/Roaming"
 $profile = 'trial-'+[guid]::NewGuid().ToString('N').Substring(0,12)
 function Invoke-DoujiaoFixture {
-    $result = & $core --profile $profile --batch @args 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) {throw "$args failed with $LASTEXITCODE. $result"}
-    $result
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $result = & $core --profile $profile --batch @args 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) {throw "$args failed with $LASTEXITCODE. $result"}
+        $result
+    } finally {
+        $ErrorActionPreference = $prev
+    }
 }
 function Assert-DoujiaoRejected {
-    $unused = & $core --profile $profile --batch @args 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) {throw "Unexpected success $args"}
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $unused = & $core --profile $profile --batch @args 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) {throw "Unexpected success $args"}
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+function ConvertTo-HashtableCompat {
+    param([Parameter(ValueFromPipeline)]$InputObject)
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [Collections.IEnumerable] -and $InputObject -isnot [string]) {
+        $arr = @()
+        foreach ($item in $InputObject) { $arr += ,(ConvertTo-HashtableCompat $item) }
+        return $arr
+    }
+    if ($InputObject -is [Management.Automation.PSCustomObject]) {
+        $map = @{}
+        foreach ($prop in $InputObject.PSObject.Properties) {
+            $map[$prop.Name] = ConvertTo-HashtableCompat $prop.Value
+        }
+        return $map
+    }
+    return $InputObject
 }
 function Get-DoujiaoInstalled {
     $index = "$sandbox/Doujiao2/profiles/$profile/native-v1/apps.json"
-    Get-Content -Raw -Encoding UTF8 -LiteralPath $index | ConvertFrom-Json -AsHashtable
+    $obj = Get-Content -Raw -Encoding UTF8 -LiteralPath $index | ConvertFrom-Json
+    ConvertTo-HashtableCompat $obj
 }
 try {
     $hostHash = (Get-FileHash $core).Hash
@@ -48,7 +78,7 @@ try {
     } finally { $core=$original }
     $seen = @{}
     $packagesToTest = Get-ChildItem "$Base/plugins" -File -Filter '*.djn'
-    if ($packagesToTest.Count -ne 5) { throw 'Expected five bundled packages' }
+    if ($packagesToTest.Count -ne 7) { throw 'Expected seven bundled packages' }
     foreach ($pkg in $packagesToTest) {
         $id = $pkg.BaseName -replace '-\d+\.\d+\.\d+$',''
         Invoke-DoujiaoFixture --install $pkg.FullName | Out-Null
@@ -65,7 +95,7 @@ try {
     }
     $profile += '-full'
     Invoke-DoujiaoFixture --init | Out-Null
-    if ((Get-DoujiaoInstalled).Count -ne 5) {throw 'First load catalog incomplete'}
+    if ((Get-DoujiaoInstalled).Count -ne 7) {throw 'First load catalog incomplete'}
     $root = "$sandbox/Doujiao2/profiles/$profile"
     $kb = (Get-ChildItem "$root/native-v1/apps/knowledge-base" -Filter 'app.exe' -Recurse | Select-Object -First 1).FullName
     $kbHash = (Get-FileHash $kb).Hash
@@ -73,7 +103,7 @@ try {
     Set-Content -LiteralPath $marker -Value 'retain'
     $engine=Join-Path $Base 'runtime/2.1.0/dj-ui.exe'
     $runtimeHash=(Get-FileHash -LiteralPath $engine).Hash
-    foreach ($id in 'dev-toys','file-workspace','knowledge-base','markdown-editor','settings') {
+    foreach ($id in 'dev-toys','file-workspace','knowledge-base','markdown-editor','settings','video-downloader','samba-manager') {
         $sample=Join-Path $Packages "$id-2.4.1.djn"
         if (!(Test-Path $sample)) {continue}
         $other=if ($id -eq 'dev-toys') {'file-workspace'} else {'dev-toys'}

@@ -19,6 +19,9 @@ dj-embeddings={path="../../crates/embeddings"}
 html5gum={optional=true,version="0.9"}
 dj-workspace={path="../../crates/workspace"}
 dj-knowledge={optional=true,path="../../crates/knowledge"}
+dj-video-downloader={optional=true,path="../../crates/video-downloader"}
+dj-smb2={optional=true,path="../../crates/smb2"}
+encoding_rs={optional=true,version="0.8"}
 dj-studio.workspace = true
 ureq = {version="3",features=["json","win-system-proxy","socks-proxy"]}
 winreg = "0.56"
@@ -50,6 +53,8 @@ files=[]
 markdown=[]
 tools=["dep:dj-devtools-engine"]
 settings=[]
+downloader=["dep:dj-video-downloader"]
+samba=["dep:dj-smb2","dj-smb2/test-server","dep:image","dep:encoding_rs"]
 sample=[]
 
 [dev-dependencies]

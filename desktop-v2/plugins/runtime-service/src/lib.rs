@@ -71,6 +71,7 @@ struct Window {
 }
 impl Drop for Window {
     fn drop(&mut self) {
+        self.docs.stop();
         #[cfg(feature = "tools")]
         let _ = self.session.dispatch(Request::Exit);
         let _ = self.child.kill();
@@ -95,7 +96,7 @@ impl Window {
         #[cfg(feature = "tools")]
         let session = Session::new(root, profile, &dir.join("bundled"), key, kill.clone())?;
         let begin = std::time::Instant::now();
-        let docs = studio::Studio::new(root, profile, &dir.join("bundled"), key)?;
+        let mut docs = studio::Studio::new(root, profile, &dir.join("bundled"), key)?;
         dj_native::timing::current("services", begin);
         let engine =
             PathBuf::from(std::env::var_os("DOUJIAO_UI").context("请使用配套的共享运行时")?);
@@ -136,6 +137,7 @@ impl Window {
         let pipe = std::sync::Arc::new(std::sync::Mutex::new(
             child.stdin.take().context("桌面连接中断")?,
         ));
+        docs.attach_pipe(pipe.clone());
         let stop = progress::Cancel::default();
         let cancel = stop.clone();
         let id = rand::random();
@@ -420,7 +422,13 @@ fn run() -> Result<()> {
         {
             smoke::check(&dir, key)?;
         }
-        #[cfg(any(feature = "knowledge", feature = "markdown", feature = "settings"))]
+        #[cfg(any(
+            feature = "knowledge",
+            feature = "markdown",
+            feature = "settings",
+            feature = "downloader",
+            feature = "samba"
+        ))]
         studio::check(&dir, key)?;
         studio::Studio::prepare(&testroot, &repo, &key)?;
         let mut application = studio::Studio::new(&testroot, "health", &repo, key)?;
@@ -446,6 +454,18 @@ fn run() -> Result<()> {
             application.apply(dj_studio::Op::Files(dj_studio::fs::Op::List {
                 dir: String::new(),
             }))?;
+        }
+        #[cfg(feature = "downloader")]
+        {
+            application.apply(dj_studio::Op::Downloader(Box::new(
+                dj_studio::downloader::Op::Refresh,
+            )))?;
+        }
+        #[cfg(feature = "samba")]
+        {
+            application.apply(dj_studio::Op::Samba(Box::new(
+                dj_studio::samba::Op::Refresh,
+            )))?;
         }
         return Ok(());
     }

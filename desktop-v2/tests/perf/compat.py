@@ -22,7 +22,7 @@ def test(previous, current):
     old = previous.parent / "plugins"
     bundled = current.parent / "plugins"
     assert len(list(old.glob("*-2.3.0.djn"))) == 5
-    assert len(list(bundled.glob("*-2.4.0.djn"))) == 5
+    assert len(list(bundled.glob("*-2.4.0.djn"))) == 7
     baseline = [snapshot(p.parent) for p in (previous, current)]
     with tempfile.TemporaryDirectory(prefix="djcompat-") as name:
         local = Path(name)

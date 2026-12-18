@@ -89,10 +89,16 @@ fn one_tray_and_independent_services() -> Result<()> {
     let global = handle(&settings);
     ensure!(!manager.is_null() && unsafe { IsWindowVisible(manager) } == 0);
     wait(
-        || unsafe { SendDlgItemMessageW(manager, 100, LB_GETCOUNT, 0, 0) } == 5,
+        || unsafe { SendDlgItemMessageW(manager, 100, LB_GETCOUNT, 0, 0) } == 7,
         "missing launcher rows",
     )?;
-    for name in ["dev-toys", "markdown-editor", "file-workspace"] {
+    for name in [
+        "dev-toys",
+        "markdown-editor",
+        "file-workspace",
+        "video-downloader",
+        "samba-manager",
+    ] {
         ensure!(
             handle(&format!("Doujiao2.Native.{profile}.{name}")).is_null(),
             "unselected worker launched"

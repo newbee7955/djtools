@@ -42,7 +42,7 @@ struct Desktop {
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, out) = mpsc::channel();
-        let (incoming, rx) = async_channel::bounded(8);
+        let (incoming, rx) = async_channel::bounded(64);
         std::thread::spawn(move || {
             let mut dst = std::io::stdout().lock();
             while let Ok(req) = out.recv() {
@@ -70,6 +70,16 @@ impl Desktop {
                         Server::Capture(kind) => {
                             #[cfg(feature = "knowledge")]
                             s.incoming_capture(kind, w, cx);
+                        }
+                        Server::DownloaderEvent(ev) => {
+                            let _ = &ev;
+                            #[cfg(feature = "downloader")]
+                            s.downloader_event(*ev, cx);
+                        }
+                        Server::SambaEvent(ev) => {
+                            let _ = &ev;
+                            #[cfg(feature = "samba")]
+                            s.samba_event(*ev, cx);
                         }
                         Server::Failed(e) => s.failed(e, cx),
                         Server::RequestQuit => {

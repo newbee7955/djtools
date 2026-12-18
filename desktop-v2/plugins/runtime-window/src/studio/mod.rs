@@ -5,6 +5,9 @@ use fs::Op as F;
 use kb::{Action as A, Filter, Op as K};
 use std::collections::HashMap;
 use std::time::Duration;
+#[cfg(feature = "downloader")]
+#[path = "../../../video-downloader/ui/mod.rs"]
+mod downloader;
 #[cfg(feature = "markdown")]
 #[path = "../../../markdown-editor/ui/mod.rs"]
 mod editor;
@@ -15,6 +18,9 @@ mod files;
 #[path = "../../../knowledge-base/ui/mod.rs"]
 mod knowledge;
 mod layout;
+#[cfg(feature = "samba")]
+#[path = "../../../samba-manager/ui/mod.rs"]
+mod samba;
 #[cfg(feature = "settings")]
 #[path = "../../../settings/ui/mod.rs"]
 mod settings;
@@ -35,6 +41,10 @@ enum Page {
     Settings,
     Plugins,
     Legacy,
+    #[cfg(feature = "downloader")]
+    Downloader,
+    #[cfg(feature = "samba")]
+    Samba,
 }
 #[derive(Copy, Clone, PartialEq)]
 enum Mode {
@@ -136,6 +146,14 @@ pub(crate) struct Book {
     #[cfg(feature = "knowledge")]
     filters_panel: knowledge::filters::Panel,
     digest: Option<kb::Turn>,
+    #[cfg(feature = "downloader")]
+    dl: dj_studio::downloader::View,
+    #[cfg(feature = "downloader")]
+    dl_panel: downloader::Panel,
+    #[cfg(feature = "samba")]
+    smb: dj_studio::samba::View,
+    #[cfg(feature = "samba")]
+    smb_panel: samba::Panel,
 
     after: Option<Box<Op>>,
     next: Option<Page>,
@@ -256,6 +274,14 @@ impl Book {
             #[cfg(feature = "knowledge")]
             filters_panel: knowledge::filters::Panel::new(w, cx),
             digest: None,
+            #[cfg(feature = "downloader")]
+            dl: Default::default(),
+            #[cfg(feature = "downloader")]
+            dl_panel: downloader::Panel::new(w, cx),
+            #[cfg(feature = "samba")]
+            smb: Default::default(),
+            #[cfg(feature = "samba")]
+            smb_panel: samba::Panel::new(w, cx),
 
             after: None,
             next: None,
@@ -389,6 +415,24 @@ impl Desktop {
                 self.desk.finish = true;
                 self.draft(cx);
             }
+            return false;
+        }
+        #[cfg(feature = "downloader")]
+        if self.dl_has_active_tasks() {
+            self.confirm(
+                "仍有视频正在下载或合并，确认取消并关闭？",
+                cx,
+                |s, w, _| s.end_session(w),
+            );
+            return false;
+        }
+        #[cfg(feature = "samba")]
+        if self.smb_has_active_transfers() {
+            self.confirm(
+                "仍有 Samba 文件正在传输，确认取消并关闭？",
+                cx,
+                |s, w, _| s.end_session(w),
+            );
             return false;
         }
         true
@@ -531,6 +575,18 @@ impl Desktop {
                     {
                         self.desk.page = Page::Editor;
                     }
+                    #[cfg(feature = "downloader")]
+                    {
+                        self.desk.page = Page::Downloader;
+                        self.dl_dispatch(dj_studio::downloader::Op::Refresh, cx);
+                        return;
+                    }
+                    #[cfg(feature = "samba")]
+                    {
+                        self.desk.page = Page::Samba;
+                        self.smb_dispatch(dj_studio::samba::Op::Refresh, cx);
+                        return;
+                    }
                 }
             }
             #[cfg(feature = "knowledge")]
@@ -554,6 +610,16 @@ impl Desktop {
                 self.received_capture(w, cx);
             }
             Update::Configuration(config) => self.apply_configuration(*config, w, cx),
+            #[cfg(feature = "downloader")]
+            Update::Downloader(view) => {
+                self.desk.dl = *view;
+                self.received_downloader(w, cx);
+            }
+            #[cfg(feature = "samba")]
+            Update::Samba(view) => {
+                self.desk.smb = *view;
+                self.received_samba(w, cx);
+            }
             #[cfg(feature = "settings")]
             Update::Tools(view) => {
                 self.notice = view.notice.clone();

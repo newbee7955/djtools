@@ -158,6 +158,8 @@ def scenario(start, job, root, profile, win, core, samples):
         "markdown-editor",
         "dev-toys",
         "settings",
+        "video-downloader",
+        "samba-manager",
     ]
 
     def docked(name):
@@ -257,7 +259,7 @@ def scenario(start, job, root, profile, win, core, samples):
         time.sleep(0.7)
         ping(main)
         return
-    kb, files, markdown, tools, settings = pages
+    kb, files, markdown, tools, settings, downloader, samba = pages
     assert set(pages) == set(names)
     handles = {files: view}
     # The first text document in the test folder opens the real editor.
@@ -276,18 +278,18 @@ def scenario(start, job, root, profile, win, core, samples):
         type_in(handles[markdown], "keep7")
         time.sleep(0.3)
         shot(main, "dirty")
-    for name in [kb, tools, settings]:
+    for name in [kb, tools, settings, downloader, samba]:
         h = left(name)
         handles[name] = h
         time.sleep(0.6)
         shot(main, name)
         print("docked", name, pid(h), box(h), flush=True)
-    assert len(children(main)) == 5
+    assert len(children(main)) == 7
     check("--open", settings)
     time.sleep(0.6)
     assert ready(settings) == handles[settings]
     assert visible_frames() == {main}
-    for name in [settings, tools, kb, markdown]:
+    for name in [settings, tools, kb, downloader, samba, markdown]:
         h = left(name)
         f = pop(name, h)
         time.sleep(0.22)
@@ -344,7 +346,7 @@ def scenario(start, job, root, profile, win, core, samples):
     time.sleep(0.35)
     assert parent(view) == first and parent(handles[settings]) == second
     assert visible_frames() == {main, first, second}
-    assert len(children(main)) == 3
+    assert len(children(main)) == 5
     assert len(children(first)) == len(children(second)) == 1
     join(files, view, first)
     ping(handles[settings])
@@ -354,7 +356,7 @@ def scenario(start, job, root, profile, win, core, samples):
     click(301)
     wait(lambda: not u.IsWindow(view), "close files tab")
     handles[files] = left(files)
-    assert len(children(main)) == 5
+    assert len(children(main)) == 7
     print("tab close / reopen PASS", flush=True)
     click(11)
     wait(
@@ -426,7 +428,7 @@ def scenario(start, job, root, profile, win, core, samples):
     for name, handle in handles.items():
         verify_images(name, handle)
     print(
-        "all five load the same renderer, GPUI and std paths; three load their own signed view PASS",
+        "all seven load the same renderer, GPUI and std paths; five load their own signed view PASS",
         flush=True,
     )
     for target, peer in [
@@ -435,6 +437,8 @@ def scenario(start, job, root, profile, win, core, samples):
         (markdown, files),
         (kb, settings),
         (settings, kb),
+        (downloader, files),
+        (samba, kb),
     ]:
         other = left(peer)
         keep = pid(other)
@@ -474,7 +478,7 @@ def scenario(start, job, root, profile, win, core, samples):
     check("--install", str(core.parent / "plugins" / "dev-toys-2.4.0.djn"))
     time.sleep(0.45)
     handles[tools] = left(tools)
-    assert len(children(main)) == 5
+    assert len(children(main)) == 7
     print("standalone uninstall / reinstall PASS", flush=True)
     tab = handles[settings]
     assert left(settings) == tab
@@ -483,7 +487,7 @@ def scenario(start, job, root, profile, win, core, samples):
     wait(lambda: not u.IsWindow(tab) and not u.IsWindow(f), "close floating settings")
     assert left(settings) != tab
     time.sleep(0.35)
-    assert len(children(main)) == 5
+    assert len(children(main)) == 7
     print("settings close / reopen PASS", flush=True)
 
 
